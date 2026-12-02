@@ -1,0 +1,159 @@
+"""Characterisation of the tile v0 output against omniabus/docs/formats/tile-v0.md, built from synthetic data."""
+
+import hashlib
+import json
+
+import numpy as np
+import pytest
+import trimesh
+
+from omniabus_importer.osm_routes import find_routes
+from omniabus_importer.tile_build import FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
+from conftest import LAT0, LON0, OsmBuilder, make_town
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tile")
+    # Module-scoped, so it cannot use the function-scoped fixtures from conftest.
+    import rasterio
+    from rasterio.transform import from_origin
+    pbf = make_town(OsmBuilder()).write(d / "town.osm.pbf")
+    dem = str(d / "dem.tif")
+    data = (300.0 + np.tile(np.arange(400, dtype=np.float32) * 0.01, (400, 1)))
+    with rasterio.open(dem, "w", driver="GTiff", width=400, height=400, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001),
+                       nodata=-9999.0) as ds:
+        ds.write(data, 1)
+    routes = find_routes(pbf, "99")
+    cfg = TileConfig("t1", pbf, dem, (LON0 - 0.005, LAT0 - 0.003, LON0 + 0.005, LAT0 + 0.003), name="Testville")
+    out = d / "tile"
+    msgs = []
+    stats = build_tile(cfg, routes, str(out), progress=msgs.append)
+    return out, json.loads((out / "tile.json").read_text()), stats, msgs, (pbf, dem, cfg, routes)
+
+
+def test_directory_layout(built):
+    out, *_ = built
+    assert sorted(p.name for p in out.iterdir()) == ["lamps.bin", "meshes.glb", "terrain.bin", "tile.json", "trees.bin"]
+
+
+def test_top_level_metadata(built):
+    _, meta, *_ = built
+    assert meta["format"] == "omniabus-tile"
+    assert meta["format_version"] == FORMAT_VERSION == "0.3"
+    assert meta["frame"] == "flat-enu-v0"
+    assert (meta["id"], meta["name"]) == ("t1", "Testville")
+    assert meta["origin"]["lon"] == pytest.approx(LON0)
+    assert meta["origin"]["lat"] == pytest.approx(LAT0)
+    assert 300 < meta["origin"]["orthometric_height"] < 304
+    assert any("OpenStreetMap" in a for a in meta["attribution"])
+    assert any("BEV" in a for a in meta["attribution"])
+
+
+def test_name_falls_back_to_id(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    cfg2 = TileConfig("only-id", pbf, dem, cfg.bounds)
+    build_tile(cfg2, routes, str(tmp_path / "tile2"))
+    assert json.loads((tmp_path / "tile2" / "tile.json").read_text())["name"] == "only-id"
+
+
+def test_checksums_match_files(built):
+    out, meta, *_ = built
+    for key in ("terrain", "meshes", "lamps", "trees"):
+        entry = meta[key]
+        assert entry["sha256"] == hashlib.sha256((out / entry["file"]).read_bytes()).hexdigest(), key
+
+
+def test_terrain_bin_matches_declared_grid(built):
+    out, meta, *_ = built
+    t = meta["terrain"]
+    assert t["encoding"] == "float32-le" and t["spacing"] == 2.0
+    raw = np.fromfile(out / "terrain.bin", "<f4")
+    assert raw.size == t["width"] * t["depth"]
+    assert t["min_x"] == meta["bounds"]["min_x"] and t["min_z"] == meta["bounds"]["min_z"]
+    b = meta["bounds"]
+    assert (b["max_x"] - b["min_x"]) / t["spacing"] + 1 == t["width"]
+    assert (b["max_z"] - b["min_z"]) / t["spacing"] + 1 == t["depth"]
+    assert np.isfinite(raw).all()
+    assert abs(raw).max() < 50  # heights are relative to the base height, here a ~1 m slope plus carving
+
+
+def test_lamps_bin_record_layout(built):
+    out, meta, *_ = built
+    assert meta["lamps"]["record_floats"] == LAMP_RECORD == 13
+    raw = np.fromfile(out / "lamps.bin", "<f4")
+    assert raw.size == meta["lamps"]["count"] * LAMP_RECORD
+    assert meta["lamps"]["count"] >= 1  # the mapped lamp + generated ones on the lit road
+    recs = raw.reshape(-1, LAMP_RECORD)
+    assert set(recs[:, 4]) <= {0.0, 1.0}  # kind: mast / suspended
+
+
+def test_trees_bin_records(built):
+    out, meta, *_ = built
+    raw = np.fromfile(out / "trees.bin", "<f4")
+    assert raw.size == meta["trees"]["count"] * 5
+    recs = raw.reshape(-1, 5)
+    assert meta["trees"]["count"] >= 1  # the mapped tree
+    assert set(recs[:, 4]) <= {0.0, 1.0}
+    assert (recs[:, 3] > 0).all()
+
+
+def test_roads_stops_and_routes(built):
+    _, meta, *_ = built
+    ids = {r["osm_id"] for r in meta["roads"]}
+    assert ids == {100, 101, 103}
+    r100 = next(r for r in meta["roads"] if r["osm_id"] == 100)
+    assert set(r100) == {"osm_id", "highway", "name", "width", "lanes", "oneway", "bridge"}
+    assert r100["highway"] == "secondary" and r100["bridge"] is False
+
+    assert [s["name"] for s in meta["stops"]] == ["Alpha", "Beta"]
+    assert all(len(s["position"]) == 3 for s in meta["stops"])
+    (route,) = meta["routes"]
+    assert route["osm_relation"] == 500 and route["ref"] == "99"
+    assert route["stops"] == [0, 1]
+    assert len(route["points"]) == len(route["lane_offsets"]) == 5
+    xs = [p[0] for p in route["points"]]
+    assert xs == sorted(xs) and xs[-1] - xs[0] == pytest.approx(600, abs=10)  # east = +x
+
+
+def test_spawn_is_on_the_route_heading_east(built):
+    _, meta, *_ = built
+    spawn = meta["spawn"]
+    assert len(spawn["position"]) == 3
+    # East along the route: rotation about +y from -z (north) to +x is -90 degrees.
+    assert spawn["heading_deg"] == pytest.approx(-90, abs=5)
+    first_stop = meta["stops"][0]["position"]
+    assert abs(spawn["position"][0] - first_stop[0]) < 10
+
+
+def test_glb_contains_documented_node_prefixes(built):
+    out, *_ = built
+    scene = trimesh.load(out / "meshes.glb")
+    names = list(scene.geometry) + list(scene.graph.nodes)
+    for prefix in ("terrain_0_0_lod0", "terrain_0_0_lod1", "terrain_0_0_lod2", "roads_", "sidewalks_",
+                   "kerbs_", "markings_", "buildings_"):
+        assert any(n.startswith(prefix) for n in names), prefix
+
+
+def test_stats_and_progress(built):
+    _, meta, stats, msgs, _ = built
+    assert stats["roads"] == 3 and stats["stops"] == 2
+    assert stats["buildings"] == 1
+    assert stats["trees"] == meta["trees"]["count"] and stats["lamps"] == meta["lamps"]["count"]
+    assert stats["triangles"] > 0
+    assert msgs[0].startswith("terrain") and msgs[-1] == "writing files"
+
+
+def test_nodata_inside_the_tile_is_rejected(built, tmp_path):
+    import rasterio
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    holey = str(tmp_path / "holey.tif")
+    with rasterio.open(dem) as src:
+        data, profile = src.read(1), src.profile
+    data[:, :] = -9999.0
+    with rasterio.open(holey, "w", **profile) as ds:
+        ds.write(data, 1)
+    cfg2 = TileConfig("holey", pbf, holey, cfg.bounds)
+    with pytest.raises(ValueError, match="no data"):
+        build_tile(cfg2, routes, str(tmp_path / "holey_tile"))

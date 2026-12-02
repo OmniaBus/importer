@@ -12,3 +12,8 @@ __pycache__/
 *.tiff
 /out/
 /cache/
+
+# Test artefacts
+.coverage
+coverage.xml
+htmlcov/
