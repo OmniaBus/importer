@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import osmium
 import trimesh
+from scipy.ndimage import distance_transform_edt
 import shapely
 import shapely.ops
 import random
@@ -43,6 +44,10 @@ ROAD_LIFT = 0.10  # m, road surface above the terrain under it
 Progress = Callable[[str], None]
 
 
+class DemCoverageError(ValueError):
+    """The elevation model does not cover enough of the tile area."""
+
+
 @dataclass
 class TileConfig:
     tile_id: str
@@ -52,6 +57,14 @@ class TileConfig:
     terrain_spacing: float = 2.0  # m, collision heightmap
     chunk_size: float = 256.0  # m, render mesh chunks (for culling)
     name: str = ""  # human-readable region name shown in the game's place search
+    # Required fraction of the tile area with real DEM data (inside the raster, not nodata).
+    # 1.0 = fail unless fully covered; lower values fill the rest with the nearest valid height.
+    # A tile with no coverage at all is always rejected.
+    min_dem_coverage: float = 1.0
+
+    def __post_init__(self):
+        if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
+            raise ValueError(f"min_dem_coverage must be within 0..1, got {self.min_dem_coverage}")
 
 
 class Terrain:
@@ -544,14 +557,32 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     max_z = math.floor(min(corners_z[0], corners_z[1]) / s) * s
 
     say("terrain: sampling elevation model")
-    base_height = float(dem.sample(c_lon, c_lat)[0])
     xs = np.arange(min_x, max_x + s / 2, s)
     zs = np.arange(min_z, max_z + s / 2, s)
     gx, gz = np.meshgrid(xs, zs)
     lon, lat, _ = frame.to_geodetic(np.stack([gx, -gz, np.zeros_like(gx)], axis=-1))
-    heights = dem.sample(lon.ravel(), lat.ravel()).reshape(gx.shape) - base_height
-    if dem.nodata is not None and np.any(heights <= dem.nodata - base_height + 1):
-        raise ValueError("elevation model has no data for part of the tile")
+    lon_f, lat_f = lon.ravel(), lat.ravel()
+    heights = dem.sample(lon_f, lat_f).reshape(gx.shape)  # absolute (orthometric) for now
+    covered = dem.covered(lon_f, lat_f).reshape(gx.shape)
+    covered_fraction = float(covered.mean())
+    uncovered_fraction = 1.0 - covered_fraction
+    if not covered.any() or covered_fraction < cfg.min_dem_coverage:
+        dem.close()
+        raise DemCoverageError(
+            f"elevation model has no data for part of the tile (DEM covers only {covered_fraction * 100:.1f}% "
+            f"of it; the rest lies outside the raster or is nodata). Use a larger DEM or lower min_dem_coverage "
+            f"to fill the gap with the nearest valid height")
+    if uncovered_fraction > 0.0:
+        # Documented fallback: copy the height of the nearest covered terrain cell.
+        _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)
+        heights = heights[ri, ci]
+        say(f"warning: {uncovered_fraction * 100:.1f}% of the tile lies outside the elevation model "
+            f"(or on nodata); filled with the nearest valid height")
+    if dem.covered(c_lon, c_lat)[0]:
+        base_height = float(dem.sample(c_lon, c_lat)[0])
+    else:  # centre in a gap: use the (filled) height of the grid cell nearest to it
+        base_height = float(heights[np.abs(zs).argmin(), np.abs(xs).argmin()])
+    heights = heights - base_height
     terrain = Terrain(heights.astype(np.float32), s, min_x, min_z)
     scene = trimesh.Scene()
 
@@ -739,4 +770,4 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     dem.close()
     return {"size_m": (max_x - min_x, max_z - min_z), "terrain": terrain.h.shape, "roads": len(road_meta),
             "buildings": n_buildings, "shop_buildings": n_shopfronts, "trees": int(len(tree_arr)), "lamps": len(lamps),
-            "stops": len(stops), "triangles": sum(len(g.faces) for g in scene.geometry.values())}
+            "stops": len(stops), "dem_uncovered_fraction": uncovered_fraction, "triangles": sum(len(g.faces) for g in scene.geometry.values())}

@@ -8,7 +8,7 @@ import pytest
 import trimesh
 
 from omniabus_importer.osm_routes import find_routes
-from omniabus_importer.tile_build import FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
+from omniabus_importer.tile_build import DemCoverageError, FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
 from conftest import LAT0, LON0, OsmBuilder, make_town
 
 
@@ -155,5 +155,115 @@ def test_nodata_inside_the_tile_is_rejected(built, tmp_path):
     with rasterio.open(holey, "w", **profile) as ds:
         ds.write(data, 1)
     cfg2 = TileConfig("holey", pbf, holey, cfg.bounds)
-    with pytest.raises(ValueError, match="no data"):
+    with pytest.raises(DemCoverageError, match="no data"):
         build_tile(cfg2, routes, str(tmp_path / "holey_tile"))
+
+
+def _shifted_dem(dem, tmp_path, name, shift_lon):
+    """Copy of the DEM moved east by shift_lon degrees (so the tile hangs partly outside it)."""
+    import rasterio
+    from rasterio.transform import Affine
+    out = str(tmp_path / name)
+    with rasterio.open(dem) as src:
+        data, profile = src.read(1), src.profile
+    profile["transform"] = src.transform @ Affine.translation(shift_lon / src.transform.a, 0)
+    with rasterio.open(out, "w", **profile) as ds:
+        ds.write(data, 1)
+    return out
+
+
+def test_tile_partly_outside_dem_is_rejected_by_default(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    with pytest.raises(DemCoverageError, match=r"no data for part of the tile.*DEM covers only [0-9.]+%"):
+        build_tile(TileConfig("p", pbf, partial, cfg.bounds), routes, str(tmp_path / "p_tile"))
+
+
+def test_tile_fully_outside_dem_is_always_rejected(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    far = _shifted_dem(dem, tmp_path, "far.tif", 1.0)
+    with pytest.raises(DemCoverageError, match="DEM covers only 0.0%"):
+        build_tile(TileConfig("f", pbf, far, cfg.bounds, min_dem_coverage=0.0), routes, str(tmp_path / "f_tile"))
+
+
+def test_allow_partial_dem_fills_with_nearest_and_reports_fraction(built, tmp_path):
+    _, _, stats, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    msgs = []
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.0)
+    st = build_tile(cfg2, routes, str(tmp_path / "p_tile"), progress=msgs.append)
+    frac = st["dem_uncovered_fraction"]
+    assert 0.0 < frac < 1.0
+    assert any("warning" in m and "outside the elevation model" in m and f"{frac * 100:.1f}%" in m for m in msgs)
+    meta = json.loads((tmp_path / "p_tile" / "tile.json").read_text())["terrain"]
+    terrain = np.fromfile(tmp_path / "p_tile" / "terrain.bin", "<f4").reshape(meta["depth"], meta["width"])
+    assert np.isfinite(terrain).all()
+    # The DEM ramp rises eastwards and ends west of the tile, so the uncovered western strip is flat
+    # (copied from the nearest covered column) and the covered part keeps rising.
+    k = int(frac * terrain.shape[1])
+    assert k > 2
+    # Filled cells copy covered heights from the western DEM edge only: the strip spans a few cm
+    # (the ramp rises 1 cm per ~7 m pixel) instead of continuing the slope.
+    fill = terrain[:, :k - 8]
+    assert np.ptp(fill) < 0.2
+    assert terrain[:, -1].mean() > terrain[:, k + 8].mean()  # the covered part still follows the ramp
+
+
+def test_fully_covered_tile_reports_zero_uncovered(built):
+    _, _, stats, _, _ = built
+    assert stats["dem_uncovered_fraction"] == 0.0
+
+
+def test_min_dem_coverage_threshold(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.01)
+    st = build_tile(cfg2, routes, str(tmp_path / "p_tile"), progress=lambda m: None)
+    assert st["dem_uncovered_fraction"] > 0
+
+
+def test_min_dem_coverage_above_actual_is_rejected(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.999)
+    with pytest.raises(DemCoverageError):
+        build_tile(cfg2, routes, str(tmp_path / "p_tile"))
+
+
+def test_gap_at_tile_centre_gives_sane_origin_height(built, tmp_path):
+    import rasterio
+    _, meta, _, _, (pbf, dem, cfg, routes) = built
+    holed = str(tmp_path / "hole.tif")
+    with rasterio.open(dem) as src:
+        data, profile = src.read(1), src.profile
+        r, c = src.index(LON0, LAT0)
+    data[r - 5:r + 6, c - 5:c + 6] = -9999.0
+    with rasterio.open(holed, "w", **profile) as ds:
+        ds.write(data, 1)
+    st = build_tile(TileConfig("h", pbf, holed, cfg.bounds, min_dem_coverage=0.0), routes, str(tmp_path / "h_tile"))
+    assert st["dem_uncovered_fraction"] > 0
+    h = json.loads((tmp_path / "h_tile" / "tile.json").read_text())["origin"]["orthometric_height"]
+    assert 300 < h < 304
+
+
+def test_min_dem_coverage_is_validated(built, tmp_path, capsys):
+    from omniabus_importer.cli import main
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    for bad in (1.5, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="min_dem_coverage"):
+            TileConfig("x", pbf, dem, cfg.bounds, min_dem_coverage=bad)
+    assert main(["build-tile", "--pbf", pbf, "--dem", dem, "--ref", "99", "--id", "x", "--out", str(tmp_path / "x"),
+                 "--min-dem-coverage", "2"]) == 2
+    assert "within 0..1" in capsys.readouterr().err
+
+
+def test_rejected_build_closes_the_dem(built, tmp_path, monkeypatch):
+    from omniabus_importer import tile_build
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    far = _shifted_dem(dem, tmp_path, "far.tif", 1.0)
+    closed = []
+    real = tile_build.ElevationModel.close
+    monkeypatch.setattr(tile_build.ElevationModel, "close", lambda self: (closed.append(1), real(self))[1])
+    with pytest.raises(DemCoverageError):
+        build_tile(TileConfig("f", pbf, far, cfg.bounds), routes, str(tmp_path / "f_tile"))
+    assert closed

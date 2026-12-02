@@ -67,3 +67,34 @@ def test_build_tile_end_to_end(town, flat_dem, tmp_path, capsys):
     assert (out / "tile.json").exists()
     assert "tile unit-test" in capsys.readouterr().out
     assert json.loads((out / "tile.json").read_text())["name"] == "Testville"
+
+
+def test_build_tile_with_too_small_dem_fails_unless_allowed(town, tmp_path, capsys):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from conftest import LAT0, LON0
+    dem = str(tmp_path / "small.tif")
+    # Covers only the western part of the 100 m-margin tile around the fixture line.
+    with rasterio.open(dem, "w", driver="GTiff", width=200, height=400, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001)) as ds:
+        ds.write(np.full((400, 200), 300.0, np.float32), 1)
+    args = ["build-tile", "--pbf", town, "--dem", dem, "--ref", "99", "--id", "t", "--margin", "100"]
+    assert main([*args, "--out", str(tmp_path / "a")]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err and "DEM covers only" in err and not (tmp_path / "a" / "tile.json").exists()
+    assert main([*args, "--out", str(tmp_path / "b"), "--min-dem-coverage", "0"]) == 0
+    assert "warning:" in capsys.readouterr().err
+
+
+def test_route_info_warns_when_line_leaves_the_dem(town, tmp_path, capsys):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from conftest import LAT0, LON0
+    dem = str(tmp_path / "tiny.tif")
+    with rasterio.open(dem, "w", driver="GTiff", width=4, height=4, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(LON0 - 0.0002, LAT0 + 0.0002, 0.0001, 0.0001)) as ds:
+        ds.write(np.full((4, 4), 300.0, np.float32), 1)
+    assert main(["route-info", "--pbf", town, "--ref", "99", "--operator", "Test", "--dem", dem]) == 0
+    assert "warning:" in capsys.readouterr().err

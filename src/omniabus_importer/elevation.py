@@ -22,19 +22,26 @@ class ElevationModel:
         epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
         self.nodata = self._ds.nodata
+        self._valid_cells = None  # built lazily by covered()
 
     def close(self) -> None:
         self._ds.close()
 
-    def sample(self, lon, lat) -> np.ndarray:
+    def _locate(self, lon, lat):
+        """Continuous pixel coordinates (pixel centres at integers) of lon/lat points."""
         lon = np.atleast_1d(np.asarray(lon, float))
         lat = np.atleast_1d(np.asarray(lat, float))
         if self._to_raster is not None:
             lon, lat = self._to_raster.transform(lon, lat)
-        col, row = self._inv @ (lon, lat)
+        with np.errstate(invalid="ignore"):  # inf/NaN input is legal; covered() reports it as outside
+            col, row = self._inv @ (lon, lat)
         # Pixel centres are at +0.5.
-        x = np.asarray(col) - 0.5
-        y = np.asarray(row) - 0.5
+        return np.asarray(col) - 0.5, np.asarray(row) - 0.5
+
+    def sample(self, lon, lat) -> np.ndarray:
+        """Bilinear heights. Points outside the raster are clamped to the edge value without
+        any marker, so combine with `covered()` wherever the result must be trustworthy."""
+        x, y = self._locate(lon, lat)
         x0 = np.clip(np.floor(x).astype(int), 0, self._data.shape[1] - 2)
         y0 = np.clip(np.floor(y).astype(int), 0, self._data.shape[0] - 2)
         fx = np.clip(x - x0, 0.0, 1.0)
@@ -44,11 +51,31 @@ class ElevationModel:
         bottom = d[y0 + 1, x0] * (1 - fx) + d[y0 + 1, x0 + 1] * fx
         return top * (1 - fy) + bottom * fy
 
+    def covered(self, lon, lat) -> np.ndarray:
+        """Boolean mask: the point lies inside the raster extent and none of the four cells
+        `sample()` interpolates between is nodata/NaN."""
+        x, y = self._locate(lon, lat)
+        if self._valid_cells is None:
+            bad = ~np.isfinite(self._data)
+            if self.nodata is not None:
+                bad |= self._data == self.nodata
+            # Per cell: all four corners of the bilinear stencil starting here are valid data.
+            ok = ~bad
+            self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
+        h, w = self._data.shape
+        x = np.nan_to_num(x, nan=-1e9, posinf=-1e9, neginf=-1e9)  # non-finite -> outside, no cast warning
+        y = np.nan_to_num(y, nan=-1e9, posinf=-1e9, neginf=-1e9)
+        inside = (x >= -0.5) & (x <= w - 0.5) & (y >= -0.5) & (y <= h - 0.5)
+        x0 = np.clip(np.floor(x).astype(int), 0, w - 2)
+        y0 = np.clip(np.floor(y).astype(int), 0, h - 2)
+        return inside & self._valid_cells[y0, x0]
+
 
 @dataclass
 class Profile:
     distance: np.ndarray  # m along the polyline
     height: np.ndarray  # m
+    uncovered_fraction: float = 0.0  # share of samples outside the DEM / on nodata (heights there are clamped)
 
     @property
     def total_ascent(self) -> float:
@@ -79,4 +106,4 @@ def profile_along(points: list[tuple[float, float]], dem: ElevationModel, step: 
     e = np.interp(dist, cum, enu[:, 0])
     n = np.interp(dist, cum, enu[:, 1])
     lon, lat, _ = frame.to_geodetic(np.stack([e, n, np.zeros_like(e)], axis=-1))
-    return Profile(dist, dem.sample(lon, lat))
+    return Profile(dist, dem.sample(lon, lat), float(1.0 - dem.covered(lon, lat).mean()))

@@ -54,7 +54,53 @@ def test_projected_dem_is_reprojected_from_wgs84(tmp_path):
     m.close()
 
 
-def test_sampling_outside_the_raster_clamps_to_the_edge(ramp_dem):
-    """Known limitation (reported): out-of-extent points get the edge value instead of an error/nodata."""
+def test_sampling_outside_the_raster_still_clamps_but_is_reported_uncovered(ramp_dem):
+    """sample() keeps clamping (bit-identical heights); covered() tells which points are real data."""
     assert ramp_dem.sample(20.0, 48.05)[0] == pytest.approx(99.0)
     assert ramp_dem.sample(10.0, 48.05)[0] == pytest.approx(0.0)
+    lon = [14.05, 20.0, 10.0, 14.05, 14.05]
+    lat = [48.05, 48.05, 48.05, 50.0, 40.0]
+    assert ramp_dem.covered(lon, lat).tolist() == [True, False, False, False, False]
+
+
+def test_covered_includes_the_raster_border(ramp_dem):
+    # Extent is lon 14.0..14.1, lat 48.0..48.1; the edge half-pixel counts as covered.
+    assert ramp_dem.covered([14.0001, 14.0999], [48.0001, 48.0999]).tolist() == [True, True]
+
+
+def test_covered_excludes_nodata_cells(tmp_path):
+    path = tmp_path / "hole.tif"
+    data = np.full((10, 10), 5.0, np.float32)
+    data[4:6, 4:6] = -9999.0
+    with rasterio.open(path, "w", driver="GTiff", width=10, height=10, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(14.0, 48.1, 0.001, 0.001), nodata=-9999.0) as ds:
+        ds.write(data, 1)
+    m = ElevationModel(str(path))
+    # Inside the hole and on its bilinear fringe -> uncovered; far away -> covered.
+    assert m.covered([14.0045, 14.0035, 14.0085], [48.0955, 48.0955, 48.0955]).tolist() == [False, False, True]
+    m.close()
+
+
+def test_covered_excludes_nan_cells(tmp_path):
+    path = tmp_path / "nan.tif"
+    data = np.full((6, 6), 5.0, np.float32)
+    data[2, 2] = np.nan
+    with rasterio.open(path, "w", driver="GTiff", width=6, height=6, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(14.0, 48.1, 0.001, 0.001)) as ds:
+        ds.write(data, 1)
+    m = ElevationModel(str(path))
+    assert m.covered([14.0025], [48.0975]).tolist() == [False]
+    m.close()
+
+
+def test_covered_handles_non_finite_coordinates_and_nan_nodata(tmp_path):
+    path = tmp_path / "nannd.tif"
+    data = np.full((6, 6), 5.0, np.float32)
+    data[0, 0] = np.nan
+    with rasterio.open(path, "w", driver="GTiff", width=6, height=6, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(14.0, 48.1, 0.001, 0.001), nodata=np.nan) as ds:
+        ds.write(data, 1)
+    m = ElevationModel(str(path))
+    got = m.covered([float("nan"), float("inf"), 14.0045, 14.0005], [48.05, 48.05, 48.0955, 48.0995])
+    assert got.tolist() == [False, False, True, False]
+    m.close()

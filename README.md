@@ -46,6 +46,13 @@ omniabus-import build-tile --pbf linz.osm.pbf --dem dtm.tif --ref 38 --operator 
     --id linz38-dev --out tiles/linz38-dev
 ```
 
+**DEM coverage.** `build-tile` fails (exit code 2) unless the DEM covers the whole tile area with
+real data: samples outside the raster extent or on nodata/NaN cells count as uncovered. With
+`--min-dem-coverage FRACTION` (0–1, default 1) a partly covered tile is accepted; uncovered
+terrain cells then take the height of the nearest covered cell, a warning names the uncovered
+percentage, and the tile stats report `dem_uncovered_fraction`. A tile with no coverage at all
+always fails.
+
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
 
 ## License
