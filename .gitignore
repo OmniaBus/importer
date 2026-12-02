@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+/build/
+/dist/
+# Source data and generated output never go into git (see workspace CLAUDE.md).
+*.osm
+*.osm.pbf
+*.tif
+*.tiff
+/out/
+/cache/

@@ -1,0 +1,82 @@
+"""Elevation sampling from raster DEMs (e.g. Copernicus GLO-30, national 1 m models)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import rasterio
+from pyproj import Transformer
+
+from .geo import EnuFrame
+
+
+class ElevationModel:
+    """Bilinear sampling of one raster DEM. Heights as stored in the raster
+    (Copernicus: orthometric, EGM2008 geoid)."""
+
+    def __init__(self, path: str):
+        self._ds = rasterio.open(path)
+        self._data = self._ds.read(1).astype(np.float64)
+        self._inv = ~self._ds.transform
+        epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
+        self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
+        self.nodata = self._ds.nodata
+
+    def close(self) -> None:
+        self._ds.close()
+
+    def sample(self, lon, lat) -> np.ndarray:
+        lon = np.atleast_1d(np.asarray(lon, float))
+        lat = np.atleast_1d(np.asarray(lat, float))
+        if self._to_raster is not None:
+            lon, lat = self._to_raster.transform(lon, lat)
+        col, row = self._inv @ (lon, lat)
+        # Pixel centres are at +0.5.
+        x = np.asarray(col) - 0.5
+        y = np.asarray(row) - 0.5
+        x0 = np.clip(np.floor(x).astype(int), 0, self._data.shape[1] - 2)
+        y0 = np.clip(np.floor(y).astype(int), 0, self._data.shape[0] - 2)
+        fx = np.clip(x - x0, 0.0, 1.0)
+        fy = np.clip(y - y0, 0.0, 1.0)
+        d = self._data
+        top = d[y0, x0] * (1 - fx) + d[y0, x0 + 1] * fx
+        bottom = d[y0 + 1, x0] * (1 - fx) + d[y0 + 1, x0 + 1] * fx
+        return top * (1 - fy) + bottom * fy
+
+
+@dataclass
+class Profile:
+    distance: np.ndarray  # m along the polyline
+    height: np.ndarray  # m
+
+    @property
+    def total_ascent(self) -> float:
+        dh = np.diff(self.height)
+        return float(dh[dh > 0].sum())
+
+    def max_grade(self, window: float = 100.0) -> float:
+        """Steepest average grade (fraction) over any `window` metres."""
+        best = 0.0
+        j = 0
+        for i in range(len(self.distance)):
+            while j < len(self.distance) and self.distance[j] - self.distance[i] < window:
+                j += 1
+            if j >= len(self.distance):
+                break
+            best = max(best, abs(self.height[j] - self.height[i]) / (self.distance[j] - self.distance[i]))
+        return best
+
+
+def profile_along(points: list[tuple[float, float]], dem: ElevationModel, step: float = 10.0) -> Profile:
+    """Resample a lon/lat polyline every `step` metres and sample heights."""
+    lons, lats = (np.asarray(v) for v in zip(*points))
+    frame = EnuFrame(float(lons[0]), float(lats[0]))
+    enu = frame.to_enu(lons, lats)[:, :2]
+    seg = np.hypot(*np.diff(enu, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    dist = np.arange(0.0, cum[-1], step)
+    e = np.interp(dist, cum, enu[:, 0])
+    n = np.interp(dist, cum, enu[:, 1])
+    lon, lat, _ = frame.to_geodetic(np.stack([e, n, np.zeros_like(e)], axis=-1))
+    return Profile(dist, dem.sample(lon, lat))
