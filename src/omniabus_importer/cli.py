@@ -51,7 +51,7 @@ def _cmd_build_tile(args: argparse.Namespace) -> int:
     # Margin in degrees (~args.margin metres).
     dlat = args.margin / 111_320.0
     dlon = dlat / max(0.1, __import__("math").cos(__import__("math").radians((min_lat + max_lat) / 2)))
-    cfg = TileConfig(tile_id=args.id, pbf=args.pbf, dem=args.dem,
+    cfg = TileConfig(tile_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem,
                      bounds=(min_lon - dlon, min_lat - dlat, max_lon + dlon, max_lat + dlat))
     stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     print(f"tile {args.id} -> {args.out}: {stats}")
@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ref", required=True, nargs="+")
     p.add_argument("--operator")
     p.add_argument("--id", required=True, help="tile id, e.g. linz38-dev")
+    p.add_argument("--name", help="region name for the place search, e.g. 'Linz'")
     p.add_argument("--out", required=True, help="output directory")
     p.add_argument("--margin", type=float, default=300.0, help="metres around the lines")
     p.set_defaults(func=_cmd_build_tile)

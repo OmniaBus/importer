@@ -51,6 +51,7 @@ class TileConfig:
     bounds: tuple[float, float, float, float]  # min_lon, min_lat, max_lon, max_lat
     terrain_spacing: float = 2.0  # m, collision heightmap
     chunk_size: float = 256.0  # m, render mesh chunks (for culling)
+    name: str = ""  # human-readable region name shown in the game's place search
 
 
 class Terrain:
@@ -711,6 +712,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         "format": "omniabus-tile",
         "format_version": FORMAT_VERSION,
         "id": cfg.tile_id,
+        "name": cfg.name or cfg.tile_id,
         "origin": {"lon": c_lon, "lat": c_lat, "orthometric_height": round(base_height, 3)},
         "frame": "flat-enu-v0",
         "bounds": {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z},
