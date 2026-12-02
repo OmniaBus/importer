@@ -75,6 +75,7 @@ class ElevationModel:
 class Profile:
     distance: np.ndarray  # m along the polyline
     height: np.ndarray  # m
+    uncovered_fraction: float = 0.0  # share of samples outside the DEM / on nodata (heights there are clamped)
 
     @property
     def total_ascent(self) -> float:
@@ -105,4 +106,4 @@ def profile_along(points: list[tuple[float, float]], dem: ElevationModel, step: 
     e = np.interp(dist, cum, enu[:, 0])
     n = np.interp(dist, cum, enu[:, 1])
     lon, lat, _ = frame.to_geodetic(np.stack([e, n, np.zeros_like(e)], axis=-1))
-    return Profile(dist, dem.sample(lon, lat))
+    return Profile(dist, dem.sample(lon, lat), float(1.0 - dem.covered(lon, lat).mean()))

@@ -195,8 +195,18 @@ def test_allow_partial_dem_fills_with_nearest_and_reports_fraction(built, tmp_pa
     frac = st["dem_uncovered_fraction"]
     assert 0.0 < frac < 1.0
     assert any("warning" in m and "outside the elevation model" in m and f"{frac * 100:.1f}%" in m for m in msgs)
-    terrain = np.fromfile(tmp_path / "p_tile" / "terrain.bin", "<f4")
+    meta = json.loads((tmp_path / "p_tile" / "tile.json").read_text())["terrain"]
+    terrain = np.fromfile(tmp_path / "p_tile" / "terrain.bin", "<f4").reshape(meta["depth"], meta["width"])
     assert np.isfinite(terrain).all()
+    # The DEM ramp rises eastwards and ends west of the tile, so the uncovered western strip is flat
+    # (copied from the nearest covered column) and the covered part keeps rising.
+    k = int(frac * terrain.shape[1])
+    assert k > 2
+    # Filled cells copy covered heights from the western DEM edge only: the strip spans a few cm
+    # (the ramp rises 1 cm per ~7 m pixel) instead of continuing the slope.
+    fill = terrain[:, :k - 8]
+    assert np.ptp(fill) < 0.2
+    assert terrain[:, -1].mean() > terrain[:, k + 8].mean()  # the covered part still follows the ramp
 
 
 def test_fully_covered_tile_reports_zero_uncovered(built):

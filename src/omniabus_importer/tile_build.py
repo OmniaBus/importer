@@ -570,7 +570,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         raise DemCoverageError(
             f"elevation model has no data for part of the tile (DEM covers only {covered_fraction * 100:.1f}% "
             f"of it; the rest lies outside the raster or is nodata). Use a larger DEM or lower min_dem_coverage "
-            f"(--min-dem-coverage) to fill the gap with the nearest valid height")
+            f"to fill the gap with the nearest valid height")
     if uncovered_fraction > 0.0:
         # Documented fallback: copy the height of the nearest covered terrain cell.
         _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)

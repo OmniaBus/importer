@@ -30,6 +30,9 @@ def _cmd_route_info(args: argparse.Namespace) -> int:
             prof = profile_along(r.points, dem)
             print(f"  height {prof.height.min():.0f}..{prof.height.max():.0f} m, ascent {prof.total_ascent:.0f} m, "
                   f"steepest 100 m: {prof.max_grade() * 100:.1f} %")
+            if prof.uncovered_fraction > 0.0:
+                print(f"  warning: {prof.uncovered_fraction * 100:.1f}% of the line lies outside the elevation "
+                      f"model (or on nodata); those heights are clamped to the nearest edge", file=sys.stderr)
         if args.stops:
             for s in r.stops:
                 print(f"    - {s.name or '(unnamed)'}  [{s.lat:.5f}, {s.lon:.5f}]")
@@ -60,7 +63,7 @@ def _cmd_build_tile(args: argparse.Namespace) -> int:
     try:
         stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
         return 2
     print(f"tile {args.id} -> {args.out}: {stats}")
     return 0
