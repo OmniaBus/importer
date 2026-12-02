@@ -56,7 +56,7 @@ def osm() -> OsmBuilder:
     return OsmBuilder()
 
 
-def make_town(b: OsmBuilder) -> OsmBuilder:
+def make_town(b: OsmBuilder, sidewalks: bool = True) -> OsmBuilder:
     """Two connected bus-line ways, a side road, a house, a lamp, a tree and two stops.
 
     Line "99" (operator "Test Linien"): way 100 (west -> east) then way 101 (continues east).
@@ -64,7 +64,7 @@ def make_town(b: OsmBuilder) -> OsmBuilder:
     """
     for i, dx in enumerate((-300, -150, 0, 150, 300)):
         b.node(1 + i, dx, 0)  # nodes 1..5 along the main road (y = 0)
-    b.way(100, [1, 2, 3], highway="secondary", name="Hauptstrasse", lit="yes", sidewalk="both")
+    b.way(100, [1, 2, 3], highway="secondary", name="Hauptstrasse", lit="yes", **({"sidewalk": "both"} if sidewalks else {}))
     b.way(101, [3, 4, 5], highway="secondary", name="Hauptstrasse", lit="yes")
     # A side road crossing at node 3.
     b.node(10, 0, -200)

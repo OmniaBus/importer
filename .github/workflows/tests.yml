@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   pytest:
@@ -41,3 +41,4 @@ jobs:
         with:
           name: coverage-xml
           path: coverage.xml
+          retention-days: 7

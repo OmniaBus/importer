@@ -50,7 +50,8 @@ def test_projected_dem_is_reprojected_from_wgs84(tmp_path):
                        crs="EPSG:3035", transform=from_origin(x - 1000, y + 1000, 10.0, 10.0)) as ds:
         ds.write(data, 1)
     m = ElevationModel(str(path))
-    assert m.sample(14.3, 48.3)[0] == pytest.approx(99.5, abs=1.0)  # centre column
+    assert m.sample(14.3, 48.3)[0] == pytest.approx(99.5, abs=0.1)  # centre column
+    m.close()
 
 
 def test_sampling_outside_the_raster_clamps_to_the_edge(ramp_dem):

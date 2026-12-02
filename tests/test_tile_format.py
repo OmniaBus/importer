@@ -51,11 +51,11 @@ def test_top_level_metadata(built):
     assert any("BEV" in a for a in meta["attribution"])
 
 
-def test_name_falls_back_to_id(built):
-    out, _, _, _, (pbf, dem, cfg, routes) = built
+def test_name_falls_back_to_id(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
     cfg2 = TileConfig("only-id", pbf, dem, cfg.bounds)
-    build_tile(cfg2, routes, str(out.parent / "tile2"))
-    assert json.loads((out.parent / "tile2" / "tile.json").read_text())["name"] == "only-id"
+    build_tile(cfg2, routes, str(tmp_path / "tile2"))
+    assert json.loads((tmp_path / "tile2" / "tile.json").read_text())["name"] == "only-id"
 
 
 def test_checksums_match_files(built):

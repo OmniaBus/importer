@@ -8,11 +8,12 @@ import trimesh
 
 from omniabus_importer.osm_routes import find_routes
 from omniabus_importer.tile_build import TileConfig, build_tile
-from conftest import LAT0, LON0, make_town
+from conftest import LAT0, LON0, OsmBuilder, make_town
 
 
-def _build(osm, tmp_path, dem, extra):
-    make_town(osm)
+def _build(osm, tmp_path, dem, extra, sidewalks=True):
+    tmp_path.mkdir(exist_ok=True)
+    make_town(osm, sidewalks)
     extra(osm)
     pbf = osm.write(tmp_path / "scene.osm.pbf")
     cfg = TileConfig("feat", pbf, dem, (LON0 - 0.005, LAT0 - 0.003, LON0 + 0.005, LAT0 + 0.003))
@@ -34,15 +35,19 @@ def test_no_shop_means_no_shop_fronts(osm, tmp_path, flat_dem):
     assert stats["shop_buildings"] == 0 and stats["buildings"] == 1
 
 
-def test_wood_area_is_filled_with_trees_and_stays_off_the_road(osm, tmp_path, flat_dem):
+def test_wood_is_filled_with_conifers_and_trees_stay_off_the_road(osm, tmp_path, flat_dem):
     def extra(b):
-        ring = [b.node(70 + i, dx, dy) for i, (dx, dy) in enumerate(((-250, 60), (-100, 60), (-100, 200), (-250, 200)))]
+        # The wood straddles the main road (z = 0, east-west) between x = -250 and -100.
+        ring = [b.node(70 + i, dx, dy) for i, (dx, dy) in enumerate(((-250, -60), (-100, -60), (-100, 60), (-250, 60)))]
         b.way(120, ring + [ring[0]], natural="wood", leaf_type="needleleaved")
 
     out, meta, _ = _build(osm, tmp_path, flat_dem, extra)
     recs = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
     assert meta["trees"]["count"] > 20
     assert (recs[:, 4] == 1).sum() > 20, "needleleaved wood must produce conifers (kind 1)"
+    in_wood = recs[(recs[:, 0] > -250) & (recs[:, 0] < -100)]
+    assert len(in_wood) > 20
+    assert np.abs(in_wood[:, 2]).min() > 3.0, "no tree may stand on the carriageway of the road crossing the wood"
 
 
 def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
@@ -60,18 +65,28 @@ def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
     assert 131 not in roads, "tunnels are skipped (documented v0 limitation)"
 
 
-def test_tree_row_and_non_drivable_ways(osm, tmp_path, flat_dem):
+def test_tree_row_and_sidewalk_ways(tmp_path, flat_dem):
     def extra(b):
         for i in range(3):
             b.node(90 + i, -50 + 40 * i, -60)
         b.way(140, [90, 91, 92], natural="tree_row")
+
+    def paths(b):
         b.node(95, -40, -80)
         b.node(96, 40, -80)
         b.way(141, [95, 96], highway="footway")
         b.way(142, [95, 96], highway="footway", footway="sidewalk")
 
-    out, meta, _ = _build(osm, tmp_path, flat_dem, extra)
+    # Baseline without the town's own sidewalk=both, so any sidewalk mesh comes from the new ways.
+    base_dir = tmp_path / "base"
+    out_dir = tmp_path / "with"
+    out_base, base, _ = _build(OsmBuilder(), base_dir, flat_dem, lambda b: None, sidewalks=False)
+    out, meta, _ = _build(OsmBuilder(), out_dir, flat_dem, lambda b: (extra(b), paths(b)), sidewalks=False)
     assert 141 not in {r["osm_id"] for r in meta["roads"]}  # footways are paths, not roads
-    assert meta["trees"]["count"] >= 3
-    scene = trimesh.load(out / "meshes.glb")
-    assert any(n.startswith("sidewalks_") for n in scene.geometry)
+    added = meta["trees"]["count"] - base["trees"]["count"]
+    assert added >= 3  # the row is interpolated between its nodes
+    recs = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
+    row = recs[np.isclose(recs[:, 2], 60.0, atol=1.5)]  # tile z = -north, the row lies 60 m south of the road
+    assert len(row) >= 3
+    assert any(n.startswith("sidewalks_") for n in trimesh.load(out / "meshes.glb").geometry)
+    assert not any(n.startswith("sidewalks_") for n in trimesh.load(out_base / "meshes.glb").geometry)
