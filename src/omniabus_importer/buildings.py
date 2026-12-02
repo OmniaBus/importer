@@ -149,3 +149,39 @@ def colours(osm_id: int, gabled: bool) -> tuple[tuple, tuple]:
     wall = rng.choice(WALL_COLOURS)
     roof = rng.choice(ROOF_RED if gabled else ROOF_FLAT)
     return wall, roof
+
+
+SHOP_BUILDING_TYPES = {"retail", "commercial", "supermarket", "kiosk"}
+SHOP_AMENITIES = {"restaurant", "cafe", "pharmacy", "bank", "fast_food", "bar", "pub",
+                  "ice_cream", "post_office", "bureau_de_change"}
+SHOPFRONT_ROAD_DISTANCE = 30.0  # m: a wall farther from any road is a back wall
+
+
+def is_shop_poi(tags) -> bool:
+    return "shop" in tags or tags.get("amenity") in SHOP_AMENITIES
+
+
+def shopfront_faces(walls: trimesh.Trimesh, roads) -> np.ndarray:
+    """Boolean mask of wall faces that face a road (shop fronts).
+
+    A vertical face counts when the nearest road is within SHOPFRONT_ROAD_DISTANCE and lies
+    in front of it (outward normal pointing towards the road). `roads`: shapely geometry of
+    road centre lines in the tile frame (x, z).
+    """
+    import shapely
+
+    normals = walls.face_normals
+    vertical = np.abs(normals[:, 1]) < 0.3
+    mask = np.zeros(len(normals), bool)
+    if roads is None or not vertical.any():
+        return mask
+    centres = walls.triangles_center
+    idx = np.nonzero(vertical)[0]
+    pts = shapely.points(centres[idx][:, [0, 2]])
+    nearest = shapely.shortest_line(pts, roads)
+    coords = shapely.get_coordinates(nearest).reshape(-1, 2, 2)
+    d = coords[:, 1] - coords[:, 0]
+    dist = np.linalg.norm(d, axis=1)
+    toward = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d / np.maximum(dist[:, None], 1e-9))
+    mask[idx] = (dist < SHOPFRONT_ROAD_DISTANCE) & (toward > 0.4)
+    return mask

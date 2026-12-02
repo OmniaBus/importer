@@ -25,7 +25,8 @@ import shapely.ops
 import random
 from shapely.geometry import LineString, Polygon, box
 
-from .buildings import building_mesh, building_spec, colours, facade_uv
+from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
+                        shopfront_faces)
 from .elevation import ElevationModel
 from .lighting import bake as bake_light
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
@@ -323,11 +324,29 @@ def _add_road(prof: RoadProfile, c: Centreline, junction_ends: tuple[bool, bool]
         markings.add(_strip(c, mk.offset - MARKING_WIDTH / 2, mk.offset + MARKING_WIDTH / 2, 0.012, mask))
 
 
-def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: trimesh.Scene) -> int:
-    """Extrude OSM building footprints (closed ways) onto the shaped terrain, chunked."""
+def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: trimesh.Scene, roads=None):
+    """Extrude OSM building footprints (closed ways) onto the shaped terrain, chunked.
+
+    Buildings with a shop or restaurant inside (or tagged as retail/commercial) get shop
+    fronts on the ground floor of their road-facing walls (vertex alpha 0 on those faces).
+    """
+    shop_points = []
+    for o in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
+        if not is_shop_poi(o.tags):
+            continue
+        if o.is_node() and o.location.valid():
+            shop_points.append(to_tile(o.location.lon, o.location.lat))
+        elif o.is_way():
+            n = [x for x in o.nodes if x.location.valid()]
+            if n:
+                lo = np.mean([x.lon for x in n])
+                la = np.mean([x.lat for x in n])
+                shop_points.append(to_tile(lo, la))
+    shop_tree = shapely.STRtree(shapely.points(np.array(shop_points, float).reshape(-1, 2))) if shop_points else None
     per_chunk: dict[tuple[int, int], list[trimesh.Trimesh]] = {}
     polys: list[Polygon] = []
     count = 0
+    n_shopfronts = 0
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way() or "building" not in w.tags or not w.is_closed():
             continue
@@ -351,14 +370,21 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
             roof.unmerge_vertices()
         wall_rgb, roof_rgb = colours(w.id, spec.gabled)
         eave = base + spec.height
+        has_shop = w.tags.get("building") in SHOP_BUILDING_TYPES or is_shop_poi(w.tags) or (
+            shop_tree is not None and len(shop_tree.query(poly, predicate="intersects")) > 0)
         parts = [walls] if roof is None else [walls, roof]
         for part in parts:
             # Per-vertex colour (flat roofs: top faces in roof colour) plus facade data as UV.
+            # Alpha 0 marks shop-front faces (vertices are unshared, so per face).
             is_roof = part is roof
             vc = np.tile([*(roof_rgb if is_roof else wall_rgb), 1.0], (len(part.vertices), 1))
             if not is_roof and roof is None:
                 top = part.vertex_normals[:, 1] > 0.9
                 vc[top, :3] = roof_rgb
+            if has_shop and not is_roof:
+                fronts = shopfront_faces(part, roads)
+                vc[part.faces[fronts].ravel(), 3] = 0.0
+                n_shopfronts += int(fronts.any())
             part.visual = trimesh.visual.TextureVisuals(
                 uv=facade_uv(len(part.vertices), base, spec.levels, eave),
                 material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
@@ -381,7 +407,7 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
         centre = np.array([(i + 0.5) * cfg.chunk_size, 0.0, (j + 0.5) * cfg.chunk_size])
         m.apply_translation(-centre)
         scene.add_geometry(m, geom_name=f"buildings_{i}_{j}", transform=trimesh.transformations.translation_matrix(centre))
-    return count, polys
+    return count, polys, n_shopfronts
 
 
 def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
@@ -590,7 +616,9 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     terrain.h.astype("<f4").tofile(terrain_path)
 
     say("buildings")
-    n_buildings, building_polys = _add_buildings(cfg, terrain, to_tile, box(min_x, min_z, max_x, max_z), scene)
+    road_lines = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]) if profiles else None
+    n_buildings, building_polys, n_shopfronts = _add_buildings(cfg, terrain, to_tile, box(min_x, min_z, max_x, max_z),
+                                                               scene, road_lines)
 
     say("vegetation and ground cover")
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable] +
@@ -707,5 +735,5 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     (out / "tile.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     dem.close()
     return {"size_m": (max_x - min_x, max_z - min_z), "terrain": terrain.h.shape, "roads": len(road_meta),
-            "buildings": n_buildings, "trees": int(len(tree_arr)), "lamps": len(lamps),
+            "buildings": n_buildings, "shop_buildings": n_shopfronts, "trees": int(len(tree_arr)), "lamps": len(lamps),
             "stops": len(stops), "triangles": sum(len(g.faces) for g in scene.geometry.values())}

@@ -1,7 +1,9 @@
 import numpy as np
 from shapely.geometry import Polygon
 
-from omniabus_importer.buildings import building_mesh, building_spec, colours, facade_uv
+from shapely.geometry import LineString
+
+from omniabus_importer.buildings import building_mesh, building_spec, colours, facade_uv, is_shop_poi, shopfront_faces
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -47,3 +49,14 @@ def test_levels_and_facade_uv():
     assert np.allclose(uv[0], [5762.5, 277.5])
     levels, rest = divmod(uv[0, 0], 1000.0)
     assert levels == 5 and np.isclose(rest - 500.0, 262.5)
+
+
+def test_shop_fronts_only_on_the_road_side():
+    walls, _ = building_mesh(building_spec(9, {"building": "retail", "roof:shape": "flat"}, SQUARE), base=0.0)
+    road = LineString([(-20.0, -5.0), (30.0, -5.0)])  # runs along the z = 0 side, 5 m away
+    mask = shopfront_faces(walls, road)
+    fronts = walls.face_normals[mask]
+    assert len(fronts) > 0
+    assert np.all(fronts[:, 2] < -0.9)  # only the wall facing -z (towards the road)
+    assert is_shop_poi({"shop": "bakery"}) and is_shop_poi({"amenity": "cafe"})
+    assert not is_shop_poi({"amenity": "bench"})
