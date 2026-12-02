@@ -255,3 +255,15 @@ def test_min_dem_coverage_is_validated(built, tmp_path, capsys):
     assert main(["build-tile", "--pbf", pbf, "--dem", dem, "--ref", "99", "--id", "x", "--out", str(tmp_path / "x"),
                  "--min-dem-coverage", "2"]) == 2
     assert "within 0..1" in capsys.readouterr().err
+
+
+def test_rejected_build_closes_the_dem(built, tmp_path, monkeypatch):
+    from omniabus_importer import tile_build
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    far = _shifted_dem(dem, tmp_path, "far.tif", 1.0)
+    closed = []
+    real = tile_build.ElevationModel.close
+    monkeypatch.setattr(tile_build.ElevationModel, "close", lambda self: (closed.append(1), real(self))[1])
+    with pytest.raises(DemCoverageError):
+        build_tile(TileConfig("f", pbf, far, cfg.bounds), routes, str(tmp_path / "f_tile"))
+    assert closed

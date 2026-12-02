@@ -567,6 +567,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     covered_fraction = float(covered.mean())
     uncovered_fraction = 1.0 - covered_fraction
     if not covered.any() or covered_fraction < cfg.min_dem_coverage:
+        dem.close()
         raise DemCoverageError(
             f"elevation model has no data for part of the tile (DEM covers only {covered_fraction * 100:.1f}% "
             f"of it; the rest lies outside the raster or is nodata). Use a larger DEM or lower min_dem_coverage "
