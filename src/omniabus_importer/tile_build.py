@@ -21,18 +21,22 @@ import numpy as np
 import osmium
 import trimesh
 import shapely
+import shapely.ops
 import random
 from shapely.geometry import LineString, Polygon, box
 
 from .buildings import building_mesh, building_spec, colours
 from .elevation import ElevationModel
+from .lighting import bake as bake_light
+from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
+from .styles import DEFAULT as STYLE
 from .vegetation import Tree, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
 from .geo import EnuFrame
 from .osm_routes import Route
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
-FORMAT_VERSION = "0.2"
+FORMAT_VERSION = "0.3"
 ROAD_LIFT = 0.10  # m, road surface above the terrain under it
 
 Progress = Callable[[str], None]
@@ -203,21 +207,23 @@ class _MeshBucket:
         if geom:
             self.parts.append(trimesh.Trimesh(*geom, process=False))
 
-    def chunks(self, rgba, size: float):
+    def chunks(self, rgba, size: float, light=None):
         """Split into square chunks (by triangle centre) so the game can cull and fade them.
+        `light(vertices) -> 0..1` bakes street-light illumination into the vertex colour alpha.
         Yields (chunk key, mesh relative to its centre, centre)."""
         if not self.parts:
             return
         m = trimesh.util.concatenate(self.parts)
         centres = m.triangles_center
         keys = np.floor(centres[:, [0, 2]] / size).astype(int)
-        material = _material(rgba)
         for key in np.unique(keys, axis=0):
             sel = np.all(keys == key, axis=1)
             sub = m.submesh([np.nonzero(sel)[0]], append=True)
             centre = np.array([(key[0] + 0.5) * size, 0.0, (key[1] + 0.5) * size])
+            colours = np.tile(np.array(rgba, float), (len(sub.vertices), 1))
+            colours[:, 3] = light(sub.vertices) if light is not None else 0.0
             sub.apply_translation(-centre)
-            sub.visual = trimesh.visual.TextureVisuals(material=material)
+            sub.visual = trimesh.visual.ColorVisuals(sub, vertex_colors=(colours * 255).astype(np.uint8))
             yield f"{key[0]}_{key[1]}", sub, centre
 
 
@@ -338,6 +344,11 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
             continue
         base = float(np.min(terrain.sample(x, z)))
         walls, roof = building_mesh(spec, base)
+        # Flat shading: no shared vertices between faces, so exported normals are face normals
+        # (the game's facade shader lays windows out along them).
+        walls.unmerge_vertices()
+        if roof is not None:
+            roof.unmerge_vertices()
         wall_rgb, roof_rgb = colours(w.id, spec.gabled)
         if roof is None:
             # Flat roof: colour the top faces like a roof, the rest like walls.
@@ -413,6 +424,67 @@ def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
     return trees, ground
 
 
+LAMP_RECORD = 13  # floats per lamp in lamps.bin
+
+
+def _street_lights(cfg: TileConfig, to_tile, tile_box, terrain: Terrain, profiles, lit_by_way, buildings):
+    """Lamp records: head x,y,z, heading, kind, anchor A x,y,z,is_pole, anchor B x,y,z,is_pole.
+
+    Mapped lamps (highway=street_lamp) are masts at their real position; lit roads get
+    generated lamps: cable-suspended over the road where the regional style says so and
+    house walls are close on both sides, masts on the right-hand edge otherwise.
+    """
+    style = STYLE.lighting
+    mapped: list[Lamp] = []
+    road_lines = [LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]
+    roads_union = shapely.union_all(road_lines) if road_lines else None
+    for n in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE):
+        if n.tags.get("highway") != "street_lamp" or not n.location.valid():
+            continue
+        x, z = to_tile(n.location.lon, n.location.lat)
+        p = shapely.Point(float(x), float(z))
+        if not tile_box.contains(p):
+            continue
+        heading = 0.0
+        if roads_union is not None:
+            q = shapely.ops.nearest_points(p, roads_union)[1]
+            d = np.array([q.x - p.x, q.y - p.y])
+            if np.linalg.norm(d) > 0.1:
+                heading = float(np.arctan2(-d[0], -d[1]))  # arm towards the road
+        mapped.append(Lamp(float(x), float(z), heading, style.mast_height))
+
+    generated: list[Lamp] = []
+    for nw, prof, pts, _ in profiles:
+        if nw.bridge or not lit_by_way.get(nw.way_id, False):
+            continue
+        half = prof.width / 2
+        hanging = []
+        if prof.highway in style.suspended_classes:
+            hanging, _ = suspended_along(pts, half, buildings, style)
+        masts = lamps_along(pts, half, prof.highway, prof.oneway)
+        if hanging:
+            hx = np.array([[l.x, l.z] for l in hanging])
+            masts = [m for m in masts if np.min(np.hypot(hx[:, 0] - m.x, hx[:, 1] - m.z)) > style.suspended_spacing * 0.7]
+        generated += hanging + masts
+    lamps = mapped + drop_near_mapped(generated, mapped)
+
+    records = []
+    for l in lamps:
+        if not tile_box.contains(shapely.Point(l.x, l.z)):
+            continue
+        ground = float(terrain.sample(l.x, l.z)) + ROAD_LIFT
+        if l.kind == MAST:
+            arm = np.array([-np.sin(l.heading), -np.cos(l.heading)]) * 1.6
+            head = (l.x + arm[0], ground + l.height - 0.15, l.z + arm[1])
+            records.append([*head, l.heading, MAST, l.x, ground, l.z, 1.0, *head, 0.0])
+        else:
+            head = (l.x, ground + l.height, l.z)
+            (ax, az, apole), (bx, bz, bpole) = l.anchors
+            records.append([*head, l.heading, l.kind, ax, head[1] + 0.4, az, float(apole),
+                            bx, head[1] + 0.4, bz, float(bpole)])
+    return records
+
+
 def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Progress | None = None) -> dict:
     say = progress or (lambda _m: None)
     out = Path(out_dir)
@@ -451,6 +523,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     road_meta = []
     carriageway, sidewalks, kerbs, markings = _MeshBucket(), _MeshBucket(), _MeshBucket(), _MeshBucket()
     drivable: list[tuple[NetWay, RoadProfile]] = []
+    lit_by_way: dict[int, bool] = {}
     paths: list[tuple[np.ndarray, float, bool, bool]] = []
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way() or "highway" not in w.tags:
@@ -473,6 +546,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         is_bridge = tags.get("bridge") not in (None, "no")
         if prof is not None:
             drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge), prof))
+            lit_by_way[w.id] = is_lit(tags)
             road_meta.append({"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
                               "width": round(prof.width, 2), "lanes": prof.lanes, "oneway": prof.oneway,
                               "bridge": is_bridge})
@@ -502,13 +576,6 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         c = _centreline(xz, pw / 2, terrain, ROAD_LIFT - 0.02, (xz[0], xz[-1]) if is_bridge else None)
         if c:
             sidewalks.add(_strip(c, -pw / 2, pw / 2, KERB_HEIGHT if raised else 0.0))
-    for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
-                               ("sidewalks", sidewalks, [0.62, 0.62, 0.60, 1.0]),
-                               ("kerbs", kerbs, [0.70, 0.70, 0.68, 1.0]),
-                               ("markings", markings, [0.95, 0.95, 0.95, 1.0])):
-        for key, m, centre in bucket.chunks(rgba, cfg.chunk_size):
-            scene.add_geometry(m, geom_name=f"{name}_{key}",
-                               transform=trimesh.transformations.translation_matrix(centre))
 
     terrain_path = out / "terrain.bin"
     terrain.h.astype("<f4").tofile(terrain_path)
@@ -527,6 +594,23 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     trees_path = out / "trees.bin"
     tree_arr.tofile(trees_path)
 
+    say("street lights")
+    lamps = _street_lights(cfg, to_tile, box(min_x, min_z, max_x, max_z), terrain, profiles, lit_by_way,
+                           shapely.union_all(building_polys) if building_polys else None)
+    heads = np.array([[l[0], l[1], l[2]] for l in lamps], dtype=float).reshape(-1, 3)
+    light = (lambda verts: bake_light(np.asarray(verts), heads)) if len(heads) else None
+    lamps_path = out / "lamps.bin"
+    np.array(lamps, dtype="<f4").reshape(-1, LAMP_RECORD).tofile(lamps_path)
+
+    say("road meshes (with baked street light)")
+    for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
+                               ("sidewalks", sidewalks, [0.62, 0.62, 0.60, 1.0]),
+                               ("kerbs", kerbs, [0.70, 0.70, 0.68, 1.0]),
+                               ("markings", markings, [0.95, 0.95, 0.95, 1.0])):
+        for key, m, centre in bucket.chunks(rgba, cfg.chunk_size, light):
+            scene.add_geometry(m, geom_name=f"{name}_{key}",
+                               transform=trimesh.transformations.translation_matrix(centre))
+
     say("terrain: render mesh (LODs)")
     chunk = int(round(cfg.chunk_size / s))
     rows, cols = terrain.h.shape
@@ -540,7 +624,8 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
                 vx = mesh.vertices + centre
                 cc = np.clip(np.round((vx[:, 0] - min_x) / s).astype(int), 0, cols - 1)
                 rr = np.clip(np.round((vx[:, 2] - min_z) / s).astype(int), 0, rows - 1)
-                rgba = np.column_stack([ground_rgb[rr, cc], np.ones(len(vx))])
+                glow = light(vx) if (light is not None and lod < 2) else np.zeros(len(vx))
+                rgba = np.column_stack([ground_rgb[rr, cc], glow])
                 mesh.visual = trimesh.visual.ColorVisuals(mesh, vertex_colors=(rgba * 255).astype(np.uint8))
                 scene.add_geometry(mesh, geom_name=f"terrain_{r0 // chunk}_{c0 // chunk}_lod{lod}",
                                    transform=trimesh.transformations.translation_matrix(centre))
@@ -595,6 +680,9 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         "terrain": {"file": "terrain.bin", "encoding": "float32-le", "width": int(cols), "depth": int(rows),
                     "spacing": s, "min_x": min_x, "min_z": min_z, "sha256": _sha256(terrain_path)},
         "meshes": {"file": "meshes.glb", "sha256": _sha256(glb_path)},
+        "lamps": {"file": "lamps.bin", "count": int(len(lamps)), "record_floats": LAMP_RECORD,
+                  "encoding": "float32-le head x,y,z, heading, kind (0 mast, 1 suspended), anchor A x,y,z,"
+                              " is_pole, anchor B x,y,z, is_pole", "sha256": _sha256(lamps_path)},
         "trees": {"file": "trees.bin", "encoding": "float32-le x,y,z,height,kind (0 broadleaf, 1 conifer)",
                   "count": int(len(tree_arr)), "sha256": _sha256(trees_path)},
         "roads": road_meta,
@@ -610,5 +698,5 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     (out / "tile.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     dem.close()
     return {"size_m": (max_x - min_x, max_z - min_z), "terrain": terrain.h.shape, "roads": len(road_meta),
-            "buildings": n_buildings, "trees": int(len(tree_arr)),
+            "buildings": n_buildings, "trees": int(len(tree_arr)), "lamps": len(lamps),
             "stops": len(stops), "triangles": sum(len(g.faces) for g in scene.geometry.values())}
