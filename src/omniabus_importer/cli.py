@@ -8,7 +8,7 @@ import sys
 from . import __version__
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
-from .tile_build import TileConfig, build_tile
+from .tile_build import DemCoverageError, TileConfig, build_tile
 from .osm_routes import RouteNotFound, find_routes
 
 
@@ -52,8 +52,13 @@ def _cmd_build_tile(args: argparse.Namespace) -> int:
     dlat = args.margin / 111_320.0
     dlon = dlat / max(0.1, __import__("math").cos(__import__("math").radians((min_lat + max_lat) / 2)))
     cfg = TileConfig(tile_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem,
+                     min_dem_coverage=args.min_dem_coverage,
                      bounds=(min_lon - dlon, min_lat - dlat, max_lon + dlon, max_lat + dlat))
-    stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
+    try:
+        stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
+    except DemCoverageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(f"tile {args.id} -> {args.out}: {stats}")
     return 0
 
@@ -86,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--id", required=True, help="tile id, e.g. linz38-dev")
     p.add_argument("--name", help="region name for the place search, e.g. 'Linz'")
     p.add_argument("--out", required=True, help="output directory")
+    p.add_argument("--min-dem-coverage", type=float, default=1.0, metavar="FRACTION",
+                   help="required fraction (0-1) of the tile covered by real DEM data; default 1 = fail if any "
+                        "part is outside the raster or nodata; lower values fill the gap with the nearest valid "
+                        "height and warn (0 = accept any partial coverage; no coverage at all always fails)")
     p.add_argument("--margin", type=float, default=300.0, help="metres around the lines")
     p.set_defaults(func=_cmd_build_tile)
 

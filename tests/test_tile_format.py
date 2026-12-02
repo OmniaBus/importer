@@ -8,7 +8,7 @@ import pytest
 import trimesh
 
 from omniabus_importer.osm_routes import find_routes
-from omniabus_importer.tile_build import FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
+from omniabus_importer.tile_build import DemCoverageError, FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
 from conftest import LAT0, LON0, OsmBuilder, make_town
 
 
@@ -155,5 +155,66 @@ def test_nodata_inside_the_tile_is_rejected(built, tmp_path):
     with rasterio.open(holey, "w", **profile) as ds:
         ds.write(data, 1)
     cfg2 = TileConfig("holey", pbf, holey, cfg.bounds)
-    with pytest.raises(ValueError, match="no data"):
+    with pytest.raises(DemCoverageError, match="no data"):
         build_tile(cfg2, routes, str(tmp_path / "holey_tile"))
+
+
+def _shifted_dem(dem, tmp_path, name, shift_lon):
+    """Copy of the DEM moved east by shift_lon degrees (so the tile hangs partly outside it)."""
+    import rasterio
+    from rasterio.transform import Affine
+    out = str(tmp_path / name)
+    with rasterio.open(dem) as src:
+        data, profile = src.read(1), src.profile
+    profile["transform"] = src.transform @ Affine.translation(shift_lon / src.transform.a, 0)
+    with rasterio.open(out, "w", **profile) as ds:
+        ds.write(data, 1)
+    return out
+
+
+def test_tile_partly_outside_dem_is_rejected_by_default(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    with pytest.raises(DemCoverageError, match=r"no data for part of the tile.*DEM covers only [0-9.]+%"):
+        build_tile(TileConfig("p", pbf, partial, cfg.bounds), routes, str(tmp_path / "p_tile"))
+
+
+def test_tile_fully_outside_dem_is_always_rejected(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    far = _shifted_dem(dem, tmp_path, "far.tif", 1.0)
+    with pytest.raises(DemCoverageError, match="DEM covers only 0.0%"):
+        build_tile(TileConfig("f", pbf, far, cfg.bounds, min_dem_coverage=0.0), routes, str(tmp_path / "f_tile"))
+
+
+def test_allow_partial_dem_fills_with_nearest_and_reports_fraction(built, tmp_path):
+    _, _, stats, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    msgs = []
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.0)
+    st = build_tile(cfg2, routes, str(tmp_path / "p_tile"), progress=msgs.append)
+    frac = st["dem_uncovered_fraction"]
+    assert 0.0 < frac < 1.0
+    assert any("warning" in m and "outside the elevation model" in m and f"{frac * 100:.1f}%" in m for m in msgs)
+    terrain = np.fromfile(tmp_path / "p_tile" / "terrain.bin", "<f4")
+    assert np.isfinite(terrain).all()
+
+
+def test_fully_covered_tile_reports_zero_uncovered(built):
+    _, _, stats, _, _ = built
+    assert stats["dem_uncovered_fraction"] == 0.0
+
+
+def test_min_dem_coverage_threshold(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.01)
+    st = build_tile(cfg2, routes, str(tmp_path / "p_tile"), progress=lambda m: None)
+    assert st["dem_uncovered_fraction"] > 0
+
+
+def test_min_dem_coverage_above_actual_is_rejected(built, tmp_path):
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    partial = _shifted_dem(dem, tmp_path, "partial.tif", 0.0195)
+    cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.999)
+    with pytest.raises(DemCoverageError):
+        build_tile(cfg2, routes, str(tmp_path / "p_tile"))

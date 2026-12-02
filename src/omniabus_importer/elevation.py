@@ -22,19 +22,30 @@ class ElevationModel:
         epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
         self.nodata = self._ds.nodata
+        bad = ~np.isfinite(self._data)
+        if self.nodata is not None:
+            bad |= self._data == self.nodata
+        # Per cell: all four corners of the bilinear stencil starting here are valid data.
+        ok = ~bad
+        self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
 
     def close(self) -> None:
         self._ds.close()
 
-    def sample(self, lon, lat) -> np.ndarray:
+    def _locate(self, lon, lat):
+        """Continuous pixel coordinates (pixel centres at integers) of lon/lat points."""
         lon = np.atleast_1d(np.asarray(lon, float))
         lat = np.atleast_1d(np.asarray(lat, float))
         if self._to_raster is not None:
             lon, lat = self._to_raster.transform(lon, lat)
         col, row = self._inv @ (lon, lat)
         # Pixel centres are at +0.5.
-        x = np.asarray(col) - 0.5
-        y = np.asarray(row) - 0.5
+        return np.asarray(col) - 0.5, np.asarray(row) - 0.5
+
+    def sample(self, lon, lat) -> np.ndarray:
+        """Bilinear heights. Points outside the raster are clamped to the edge value without
+        any marker, so combine with `covered()` wherever the result must be trustworthy."""
+        x, y = self._locate(lon, lat)
         x0 = np.clip(np.floor(x).astype(int), 0, self._data.shape[1] - 2)
         y0 = np.clip(np.floor(y).astype(int), 0, self._data.shape[0] - 2)
         fx = np.clip(x - x0, 0.0, 1.0)
@@ -43,6 +54,16 @@ class ElevationModel:
         top = d[y0, x0] * (1 - fx) + d[y0, x0 + 1] * fx
         bottom = d[y0 + 1, x0] * (1 - fx) + d[y0 + 1, x0 + 1] * fx
         return top * (1 - fy) + bottom * fy
+
+    def covered(self, lon, lat) -> np.ndarray:
+        """Boolean mask: the point lies inside the raster extent and none of the four cells
+        `sample()` interpolates between is nodata/NaN."""
+        x, y = self._locate(lon, lat)
+        h, w = self._data.shape
+        inside = (x >= -0.5) & (x <= w - 0.5) & (y >= -0.5) & (y <= h - 0.5)
+        x0 = np.clip(np.floor(x).astype(int), 0, w - 2)
+        y0 = np.clip(np.floor(y).astype(int), 0, h - 2)
+        return inside & self._valid_cells[y0, x0]
 
 
 @dataclass
