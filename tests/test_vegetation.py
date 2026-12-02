@@ -1,8 +1,8 @@
 import numpy as np
 from shapely.geometry import Polygon, box
 
-from omniabus_importer.vegetation import (BROADLEAF, CONIFER, GROUND_COLOURS, GROUND_DEFAULT, fill_wood,
-                                          rasterize_ground, tree_row)
+from omniabus_importer.vegetation import (BROADLEAF, CONIFER, GROUND_COLOURS, GROUND_DEFAULT, Tree, clear_of,
+                                          fill_wood, rasterize_ground, tree_row)
 
 WOOD = Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])
 
@@ -20,6 +20,15 @@ def test_wood_is_filled_deterministically_and_avoids_blocked_areas():
 def test_tree_row_spacing():
     trees = tree_row(1, np.array([[0.0, 0.0], [80.0, 0.0]]), {})
     assert len(trees) == 10 and all(t.kind == BROADLEAF for t in trees)
+
+
+def test_mapped_trees_are_moved_off_the_road_or_dropped():
+    road = box(0, 0, 100, 10)  # carriageway incl. clearance
+    trees = [Tree(20.0, 9.0, 12.0, BROADLEAF),  # 1 m inside: moved out
+             Tree(40.0, 5.0, 12.0, BROADLEAF),  # in the middle of the road: dropped
+             Tree(60.0, 15.0, 12.0, BROADLEAF)]  # clear: unchanged
+    kept = clear_of(trees, road, max_shift=4.0, margin=0.5)
+    assert [(t.x, t.z) for t in kept] == [(20.0, 10.5), (60.0, 15.0)]
 
 
 def test_ground_colours_by_priority():

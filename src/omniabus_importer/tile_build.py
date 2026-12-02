@@ -31,7 +31,7 @@ from .elevation import ElevationModel
 from .lighting import bake as bake_light
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
 from .styles import DEFAULT as STYLE
-from .vegetation import Tree, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
+from .vegetation import Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
 from .geo import EnuFrame
 from .osm_routes import Route
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
@@ -443,21 +443,22 @@ def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
             if cls in ("forest", "wood"):
                 trees += fill_wood(a.orig_id(), poly, a.tags, blocked)
 
-    # Single trees and tree rows.
+    # Single trees and tree rows (mapped positions, moved off roads and out of buildings).
+    mapped = []
     for obj in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if obj.is_node() and obj.tags.get("natural") == "tree" and obj.location.valid():
             x, z = to_tile(obj.location.lon, obj.location.lat)
             if tile_box.contains(shapely.Point(float(x), float(z))):
                 rng = random.Random(obj.id)
                 kind = max(tree_kind(obj.tags), 0)
-                trees.append(Tree(float(x), float(z), tree_height(obj.tags, rng, kind), kind))
+                mapped.append(Tree(float(x), float(z), tree_height(obj.tags, rng, kind), kind))
         elif obj.is_way() and obj.tags.get("natural") == "tree_row":
             coords = [(n.lon, n.lat) for n in obj.nodes if n.location.valid()]
             if len(coords) >= 2:
                 line = to_poly(coords)
-                trees += [t for t in tree_row(obj.id, line, obj.tags)
-                          if tile_box.contains(shapely.Point(t.x, t.z))]
-    return trees, ground
+                mapped += [t for t in tree_row(obj.id, line, obj.tags)
+                           if tile_box.contains(shapely.Point(t.x, t.z))]
+    return trees + clear_of(mapped, blocked), ground
 
 
 LAMP_RECORD = 13  # floats per lamp in lamps.bin

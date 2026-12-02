@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
+import shapely.ops
 from shapely.geometry import Polygon
 
 BROADLEAF, CONIFER = 0, 1
@@ -91,6 +92,34 @@ def fill_wood(osm_id: int, poly: Polygon, tags, blocked) -> list[Tree]:
         kind = kind_default if kind_default >= 0 else (CONIFER if rng.random() < 0.5 else BROADLEAF)
         trees.append(Tree(float(x), float(z), tree_height({}, rng, kind), kind))
     return trees
+
+
+def clear_of(trees: list[Tree], blocked, max_shift: float = 4.5, margin: float = 1.0) -> list[Tree]:
+    """Mapped trees standing in a `blocked` area (roads, buildings): OSM positions are often a few
+    metres off, so move each one to just outside the nearest edge (`margin` beyond it); drop it if
+    that is more than `max_shift` away or the new spot is blocked as well."""
+    if blocked is None or not trees:
+        return trees
+    xs = np.array([t.x for t in trees])
+    zs = np.array([t.z for t in trees])
+    inside = shapely.contains_xy(blocked, xs, zs)
+    edge = blocked.boundary
+    kept = []
+    for t, hit in zip(trees, inside):
+        if not hit:
+            kept.append(t)
+            continue
+        p = shapely.Point(t.x, t.z)
+        q = shapely.ops.nearest_points(edge, p)[0]
+        d = p.distance(q)
+        if d + margin > max_shift or d < 1e-6:
+            continue
+        nx = q.x + (q.x - t.x) / d * margin
+        nz = q.y + (q.y - t.z) / d * margin
+        if shapely.contains_xy(blocked, nx, nz):
+            continue
+        kept.append(Tree(float(nx), float(nz), t.height, t.kind))
+    return kept
 
 
 def tree_row(osm_id: int, line: np.ndarray, tags) -> list[Tree]:
