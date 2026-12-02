@@ -25,7 +25,7 @@ import shapely.ops
 import random
 from shapely.geometry import LineString, Polygon, box
 
-from .buildings import building_mesh, building_spec, colours
+from .buildings import building_mesh, building_spec, colours, facade_uv
 from .elevation import ElevationModel
 from .lighting import bake as bake_light
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
@@ -350,25 +350,34 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
         if roof is not None:
             roof.unmerge_vertices()
         wall_rgb, roof_rgb = colours(w.id, spec.gabled)
-        if roof is None:
-            # Flat roof: colour the top faces like a roof, the rest like walls.
-            top = walls.face_normals[:, 1] > 0.9
-            fc = np.tile([*wall_rgb, 1.0], (len(walls.faces), 1))
-            fc[top] = [*roof_rgb, 1.0]
-            walls.visual = trimesh.visual.ColorVisuals(walls, face_colors=(fc * 255).astype(np.uint8))
-            parts = [walls]
-        else:
-            walls.visual = trimesh.visual.ColorVisuals(walls, face_colors=np.tile(
-                (np.array([*wall_rgb, 1.0]) * 255).astype(np.uint8), (len(walls.faces), 1)))
-            roof.visual = trimesh.visual.ColorVisuals(roof, face_colors=np.tile(
-                (np.array([*roof_rgb, 1.0]) * 255).astype(np.uint8), (len(roof.faces), 1)))
-            parts = [walls, roof]
+        eave = base + spec.height
+        parts = [walls] if roof is None else [walls, roof]
+        for part in parts:
+            # Per-vertex colour (flat roofs: top faces in roof colour) plus facade data as UV.
+            is_roof = part is roof
+            vc = np.tile([*(roof_rgb if is_roof else wall_rgb), 1.0], (len(part.vertices), 1))
+            if not is_roof and roof is None:
+                top = part.vertex_normals[:, 1] > 0.9
+                vc[top, :3] = roof_rgb
+            part.visual = trimesh.visual.TextureVisuals(
+                uv=facade_uv(len(part.vertices), base, spec.levels, eave),
+                material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
+            part.visual.vertex_attributes["color"] = (vc * 255).astype(np.uint8)
         key = (int(np.floor(poly.centroid.x / cfg.chunk_size)), int(np.floor(poly.centroid.y / cfg.chunk_size)))
         per_chunk.setdefault(key, []).extend(parts)
         polys.append(poly)
         count += 1
     for (i, j), parts in per_chunk.items():
-        m = trimesh.util.concatenate(parts)
+        # trimesh drops custom vertex attributes when concatenating: rebuild colour + UV
+        # from the parts (concatenation keeps vertex order).
+        uv = np.vstack([p.visual.uv for p in parts])
+        vertex_rgba = np.vstack([p.visual.vertex_attributes["color"] for p in parts])
+        m = trimesh.Trimesh(np.vstack([p.vertices for p in parts]),
+                            np.vstack([p.faces + off for p, off in zip(parts, np.cumsum([0] + [len(p.vertices) for p in parts[:-1]]))]),
+                            process=False)
+        m.visual = trimesh.visual.TextureVisuals(
+            uv=uv, material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
+        m.visual.vertex_attributes["color"] = vertex_rgba
         centre = np.array([(i + 0.5) * cfg.chunk_size, 0.0, (j + 0.5) * cfg.chunk_size])
         m.apply_translation(-centre)
         scene.add_geometry(m, geom_name=f"buildings_{i}_{j}", transform=trimesh.transformations.translation_matrix(centre))

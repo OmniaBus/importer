@@ -48,6 +48,7 @@ class BuildingSpec:
     footprint: Polygon  # tile frame (x, z)
     height: float  # m, ground to eave (flat roof: to the top)
     gabled: bool
+    levels: int = 1  # storeys below the eave (from building:levels, else estimated)
 
 
 def _num(v: str | None) -> float | None:
@@ -86,7 +87,17 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
         height = max(levels, 1) * LEVEL_HEIGHT
         if btype in ("industrial", "warehouse"):
             height = max(height, 7.0)
-    return BuildingSpec(osm_id, footprint, height, gabled)
+    if levels is None:
+        levels = height / LEVEL_HEIGHT
+    return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))))
+
+
+def facade_uv(n_vertices: int, base: float, levels: int, eave: float) -> np.ndarray:
+    """Per-vertex facade data for the game's building shader, stored as UV:
+    u = levels * 1000 + (base + 500), v = eave height (absolute metres).
+    The shader derives storey height = (eave - base) / levels and lays out window rows
+    from the ground floor up; nothing above the eave (gables) gets windows."""
+    return np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
 
 
 def _gable_rise(rect: Polygon) -> float:

@@ -1,7 +1,7 @@
 import numpy as np
 from shapely.geometry import Polygon
 
-from omniabus_importer.buildings import building_mesh, building_spec, colours
+from omniabus_importer.buildings import building_mesh, building_spec, colours, facade_uv
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -37,3 +37,13 @@ def test_meshes_face_outwards_and_sit_on_the_ground():
 
 def test_colours_are_deterministic():
     assert colours(123, True) == colours(123, True)
+
+
+def test_levels_and_facade_uv():
+    assert building_spec(1, {"building": "apartments", "building:levels": "5"}, SQUARE).levels == 5
+    assert building_spec(2, {"building": "house"}, SQUARE).levels == 2
+    assert building_spec(3, {"building": "yes", "height": "12", "roof:shape": "flat"}, SQUARE).levels == 4
+    uv = facade_uv(3, 262.5, 5, 277.5)
+    assert np.allclose(uv[0], [5762.5, 277.5])
+    levels, rest = divmod(uv[0, 0], 1000.0)
+    assert levels == 5 and np.isclose(rest - 500.0, 262.5)
