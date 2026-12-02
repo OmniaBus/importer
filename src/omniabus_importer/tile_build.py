@@ -62,6 +62,10 @@ class TileConfig:
     # A tile with no coverage at all is always rejected.
     min_dem_coverage: float = 1.0
 
+    def __post_init__(self):
+        if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
+            raise ValueError(f"min_dem_coverage must be within 0..1, got {self.min_dem_coverage}")
+
 
 class Terrain:
     """Regular height grid in the tile frame. Row 0 is the northern edge (Godot -z)."""
@@ -553,16 +557,15 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     max_z = math.floor(min(corners_z[0], corners_z[1]) / s) * s
 
     say("terrain: sampling elevation model")
-    base_height = float(dem.sample(c_lon, c_lat)[0])
     xs = np.arange(min_x, max_x + s / 2, s)
     zs = np.arange(min_z, max_z + s / 2, s)
     gx, gz = np.meshgrid(xs, zs)
     lon, lat, _ = frame.to_geodetic(np.stack([gx, -gz, np.zeros_like(gx)], axis=-1))
     lon_f, lat_f = lon.ravel(), lat.ravel()
-    heights = dem.sample(lon_f, lat_f).reshape(gx.shape) - base_height
+    heights = dem.sample(lon_f, lat_f).reshape(gx.shape)  # absolute (orthometric) for now
     covered = dem.covered(lon_f, lat_f).reshape(gx.shape)
-    uncovered_fraction = float(1.0 - covered.mean())
-    covered_fraction = 1.0 - uncovered_fraction
+    covered_fraction = float(covered.mean())
+    uncovered_fraction = 1.0 - covered_fraction
     if not covered.any() or covered_fraction < cfg.min_dem_coverage:
         raise DemCoverageError(
             f"elevation model has no data for part of the tile (DEM covers only {covered_fraction * 100:.1f}% "
@@ -574,6 +577,11 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         heights = heights[ri, ci]
         say(f"warning: {uncovered_fraction * 100:.1f}% of the tile lies outside the elevation model "
             f"(or on nodata); filled with the nearest valid height")
+    if dem.covered(c_lon, c_lat)[0]:
+        base_height = float(dem.sample(c_lon, c_lat)[0])
+    else:  # centre in a gap: use the (filled) height of the grid cell nearest to it
+        base_height = float(heights[np.abs(zs).argmin(), np.abs(xs).argmin()])
+    heights = heights - base_height
     terrain = Terrain(heights.astype(np.float32), s, min_x, min_z)
     scene = trimesh.Scene()
 

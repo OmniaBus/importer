@@ -91,3 +91,16 @@ def test_covered_excludes_nan_cells(tmp_path):
     m = ElevationModel(str(path))
     assert m.covered([14.0025], [48.0975]).tolist() == [False]
     m.close()
+
+
+def test_covered_handles_non_finite_coordinates_and_nan_nodata(tmp_path):
+    path = tmp_path / "nannd.tif"
+    data = np.full((6, 6), 5.0, np.float32)
+    data[0, 0] = np.nan
+    with rasterio.open(path, "w", driver="GTiff", width=6, height=6, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(14.0, 48.1, 0.001, 0.001), nodata=np.nan) as ds:
+        ds.write(data, 1)
+    m = ElevationModel(str(path))
+    got = m.covered([float("nan"), float("inf"), 14.0045, 14.0005], [48.05, 48.05, 48.0955, 48.0995])
+    assert got.tolist() == [False, False, True, False]
+    m.close()

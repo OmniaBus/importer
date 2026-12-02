@@ -22,12 +22,7 @@ class ElevationModel:
         epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
         self.nodata = self._ds.nodata
-        bad = ~np.isfinite(self._data)
-        if self.nodata is not None:
-            bad |= self._data == self.nodata
-        # Per cell: all four corners of the bilinear stencil starting here are valid data.
-        ok = ~bad
-        self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
+        self._valid_cells = None  # built lazily by covered()
 
     def close(self) -> None:
         self._ds.close()
@@ -38,7 +33,8 @@ class ElevationModel:
         lat = np.atleast_1d(np.asarray(lat, float))
         if self._to_raster is not None:
             lon, lat = self._to_raster.transform(lon, lat)
-        col, row = self._inv @ (lon, lat)
+        with np.errstate(invalid="ignore"):  # inf/NaN input is legal; covered() reports it as outside
+            col, row = self._inv @ (lon, lat)
         # Pixel centres are at +0.5.
         return np.asarray(col) - 0.5, np.asarray(row) - 0.5
 
@@ -59,7 +55,16 @@ class ElevationModel:
         """Boolean mask: the point lies inside the raster extent and none of the four cells
         `sample()` interpolates between is nodata/NaN."""
         x, y = self._locate(lon, lat)
+        if self._valid_cells is None:
+            bad = ~np.isfinite(self._data)
+            if self.nodata is not None:
+                bad |= self._data == self.nodata
+            # Per cell: all four corners of the bilinear stencil starting here are valid data.
+            ok = ~bad
+            self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
         h, w = self._data.shape
+        x = np.nan_to_num(x, nan=-1e9, posinf=-1e9, neginf=-1e9)  # non-finite -> outside, no cast warning
+        y = np.nan_to_num(y, nan=-1e9, posinf=-1e9, neginf=-1e9)
         inside = (x >= -0.5) & (x <= w - 0.5) & (y >= -0.5) & (y <= h - 0.5)
         x0 = np.clip(np.floor(x).astype(int), 0, w - 2)
         y0 = np.clip(np.floor(y).astype(int), 0, h - 2)

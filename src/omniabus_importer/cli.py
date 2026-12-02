@@ -51,6 +51,9 @@ def _cmd_build_tile(args: argparse.Namespace) -> int:
     # Margin in degrees (~args.margin metres).
     dlat = args.margin / 111_320.0
     dlon = dlat / max(0.1, __import__("math").cos(__import__("math").radians((min_lat + max_lat) / 2)))
+    if not 0.0 <= args.min_dem_coverage <= 1.0:
+        print("error: --min-dem-coverage must be within 0..1", file=sys.stderr)
+        return 2
     cfg = TileConfig(tile_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem,
                      min_dem_coverage=args.min_dem_coverage,
                      bounds=(min_lon - dlon, min_lat - dlat, max_lon + dlon, max_lat + dlat))

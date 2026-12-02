@@ -218,3 +218,30 @@ def test_min_dem_coverage_above_actual_is_rejected(built, tmp_path):
     cfg2 = TileConfig("p", pbf, partial, cfg.bounds, min_dem_coverage=0.999)
     with pytest.raises(DemCoverageError):
         build_tile(cfg2, routes, str(tmp_path / "p_tile"))
+
+
+def test_gap_at_tile_centre_gives_sane_origin_height(built, tmp_path):
+    import rasterio
+    _, meta, _, _, (pbf, dem, cfg, routes) = built
+    holed = str(tmp_path / "hole.tif")
+    with rasterio.open(dem) as src:
+        data, profile = src.read(1), src.profile
+        r, c = src.index(LON0, LAT0)
+    data[r - 5:r + 6, c - 5:c + 6] = -9999.0
+    with rasterio.open(holed, "w", **profile) as ds:
+        ds.write(data, 1)
+    st = build_tile(TileConfig("h", pbf, holed, cfg.bounds, min_dem_coverage=0.0), routes, str(tmp_path / "h_tile"))
+    assert st["dem_uncovered_fraction"] > 0
+    h = json.loads((tmp_path / "h_tile" / "tile.json").read_text())["origin"]["orthometric_height"]
+    assert 300 < h < 304
+
+
+def test_min_dem_coverage_is_validated(built, tmp_path, capsys):
+    from omniabus_importer.cli import main
+    _, _, _, _, (pbf, dem, cfg, routes) = built
+    for bad in (1.5, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="min_dem_coverage"):
+            TileConfig("x", pbf, dem, cfg.bounds, min_dem_coverage=bad)
+    assert main(["build-tile", "--pbf", pbf, "--dem", dem, "--ref", "99", "--id", "x", "--out", str(tmp_path / "x"),
+                 "--min-dem-coverage", "2"]) == 2
+    assert "within 0..1" in capsys.readouterr().err
