@@ -33,3 +33,7 @@ omniabus-import build-tile --pbf linz.osm.pbf --dem dtm.tif --ref 38 --operator 
 ```
 
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE).

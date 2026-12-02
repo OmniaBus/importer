@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "omniabus-importer"
 version = "0.0.1"
 description = "Generates OmniaBus world tiles from OpenStreetMap, elevation data and GTFS."
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "osmium>=4",
