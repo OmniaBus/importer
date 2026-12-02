@@ -1,7 +1,7 @@
 # importer — repo notes
 
 OSM/DEM/GTFS -> OmniaBus tiles. Project-wide rules and decisions: `../CLAUDE.md` (read first;
-commit window, no remotes). Architecture: ADR 0009 in `../omniabus/docs/decisions/`.
+commit/push window, GitHub remotes). Architecture: ADR 0009 in `../omniabus/docs/decisions/`.
 
 - Python 3.11+, package `omniabus_importer` in `src/`, tests in `tests/` (pytest).
 - Venv: `~/OmniaBus/.tools/venv-importer` (editable install of this repo).
