@@ -565,3 +565,18 @@ def test_vertices_on_a_cut_edge_always_take_the_road_height():
     on_cut = np.isclose(j.outline[:, 1], -10.0)
     assert on_cut.sum() == 3 and np.allclose(j.outline_y[on_cut], 2.0)
     assert np.allclose(j.outline_y[~on_cut], 0.0)
+
+
+def test_on_edges_prefers_strip_then_flat_edges():
+    from omniabus_importer.junctions import _on_edges
+    q = np.array([5.0, 0.0])
+    # Corner outline: a sloped edge through q (heights 0 -> 10 gives 5 at q).
+    corner = (np.array([(0, 0), (10, 0), (10, -5)], float), np.array([0.0, 10.0, 10.0]))
+    # A curved-arm strip edge through q (flat at 2) wins over the corner edge.
+    strip = (np.array([(5, 5), (5, -5), (6, -5)], float), np.array([2.0, 2.0, 2.0]))
+    assert _on_edges(q, [corner, strip]) == pytest.approx(2.0)
+    # Without a strip, a flat edge (a cut) wins over a sloped one.
+    flat = np.array([(5, 5), (5, -5), (0, 0), (10, 0), (10, -5)], float)
+    flat_y = np.array([3.0, 3.0, 0.0, 10.0, 10.0])
+    assert _on_edges(q, [(flat, flat_y)]) == pytest.approx(3.0)
+    assert _on_edges(np.array([50.0, 50.0]), [corner]) is None

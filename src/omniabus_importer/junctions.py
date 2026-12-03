@@ -500,8 +500,8 @@ def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]
         t = (ring - a) @ ab / max(float(ab @ ab), 1e-12)
         on = np.linalg.norm(a + np.outer(np.clip(t, 0.0, 1.0), ab) - ring, axis=1) < 1e-4
         ys[on] = y
-    seam = ~np.isnan(on_seam)  # inside a neighbour the road is cut away too: its surface wins
-    ys[seam] = on_seam[seam]
+    in_nb = ~np.isnan(on_seam)  # inside a neighbour the road is cut away too: its surface wins
+    ys[in_nb] = on_seam[in_nb]
     j.outline, j.outline_y, j.polygon = ring, ys, Polygon(ring)
 
 
