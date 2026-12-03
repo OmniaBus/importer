@@ -101,7 +101,9 @@ def test_unpack_without_content_size_in_the_frame():
         zstandard.ZstdDecompressor().decompress(raw))
     assert zstandard.get_frame_parameters(plain).content_size == zstandard.CONTENTSIZE_UNKNOWN
     assert np.array_equal(unpack(plain, 4, 3), q)
-    with pytest.raises(ValueError, match="expected 12"):  # too short; the decoder never grows past 12 bytes
+    with pytest.raises(ValueError, match="expected 12"):  # too short: the decoder never grows past 12 bytes
         unpack(plain, 3, 2)
+    with pytest.raises(ValueError, match="24 bytes, expected 30"):  # the frame ends before the grid is full
+        unpack(plain, 5, 3)
     with pytest.raises(ValueError, match="expected 24"):
         unpack(b"not zstd at all", 4, 3)
