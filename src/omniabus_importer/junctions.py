@@ -487,10 +487,26 @@ def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]
             ys[i] = ky[k]
         elif not np.isnan(on_seam[i]):  # on the neighbour's edge: match its surface
             ys[i] = on_seam[i]
-        else:  # vertex where the strips meet the corners: blend the nearby heights
+        elif (y := _on_edges(q, known)) is not None:  # where a strip meets the corners
+            ys[i] = y
+        else:  # last resort: blend the nearby heights
             w = 1.0 / np.maximum(d, 1e-6) ** 2
             ys[i] = float(w @ ky / w.sum())
     j.outline, j.outline_y, j.polygon = ring, ys, Polygon(ring)
+
+
+def _on_edges(q: np.ndarray, known: list[tuple[np.ndarray, np.ndarray]], tol: float = 1e-4) -> float | None:
+    """Height at `q` interpolated along the edge of a known closed ring it lies on, or None."""
+    best, height = tol, None
+    for pts, ys in known:
+        a, b = pts, np.roll(pts, -1, axis=0)
+        ab = b - a
+        t = np.clip(np.einsum("ij,ij->i", q - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
+        d = np.linalg.norm(a + ab * t[:, None] - q, axis=1)
+        k = int(np.argmin(d))
+        if d[k] <= best:
+            best, height = d[k], float(ys[k] + (np.roll(ys, -1)[k] - ys[k]) * t[k])
+    return height
 
 
 def _arm_strip(ln: RoadLine, arm: Arm, centre: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:

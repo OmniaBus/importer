@@ -529,3 +529,25 @@ def test_cut_out_junction_meets_its_neighbour_without_a_step():
     on = ~np.isnan(h)
     assert on.any()
     assert np.allclose(second.outline_y[on], h[on], atol=1e-6)
+
+
+def test_curved_arm_cut_vertices_carry_the_road_height():
+    slope = lambda p: 0.07 * p[:, 0] - 0.05 * p[:, 1]
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", height=slope)
+    ang = np.linspace(math.pi, math.pi / 2, 40)
+    arc = np.column_stack([30 + 30 * np.cos(ang), 30 * np.sin(ang)])
+    stem = line([2] + list(range(100, 139)), arc, "residential", height=slope)
+    layout = build_junctions([main, stem])
+    j, = layout.junctions
+    lines = [main, stem]
+    for arm in j.arms:
+        p, y, left = lines[arm.line].at(arm.along(arm.setback), 1 if arm.forward else -1)
+        side = left if arm.forward else -left
+        a, b = p + side * arm.half, p - side * arm.half
+        # Every outline vertex on the cut edge has the road height there (flat across).
+        ab = b - a
+        t = (j.outline - a) @ ab / (ab @ ab)
+        d = np.linalg.norm(a + np.outer(np.clip(t, 0, 1), ab) - j.outline, axis=1)
+        on = (d < 1e-4)
+        assert on.sum() >= 2
+        assert np.allclose(j.outline_y[on], y, atol=1e-6)
