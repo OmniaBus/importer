@@ -49,6 +49,8 @@ class RoadProfile:
     sidewalk_left: bool = False
     sidewalk_right: bool = False
     markings: list[Marking] = field(default_factory=list)
+    oneway_reverse: bool = False  # oneway=-1: traffic runs against the way direction
+    centre_offset: float = 0.0  # between the two directions (two-way roads with 2+ lanes)
 
     @property
     def total_half_width(self) -> float:
@@ -94,16 +96,19 @@ def road_profile(tags) -> RoadProfile | None:
         width += 2 * ONE_LANE_SHOULDER  # single-lane ramps/one-ways have edge strips (bus off-tracking)
     width = max(width, 3.0)
     left, right = _sidewalks(tags)
-    p = RoadProfile(hw, oneway, lanes, width, DRAW_RANK[hw], left, right)
+    p = RoadProfile(hw, oneway, lanes, width, DRAW_RANK[hw], left, right,
+                    oneway_reverse=tags.get("oneway") == "-1")
 
     if lanes >= 2 and hw not in ("service", "living_street"):
         actual_lane = width / lanes
         if not oneway:
-            forward = int(tags.get("lanes:forward") or (lanes + 1) // 2)
+            ft = tags.get("lanes:forward")
+            forward = int(ft) if ft and ft.isdigit() and 0 < int(ft) < lanes else (lanes + 1) // 2
+            # Forward lanes are on the right (right-hand traffic).
+            p.centre_offset = width / 2 - (lanes - forward) * actual_lane
             # Centre line between the directions: only on bigger roads unless lanes are tagged.
             if hw in CENTRE_LINE_CLASSES or lanes_tag:
-                centre = width / 2 - forward * actual_lane  # from the left edge
-                p.markings.append(Marking(offset=centre, dashed=lanes <= 3))
+                p.markings.append(Marking(offset=p.centre_offset, dashed=lanes <= 3))
             dividers = [i for i in range(1, lanes) if i != lanes - forward]
         else:
             dividers = list(range(1, lanes))
