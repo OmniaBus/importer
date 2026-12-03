@@ -107,7 +107,11 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
         # Zebra crossing on way 101 at node 4 (x = 150), mapped as a footway=crossing way.
         b.node(60, 150, 12)
         b.node(61, 150, -12)
-        b.way(140, [60, 4, 61], highway="footway", footway="crossing")
+        b.way(140, [60, 4, 61], highway="footway", footway="crossing", crossing="zebra")
+        # An untagged crossing way over way 100 at x = -150 says nothing: no paint.
+        b.node(64, -150, 12)
+        b.node(65, -150, -12)
+        b.way(141, [64, 2, 65], highway="footway", footway="crossing")
         b.node(62, -250, 30, highway="traffic_signals")
         b.node(63, -250, 40, highway="crossing", crossing="unmarked")
         # The side road continues straight to the south: a plain join at node 10, no junction.
@@ -126,6 +130,8 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
     paint = _vertices(scene, "markings_")
     zebra = paint[(np.abs(paint[:, 0] - 150) <= 1.6) & (np.abs(paint[:, 2]) < 3.3)]
     assert len(np.unique(np.round(zebra[:, 2], 2))) >= 10
+    assert not np.any((np.abs(paint[:, 0] + 150) <= 1.4) & (np.abs(paint[:, 2]) < 3.3) &
+                      (np.abs(np.abs(paint[:, 2]) - 2.95) > 0.2)), "no zebra on an unmarked crossing"
     # Kerbs bend round the junction corners (vertices off the straight kerb lines).
     kerb = _vertices(scene, "kerbs_")
     corner = kerb[(np.abs(kerb[:, 0]) < 12) & (np.abs(kerb[:, 2]) > 3.4) & (np.abs(kerb[:, 0]) > 3.0)]

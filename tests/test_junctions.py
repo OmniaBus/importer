@@ -7,7 +7,8 @@ import pytest
 import shapely
 from shapely.geometry import LineString, Point
 
-from omniabus_importer.junctions import (MAX_SETBACK, RoadLine, build_junctions, is_marked_crossing, kerb_radius,
+from omniabus_importer.junctions import (MAX_SETBACK, RoadLine, build_junctions, crossing_marking, is_marked_crossing,
+                                         kerb_radius,
                                          offset_normals, split_line)
 from omniabus_importer.road_network import FLAT_MARGIN
 from omniabus_importer.road_profile import road_profile
@@ -277,8 +278,14 @@ def test_marked_crossing_tags():
     assert not is_marked_crossing({"highway": "crossing", "crossing": "unmarked"})
     assert not is_marked_crossing({"highway": "crossing", "crossing": "zebra", "crossing:markings": "no"})
     assert not is_marked_crossing({"highway": "traffic_signals"})
-    assert is_marked_crossing({"footway": "crossing"}, way=True)
+    assert is_marked_crossing({"footway": "crossing", "crossing": "zebra"}, way=True)
     assert not is_marked_crossing({"footway": "crossing", "crossing": "unmarked"}, way=True)
+    assert not is_marked_crossing({"highway": "footway", "crossing": "zebra"}, way=True)
+    # Three states: a bare crossing node or an untagged crossing way does not say.
+    assert crossing_marking({"highway": "crossing"}) is None
+    assert crossing_marking({"footway": "crossing"}, way=True) is None
+    assert crossing_marking({"highway": "crossing", "crossing": "unmarked"}) is False
+    assert crossing_marking({"highway": "street_lamp"}) is None
 
 
 def test_zebra_crossing_stripes_span_the_carriageway_and_interrupt_lines():
@@ -389,3 +396,42 @@ def test_no_stop_line_far_behind_a_row_of_zebras():
     minor = line([4, *ids, 2], pts, "tertiary", lanes="2")
     layout = build_junctions([main, minor], crossings=set(ids))
     assert layout.stop_lines == []
+
+
+@pytest.mark.parametrize("bend", [-9.9, -8.0, -4.0, 4.0, 8.0, 9.9, 15.0])
+def test_main_road_bent_at_a_t_leaves_no_hole(bend):
+    a = math.radians(bend)
+    # Main road kinks at the node (positive: its ends lie north, away from the side road in
+    # the south); one side of the kink is a little over 180 deg.
+    main = line([1, 2, 3], [(-100 * math.cos(a), -100 * math.sin(a)), (0, 0),
+                            (100 * math.cos(a), -100 * math.sin(a))], "secondary", sidewalk="both")
+    stem = line([4, 2], [(0, 100), (0, 0)], "residential")
+    check_clean([main, stem], build_junctions([main, stem]))
+
+
+@pytest.mark.parametrize("towards", [True, False])
+def test_oneway_minus_one_gets_the_stop_line_on_the_inbound_arm(towards):
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "primary")
+    pts = [(0, 100), (0, 0)] if towards else [(0, 0), (0, 100)]
+    nodes = [4, 2] if towards else [2, 4]
+    minor = line(nodes, pts, "tertiary", oneway="-1", lanes="2")
+    stops = build_junctions([main, minor]).stop_lines
+    # oneway=-1 drawn towards the node: traffic leaves the junction, so no stop line.
+    assert (stops == []) if towards else (len(stops) == 1)
+
+
+def test_nearly_straight_width_change_at_a_t_follows_the_outer_edges():
+    a = math.radians(3)
+    # Ends lie south: the far (north) side of the kink is 186 deg, between roads of different
+    # widths whose edges meet far away.
+    west = line([1, 2], [(-100 * math.cos(a), 100 * math.sin(a)), (0, 0)], "secondary")
+    east = line([2, 3], [(0, 0), (100 * math.cos(a), 100 * math.sin(a))], "primary", lanes="4")
+    stem = line([4, 2], [(0, 100), (0, 0)], "residential")
+    layout = build_junctions([west, east, stem])
+    j, = layout.junctions
+    assert j.polygon.is_valid
+    # The far side runs along both road edges at the node (no far-away mitre point).
+    assert np.max(np.linalg.norm(j.outline, axis=1)) < 40
+    roads = trimmed([west, east, stem], layout)
+    assert roads.intersection(j.polygon).area < 1.0
+    assert j.polygon.contains(Point(0.5, -6.0))  # the wide road's edge at the node is kept

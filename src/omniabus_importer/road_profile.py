@@ -49,6 +49,7 @@ class RoadProfile:
     sidewalk_left: bool = False
     sidewalk_right: bool = False
     markings: list[Marking] = field(default_factory=list)
+    oneway_reverse: bool = False  # oneway=-1: traffic runs against the way direction
 
     @property
     def total_half_width(self) -> float:
@@ -94,7 +95,8 @@ def road_profile(tags) -> RoadProfile | None:
         width += 2 * ONE_LANE_SHOULDER  # single-lane ramps/one-ways have edge strips (bus off-tracking)
     width = max(width, 3.0)
     left, right = _sidewalks(tags)
-    p = RoadProfile(hw, oneway, lanes, width, DRAW_RANK[hw], left, right)
+    p = RoadProfile(hw, oneway, lanes, width, DRAW_RANK[hw], left, right,
+                    oneway_reverse=tags.get("oneway") == "-1")
 
     if lanes >= 2 and hw not in ("service", "living_street"):
         actual_lane = width / lanes

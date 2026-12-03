@@ -36,7 +36,7 @@ from .styles import DEFAULT as STYLE
 from .vegetation import Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
 from .geo import EnuFrame
 from .osm_routes import Route
-from .junctions import RoadLine, build_junctions, is_marked_crossing, offset_normals, split_line
+from .junctions import RoadLine, build_junctions, crossing_marking, offset_normals, split_line
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
@@ -623,13 +623,15 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         if w.is_node():
             if w.tags.get("highway") == "traffic_signals":
                 signals.add(w.id)
-            elif w.tags.get("highway") == "crossing":
-                (crossings if is_marked_crossing(w.tags) else unmarked).add(w.id)
+            else:
+                marked = crossing_marking(w.tags)
+                if marked is not None:  # unknown nodes defer to their crossing way
+                    (crossings if marked else unmarked).add(w.id)
             continue
         if "highway" not in w.tags:
             continue
         tags = w.tags
-        if is_marked_crossing(tags, way=True):
+        if crossing_marking(tags, way=True):
             crossings.update(n.ref for n in w.nodes)
         if tags.get("tunnel") in ("yes", "building_passage") or tags.get("area") == "yes":
             continue

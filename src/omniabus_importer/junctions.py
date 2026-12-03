@@ -26,7 +26,8 @@ from .road_profile import SIDEWALK_WIDTH, RoadProfile
 MIN_SETBACK = 1.5  # m, road ends stay at least this far from the junction node
 MAX_SETBACK = 30.0  # m, acute junctions would otherwise eat whole roads
 MAX_TANGENT = 12.0  # m, longest straight-to-arc distance of a kerb corner
-STRAIGHT_TOL = math.radians(10)  # corners within 180 deg +- this are joined by a straight edge
+STRAIGHT_TOL = math.radians(10)  # corners within 180 deg - this get no kerb arc
+OUTER_EPS = math.radians(0.5)  # corners wider than 180 deg + this follow the outer bend
 JOIN_ANGLE = math.radians(30)  # two ways meeting at a sharper bend form a junction
 JOIN_WIDTH = 1.0  # m of carriageway width change that makes a two-way node a junction
 ARC_STEP = math.radians(15)
@@ -51,20 +52,28 @@ def kerb_radius(rank: int) -> float:
     return 3.0  # living streets, service roads
 
 
-def is_marked_crossing(tags, way: bool = False) -> bool:
-    """Pedestrian crossing with road paint: highway=crossing nodes, or footway=crossing ways
-    (`way=True`), unless tagged as unmarked."""
+def crossing_marking(tags, way: bool = False) -> bool | None:
+    """Road paint of a pedestrian crossing: True (marked), False (explicitly unmarked) or None
+    (not a crossing, or not said). Nodes need highway=crossing, ways (`way=True`)
+    footway=crossing or cycleway=crossing. A node with None defers to its crossing way."""
+    if way:
+        if tags.get("footway") != "crossing" and tags.get("cycleway") != "crossing":
+            return None
+    elif tags.get("highway") != "crossing":
+        return None
     if tags.get("crossing:markings") is not None:
         return tags.get("crossing:markings") != "no"
     if tags.get("crossing") in ("unmarked", "no", "informal"):
         return False
-    if way:
-        return tags.get("footway") == "crossing" or tags.get("cycleway") == "crossing"
-    if tags.get("highway") != "crossing" and tags.get("railway") != "crossing":
-        return False
     # In Austria signalled crossings are painted as well.
-    return tags.get("crossing") in ("zebra", "marked", "uncontrolled", "traffic_signals") or \
-        tags.get("crossing_ref") == "zebra"
+    if tags.get("crossing") in ("zebra", "marked", "uncontrolled", "traffic_signals") or \
+            tags.get("crossing_ref") == "zebra":
+        return True
+    return None
+
+
+def is_marked_crossing(tags, way: bool = False) -> bool:
+    return crossing_marking(tags, way) is True
 
 
 def _left(d: np.ndarray) -> np.ndarray:
@@ -404,10 +413,13 @@ def _layout(j: Junction, lines: list[RoadLine]) -> None:
             between = [j.centre + a.half * _left(a.direction) + c[0] * a.direction]
         elif tl is not None or (c is None and theta < math.pi / 2):  # roads overlap: plain edge, no kerb
             between, kerb = [], False
-        elif theta > math.pi + STRAIGHT_TOL and c is not None:  # outer corner: mitre if close enough
-            m = j.centre + a.half * _left(a.direction) + c[0] * a.direction
-            between = [m] if np.linalg.norm(m - j.centre) <= 3 * max(a.half, b.half) else []
-        else:  # (nearly) straight on
+        elif theta > math.pi + OUTER_EPS:  # outer corner: mitre if close enough, else the edges at the node
+            m = None if c is None else j.centre + a.half * _left(a.direction) + c[0] * a.direction
+            if m is not None and np.linalg.norm(m - j.centre) <= 3 * max(a.half, b.half):
+                between = [m]
+            else:  # nearly straight: a chord between the cut ends would cut off the outer bend
+                between = [j.centre + a.half * _left(a.direction), j.centre - b.half * _left(b.direction)]
+        else:  # straight on (a chord also tapers between different widths)
             between = []
         path = [la, *between, rb]
         clean = [path[0]]
@@ -449,8 +461,8 @@ def _inbound(line: RoadLine, forward: bool) -> tuple[float, float] | None:
     """Lateral range (line-left offsets) of the lanes heading towards a node from an arm."""
     pr = line.prof
     half = pr.width / 2 - EDGE_INSET
-    if pr.oneway:
-        return None if forward else (-half, half)
+    if pr.oneway:  # traffic runs along the line (against it for oneway=-1)
+        return None if forward != pr.oneway_reverse else (-half, half)
     centre = 0.0
     if pr.lanes >= 2:
         centre = pr.width / 2 - (pr.lanes + 1) // 2 * (pr.width / pr.lanes)
