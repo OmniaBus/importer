@@ -5,7 +5,8 @@ v0 simplifications (documented in the format spec):
 - Flat local frame: horizontal positions are exact ENU metres (ADR 0007); vertical is
   orthometric height minus the tile's base height. Earth curvature is ignored inside the
   tile (< 0.5 m within 2.5 km of the origin).
-- Roads are ribbons draped over the terrain; no intersection polygons, bridges or tunnels.
+- Roads are ribbons draped over the terrain, cut back at junctions, which get their own
+  polygons (see junctions.py); bridges are straight decks, tunnels are left out.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from .styles import DEFAULT as STYLE
 from .vegetation import Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
 from .geo import EnuFrame
 from .osm_routes import Route
+from .junctions import RoadLine, build_junctions, is_marked_crossing, offset_normals, split_line
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
@@ -193,18 +195,19 @@ def _wall(c: Centreline, offset: float, y0: float, y1: float, facing_left: bool,
     return verts, np.array(faces)
 
 
-def _dash_mask(c: Centreline, dash: float = 3.0, gap: float = 6.0, trim: float = 10.0) -> np.ndarray:
-    """Segments that carry paint: dash pattern, and no paint within `trim` m of the ends
-    (keeps lines out of junctions)."""
+def _dash_mask(c: Centreline, dash: float = 3.0, gap: float = 6.0) -> np.ndarray:
+    """Segments that carry paint in a dash pattern."""
     mid = (c.dist[:-1] + c.dist[1:]) / 2
-    on = (mid % (dash + gap)) < dash
-    keep = (mid > trim) & (mid < c.dist[-1] - trim)
-    return on & keep
+    return (mid % (dash + gap)) < dash
 
 
-def _solid_mask(c: Centreline, trim: float = 10.0) -> np.ndarray:
+def _gap_mask(c: Centreline, gaps: list[tuple[float, float]]) -> np.ndarray:
+    """Segments outside the `gaps` distance intervals (junctions, crossings)."""
     mid = (c.dist[:-1] + c.dist[1:]) / 2
-    return (mid > trim) & (mid < c.dist[-1] - trim)
+    keep = np.ones(len(mid), bool)
+    for a, b in gaps:
+        keep &= (mid < a) | (mid > b)
+    return keep
 
 
 def _ribbon(points: np.ndarray, width: float, terrain: Terrain, lift: float,
@@ -278,8 +281,8 @@ def _material(rgba):
     return trimesh.visual.material.PBRMaterial(baseColorFactor=rgba, metallicFactor=0.0, roughnessFactor=0.9)
 
 
-def _add_junction_caps(profiles, node_use: dict[int, int], carriageway: _MeshBucket) -> None:
-    """A tilted disc at every node shared by several ways (junctions, way joins)."""
+def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> None:
+    """A tilted disc where ways simply continue into each other (closes the wedge gaps)."""
     arms: dict[int, list] = {}
     info: dict[int, tuple[np.ndarray, float, float]] = {}
     for nw, prof, pts, ys in profiles:
@@ -287,7 +290,7 @@ def _add_junction_caps(profiles, node_use: dict[int, int], carriageway: _MeshBuc
             continue
         dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
         for k, nid in enumerate(nw.nodes):
-            if node_use.get(nid, 0) < 2:
+            if nid not in joins:
                 continue
             p = nw.xz[k]
             i = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
@@ -316,26 +319,46 @@ def lane_offset(prof: RoadProfile | None) -> float:
     return prof.width / 2 - prof.width / prof.lanes / 2
 
 
-def _add_road(prof: RoadProfile, c: Centreline, junction_ends: tuple[bool, bool], carriageway: _MeshBucket,
-              sidewalks: _MeshBucket, kerbs: _MeshBucket, markings: _MeshBucket) -> None:
+def _add_road(prof: RoadProfile, c: Centreline, pieces: list[Centreline], mark_gaps, edge_gaps,
+              carriageway: _MeshBucket, sidewalks: _MeshBucket, kerbs: _MeshBucket, markings: _MeshBucket) -> None:
+    """Carriageway, sidewalks and kerbs on the `pieces` left between junctions; markings along
+    the whole centre line `c` except in the gaps (edge lines have their own gaps)."""
     half = prof.width / 2
-    carriageway.add(_strip(c, -half, half))
-    # Attached sidewalks stop short of junctions so no kerb runs across the other road.
-    mid = (c.dist[:-1] + c.dist[1:]) / 2
-    side_mask = np.ones(len(mid), bool)
-    if junction_ends[0]:
-        side_mask &= mid > 6.0
-    if junction_ends[1]:
-        side_mask &= mid < c.dist[-1] - 6.0
-    if prof.sidewalk_left:
-        sidewalks.add(_strip(c, half, half + SIDEWALK_WIDTH, KERB_HEIGHT, side_mask))
-        kerbs.add(_wall(c, half, 0.0, KERB_HEIGHT, facing_left=False, mask=side_mask))
-    if prof.sidewalk_right:
-        sidewalks.add(_strip(c, -half - SIDEWALK_WIDTH, -half, KERB_HEIGHT, side_mask))
-        kerbs.add(_wall(c, -half, 0.0, KERB_HEIGHT, facing_left=True, mask=side_mask))
+    for pc in pieces:
+        carriageway.add(_strip(pc, -half, half))
+        if prof.sidewalk_left:
+            sidewalks.add(_strip(pc, half, half + SIDEWALK_WIDTH, KERB_HEIGHT))
+            kerbs.add(_wall(pc, half, 0.0, KERB_HEIGHT, facing_left=False))
+        if prof.sidewalk_right:
+            sidewalks.add(_strip(pc, -half - SIDEWALK_WIDTH, -half, KERB_HEIGHT))
+            kerbs.add(_wall(pc, -half, 0.0, KERB_HEIGHT, facing_left=True))
     for mk in prof.markings:
-        mask = _dash_mask(c) if mk.dashed else _solid_mask(c)
+        edge = abs(mk.offset) > half - 0.5
+        mask = _gap_mask(c, edge_gaps if edge else mark_gaps)
+        if mk.dashed:
+            mask &= _dash_mask(c)
         markings.add(_strip(c, mk.offset - MARKING_WIDTH / 2, mk.offset + MARKING_WIDTH / 2, 0.012, mask))
+
+
+def _sub_centreline(line: RoadLine, d0: float, d1: float) -> Centreline | None:
+    pieces = split_line(line, [(-1.0, d0), (d1, line.length + 1.0)])
+    return _centreline_from(pieces[0].pts, pieces[0].ys) if pieces else None
+
+
+def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, sidewalks: _MeshBucket,
+                   kerbs: _MeshBucket, markings: _MeshBucket) -> None:
+    """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines."""
+    for j in layout.junctions:
+        carriageway.add(j.surface())
+        for pts, ys in j.kerbs:
+            dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+            c = Centreline(pts, offset_normals(pts), ys, dist)  # carriageway on the left
+            sidewalks.add(_strip(c, -SIDEWALK_WIDTH, 0.0, KERB_HEIGHT))
+            kerbs.add(_wall(c, 0.0, 0.0, KERB_HEIGHT, facing_left=True))
+    for s in layout.zebras + layout.stop_lines:
+        c = _sub_centreline(lines[s.line], s.d0, s.d1)
+        if c is not None:
+            markings.add(_strip(c, s.o1, s.o2, 0.012))
 
 
 def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: trimesh.Scene, roads=None):
@@ -593,10 +616,21 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     drivable: list[tuple[NetWay, RoadProfile]] = []
     lit_by_way: dict[int, bool] = {}
     paths: list[tuple[np.ndarray, float, bool, bool]] = []
+    crossings: set[int] = set()
+    unmarked: set[int] = set()
+    signals: set[int] = set()
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
-        if not w.is_way() or "highway" not in w.tags:
+        if w.is_node():
+            if w.tags.get("highway") == "traffic_signals":
+                signals.add(w.id)
+            elif w.tags.get("highway") == "crossing":
+                (crossings if is_marked_crossing(w.tags) else unmarked).add(w.id)
+            continue
+        if "highway" not in w.tags:
             continue
         tags = w.tags
+        if is_marked_crossing(tags, way=True):
+            crossings.update(n.ref for n in w.nodes)
         if tags.get("tunnel") in ("yes", "building_passage") or tags.get("area") == "yes":
             continue
         prof = road_profile(tags)
@@ -624,21 +658,23 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
     say("road network: profiles and terrain shaping")
     net = RoadNetwork([nw for nw, _ in drivable], terrain, ROAD_LIFT)
-    node_use: dict[int, int] = {}
-    for nw, _ in drivable:
-        for nid in nw.nodes:
-            node_use[nid] = node_use.get(nid, 0) + 1
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
-    carve(terrain, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge], ROAD_LIFT)
+    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge) for nw, prof, pts, ys in profiles]
+    layout = build_junctions(lines, crossings - unmarked, signals)
+    carve(terrain, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge] +
+          layout.carve_lines(), ROAD_LIFT)
     carve_under_bridges(terrain, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if nw.bridge])
-    for nw, prof, pts, ys in profiles:
-        c = _centreline_from(pts, ys)
+    for li, ln in enumerate(lines):
+        c = _centreline_from(ln.pts, ln.ys)
         if c is None:
             continue
-        junctions = (node_use[nw.nodes[0]] > 1, node_use[nw.nodes[-1]] > 1)
-        _add_road(prof, c, junctions, carriageway, sidewalks, kerbs, markings)
-    say("junction caps")
-    _add_junction_caps(profiles, node_use, carriageway)
+        pieces = [_centreline_from(p.pts, p.ys) for p in split_line(ln, layout.cuts.get(li, []))]
+        _add_road(ln.prof, c, [p for p in pieces if p is not None], layout.mark_gaps.get(li, []),
+                  layout.edge_gaps.get(li, []), carriageway, sidewalks, kerbs, markings)
+    say(f"junctions: {len(layout.junctions)} polygons, {len(layout.zebras)} zebra stripes, "
+        f"{len(layout.stop_lines)} stop lines")
+    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings)
+    _add_junction_caps(profiles, layout.joins, carriageway)
     for xz, pw, raised, is_bridge in paths:
         # Separately mapped sidewalks are raised like a kerb; other paths sit on the ground.
         c = _centreline(xz, pw / 2, terrain, ROAD_LIFT - 0.02, (xz[0], xz[-1]) if is_bridge else None)

@@ -90,3 +90,49 @@ def test_tree_row_and_sidewalk_ways(tmp_path, flat_dem):
     assert len(row) >= 3
     assert any(n.startswith("sidewalks_") for n in trimesh.load(out / "meshes.glb").geometry)
     assert not any(n.startswith("sidewalks_") for n in trimesh.load(out_base / "meshes.glb").geometry)
+
+
+def _vertices(scene, prefix):
+    """World-space vertices of all meshes whose node name starts with `prefix`."""
+    out = []
+    for node in scene.graph.nodes_geometry:
+        if node.startswith(prefix):
+            tf, geom = scene.graph[node]
+            out.append(trimesh.transform_points(scene.geometry[geom].vertices, tf))
+    return np.vstack(out) if out else np.zeros((0, 3))
+
+
+def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
+    def extra(b):
+        # Zebra crossing on way 101 at node 4 (x = 150), mapped as a footway=crossing way.
+        b.node(60, 150, 12)
+        b.node(61, 150, -12)
+        b.way(140, [60, 4, 61], highway="footway", footway="crossing")
+        b.node(62, -250, 30, highway="traffic_signals")
+        b.node(63, -250, 40, highway="crossing", crossing="unmarked")
+        # The side road continues straight to the south: a plain join at node 10, no junction.
+        b.node(11, 0, -400)
+        b.way(104, [11, 10], highway="residential")
+
+    out, meta, _ = _build(osm, tmp_path, flat_dem, extra)
+    scene = trimesh.load(out / "meshes.glb")
+    names = list(scene.graph.nodes_geometry)
+    assert not any(n.startswith("junction") for n in names), "junctions reuse the game's mesh prefixes"
+    roads = _vertices(scene, "roads_")
+    # The T-junction at node 3 (tile origin) is one asphalt surface around the node.
+    near = roads[np.hypot(roads[:, 0], roads[:, 2]) < 2.0]
+    assert len(near) >= 1
+    # Zebra stripes across the main road at x = 150 (stripes run along the road, 3 m long).
+    paint = _vertices(scene, "markings_")
+    zebra = paint[(np.abs(paint[:, 0] - 150) <= 1.6) & (np.abs(paint[:, 2]) < 3.3)]
+    assert len(np.unique(np.round(zebra[:, 2], 2))) >= 10
+    # Kerbs bend round the junction corners (vertices off the straight kerb lines).
+    kerb = _vertices(scene, "kerbs_")
+    corner = kerb[(np.abs(kerb[:, 0]) < 12) & (np.abs(kerb[:, 2]) > 3.4) & (np.abs(kerb[:, 0]) > 3.0)]
+    assert len(corner) > 0
+    # Terrain is shaped under the junction: never above the road surface there.
+    t = meta["terrain"]
+    h = np.fromfile(out / "terrain.bin", dtype="<f4").reshape(t["depth"], t["width"])
+    c0 = int(round((0 - t["min_x"]) / t["spacing"]))
+    r0 = int(round((0 - t["min_z"]) / t["spacing"]))
+    assert h[r0 - 2:r0 + 3, c0 - 2:c0 + 3].max() <= near[:, 1].min()
