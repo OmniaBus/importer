@@ -465,7 +465,12 @@ def _layout(j: Junction, lines: list[RoadLine]) -> None:
     if not polys:
         j.outline, j.outline_y, j.polygon = outline, heights, Polygon()
         return
-    poly = Polygon(max(polys, key=lambda g: g.area).exterior)
+    _adopt(j, Polygon(max(polys, key=lambda g: g.area).exterior), known)
+
+
+def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]]) -> None:
+    """Make `poly` the junction outline (counter-clockwise from above); vertex heights come
+    from the `known` (points, heights) where they match, else blend the nearby ones."""
     ring = np.array(poly.exterior.coords)[:-1]
     a, b = ring, np.roll(ring, -1, axis=0)
     if np.sum(a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]) < 0:  # keep counter-clockwise from above
@@ -503,6 +508,29 @@ def _arm_strip(ln: RoadLine, arm: Arm, centre: np.ndarray) -> tuple[np.ndarray, 
     tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
     left = np.column_stack([tang[:, 1], -tang[:, 0]]) * arm.half
     return np.vstack([p + left, (p - left)[::-1]]), np.concatenate([y, y[::-1]])
+
+
+def _separate(junctions: list[Junction]) -> None:
+    """Junctions close together may reach into each other (corners, curved arms): cut the
+    shared area out of the later one so no two surfaces are stacked."""
+    if len(junctions) < 2:
+        return
+    tree = shapely.STRtree([j.polygon for j in junctions])
+    a_idx, b_idx = tree.query([j.polygon for j in junctions], predicate="intersects")
+    for i in np.unique(a_idx):
+        earlier = [int(k) for k in b_idx[a_idx == i] if k < i]
+        if not earlier:
+            continue
+        j = junctions[i]
+        others = shapely.union_all([junctions[k].polygon for k in earlier])
+        if j.polygon.intersection(others).area < 0.01:
+            continue
+        rest = shapely.make_valid(j.polygon.difference(others))
+        parts = [g for g in getattr(rest, "geoms", [rest]) if isinstance(g, Polygon) and not g.is_empty]
+        if not parts:
+            continue
+        _adopt(j, Polygon(max(parts, key=lambda g: g.area).exterior),
+               [(j.outline, j.outline_y)] + [(junctions[k].outline, junctions[k].outline_y) for k in earlier])
 
 
 def _priority(j: Junction) -> set[int]:
@@ -615,6 +643,7 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
             gap = (d - ZEBRA_LENGTH / 2 - 0.5, d + ZEBRA_LENGTH / 2 + 0.5)
             mark_gaps.setdefault(li, []).append(gap)
             edge_gaps.setdefault(li, []).append(gap)
+    _separate(layout.junctions)
     layout.cuts = {li: _merge([tuple(s) for s in v]) for li, v in cuts.items()}
     layout.mark_gaps = {li: _merge(v) for li, v in mark_gaps.items()}
     layout.edge_gaps = {li: _merge(v) for li, v in edge_gaps.items()}
@@ -653,4 +682,16 @@ class Surfaces:
             ya, yb, yc = v[f[t, 0], 1], v[f[t, 1], 1], v[f[t, 2], 1]
             h = wa[r, t] * ya + wb[r, t] * yb + wc[r, t] * yc
             out[sel[hit]] = h[hit]
+        return out
+
+    def drape(self, verts: np.ndarray, dy: float, reach: float = 1.0) -> np.ndarray | None:
+        """`verts` (n, 3) with every vertex inside a junction set `dy` above its surface, or None
+        if none moved. Only vertices within `reach` m of the surface move (paint of the
+        junction's own roads; a bridge passing over keeps its height)."""
+        y = self.height(verts[:, [0, 2]])
+        on = ~np.isnan(y) & (np.abs(y + dy - verts[:, 1]) < reach)
+        if not on.any():
+            return None
+        out = verts.copy()
+        out[on, 1] = y[on] + dy
         return out

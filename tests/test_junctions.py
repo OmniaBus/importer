@@ -488,3 +488,29 @@ def test_surface_height_lookup_matches_the_mesh():
         assert np.allclose(surf.height(pts[:, [0, 2]]), pts[:, 1], atol=1e-6)
     assert np.isnan(surf.height(np.array([[50.0, 50.0]]))).all()
     assert len(Surfaces([]).height(np.zeros((3, 2)))) == 3
+
+
+def test_drape_moves_paint_onto_the_junction_but_not_a_bridge_above():
+    from omniabus_importer.junctions import Surfaces
+    slope = lambda p: 0.06 * p[:, 0]
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", height=slope)
+    stem = line([4, 2], [(0, 100), (0, 0)], "residential", height=slope)
+    surf = Surfaces(build_junctions([main, stem]).junctions)
+    paint = np.array([[0.5, 0.3, 1.0], [0.5, 6.0, 1.0], [80.0, 0.0, 80.0]])  # near, bridge 6 m up, outside
+    out = surf.drape(paint, 0.012)
+    assert out[0, 1] == pytest.approx(surf.height(np.array([[0.5, 1.0]]))[0] + 0.012)
+    assert out[1, 1] == 6.0 and out[2, 1] == 0.0
+    assert surf.drape(paint[1:], 0.012) is None
+
+
+def test_neighbouring_junctions_do_not_stack_surfaces():
+    # Two side roads 6 m apart on a wide main road: their corners reach into each other.
+    main = line([1, 2, 3, 4], [(-100, 0), (0, 0), (6, 0), (100, 0)], "primary", lanes="4")
+    a = line([5, 2], [(0, 100), (0, 0)], "secondary")
+    b = line([6, 3], [(6, 100), (6, 0)], "secondary")
+    layout = build_junctions([main, a, b])
+    p, q = (j.polygon for j in layout.junctions)
+    assert p.is_valid and q.is_valid
+    assert p.intersection(q).area < 0.05
+    for j in layout.junctions:
+        assert faces_up(*j.surface())

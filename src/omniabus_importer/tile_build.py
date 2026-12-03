@@ -364,11 +364,8 @@ def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, side
         if c is not None:
             markings.add(_strip(c, s.o1, s.o2, 0.012))
     for part in markings.parts:
-        v = np.array(part.vertices)
-        y = surfaces.height(v[:, [0, 2]])
-        on = ~np.isnan(y)
-        if on.any():
-            v[on, 1] = y[on] + 0.012
+        v = surfaces.drape(np.array(part.vertices), 0.012)
+        if v is not None:
             part.vertices = v
 
 
