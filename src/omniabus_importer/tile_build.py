@@ -36,7 +36,7 @@ from .styles import DEFAULT as STYLE
 from .vegetation import Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
 from .geo import EnuFrame
 from .osm_routes import Route
-from .junctions import RoadLine, build_junctions, crossing_marking, offset_normals, split_line
+from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
@@ -347,9 +347,13 @@ def _sub_centreline(line: RoadLine, d0: float, d1: float) -> Centreline | None:
 
 def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, sidewalks: _MeshBucket,
                    kerbs: _MeshBucket, markings: _MeshBucket) -> None:
-    """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines."""
+    """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines.
+    All paint inside a junction (zebras, priority lines, stop lines) is draped onto its surface,
+    which blends the roads there."""
+    surfaces = Surfaces(layout.junctions)
+    for mesh in surfaces.meshes:
+        carriageway.add(mesh)
     for j in layout.junctions:
-        carriageway.add(j.surface())
         for pts, ys in j.kerbs:
             dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
             c = Centreline(pts, offset_normals(pts), ys, dist)  # carriageway on the left
@@ -359,6 +363,13 @@ def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, side
         c = _sub_centreline(lines[s.line], s.d0, s.d1)
         if c is not None:
             markings.add(_strip(c, s.o1, s.o2, 0.012))
+    for part in markings.parts:
+        v = np.array(part.vertices)
+        y = surfaces.height(v[:, [0, 2]])
+        on = ~np.isnan(y)
+        if on.any():
+            v[on, 1] = y[on] + 0.012
+            part.vertices = v
 
 
 def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: trimesh.Scene, roads=None):

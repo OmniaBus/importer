@@ -38,6 +38,7 @@ ZEBRA_LENGTH = 3.0  # m along the road
 ZEBRA_BAR = 0.5  # m stripe width
 ZEBRA_PITCH = 1.0  # m stripe + gap
 STOP_LINE_WIDTH = 0.5
+SIGNAL_REACH = 40.0  # m, traffic lights this far up an arm belong to the junction
 EDGE_INSET = 0.25  # m, paint keeps off the kerb
 
 
@@ -180,6 +181,7 @@ class Arm:
     rank: int
     limit: float = 0.0  # longest setback before meeting the next junction or the line end
     setback: float = 0.0
+    signal: float | None = None  # distance out to a traffic signal on the approach
 
     def along(self, t: float) -> float:
         """Line distance of the point `t` metres out along the arm."""
@@ -337,6 +339,19 @@ def _limit(lines: list[RoadLine], arm: Arm, node: int, k: int, is_junction) -> f
     return max(end - 0.5, 0.0)
 
 
+def _signal(ln: RoadLine, arm: Arm, k: int, signals, is_junction) -> float | None:
+    """Distance out along the arm to the first traffic-signal node before the next junction
+    (OSM often maps the lights on the approach, not on the junction node)."""
+    ks = range(k + 1, len(ln.nodes)) if arm.forward else range(k - 1, -1, -1)
+    for k2 in ks:
+        d = abs(float(ln.node_dist[k2]) - arm.d0)
+        if d > SIGNAL_REACH or is_junction(ln.nodes[k2]):
+            return None
+        if ln.nodes[k2] in signals:
+            return d
+    return None
+
+
 def _corner(a: Arm, b: Arm) -> tuple[float, float] | None:
     """Where the left edge of `a` meets the right edge of `b`: distances (t along a, s along b)."""
     la, lb = _left(a.direction), _left(b.direction)
@@ -435,14 +450,59 @@ def _layout(j: Junction, lines: list[RoadLine]) -> None:
             j.kerbs.append((path, py))
         outline += [ra, *path[:-1]]
         heights += [y, *py[:-1]]
-    j.outline = np.array(outline)
-    j.outline_y = np.array(heights)
-    poly = Polygon(j.outline)
-    if not poly.is_valid:
-        fixed = shapely.make_valid(poly)
-        parts = [g for g in getattr(fixed, "geoms", [fixed]) if isinstance(g, Polygon)]
-        poly = max(parts, key=lambda g: g.area) if parts else Polygon()
-    j.polygon = poly
+    outline, heights = np.array(outline), np.array(heights)
+    # The corners above assume straight arms; the real (possibly curved) roads between the
+    # node and their cut ends are added as strips, so no gap opens beside a curved arm.
+    known = [(outline, heights)]
+    parts = [shapely.make_valid(Polygon(outline))]
+    for a in arms:
+        strip = _arm_strip(lines[a.line], a, j.centre)
+        if strip is not None:
+            known.append(strip)
+            parts.append(shapely.make_valid(Polygon(strip[0])))
+    merged = shapely.union_all(parts)
+    polys = [g for g in getattr(merged, "geoms", [merged]) if isinstance(g, Polygon) and not g.is_empty]
+    if not polys:
+        j.outline, j.outline_y, j.polygon = outline, heights, Polygon()
+        return
+    poly = Polygon(max(polys, key=lambda g: g.area).exterior)
+    ring = np.array(poly.exterior.coords)[:-1]
+    a, b = ring, np.roll(ring, -1, axis=0)
+    if np.sum(a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]) < 0:  # keep counter-clockwise from above
+        ring = ring[::-1]
+    kp = np.vstack([p for p, _ in known])
+    ky = np.concatenate([y for _, y in known])
+    ys = np.empty(len(ring))
+    for i, q in enumerate(ring):
+        d = np.linalg.norm(kp - q, axis=1)
+        k = int(np.argmin(d))
+        if d[k] < 1e-6:
+            ys[i] = ky[k]
+        else:  # vertex where the strips meet the corners: blend the nearby heights
+            w = 1.0 / np.maximum(d, 1e-6) ** 2
+            ys[i] = float(w @ ky / w.sum())
+    j.outline, j.outline_y, j.polygon = ring, ys, Polygon(ring)
+
+
+def _arm_strip(ln: RoadLine, arm: Arm, centre: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Outline (points, heights) of a curved road between the node and the arm's cut end,
+    built like a ribbon piece so its edges meet the trimmed road exactly. None for arms that
+    run straight (the corners already follow them; tapers between widths stay)."""
+    d0, d1 = sorted((arm.d0, arm.along(arm.setback)))
+    pieces = split_line(ln, [(-1.0, d0), (d1, ln.length + 1.0)])
+    if not pieces:
+        return None
+    p, y = pieces[0].pts, pieces[0].ys
+    rel = p - centre
+    if np.max(np.abs(rel[:, 0] * arm.direction[1] - rel[:, 1] * arm.direction[0])) < 0.05:
+        return None
+    tang = np.zeros_like(p)
+    tang[1:-1] = p[2:] - p[:-2]
+    tang[0] = p[1] - p[0]
+    tang[-1] = p[-1] - p[-2]
+    tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
+    left = np.column_stack([tang[:, 1], -tang[:, 0]]) * arm.half
+    return np.vstack([p + left, (p - left)[::-1]]), np.concatenate([y, y[::-1]])
 
 
 def _priority(j: Junction) -> set[int]:
@@ -463,9 +523,7 @@ def _inbound(line: RoadLine, forward: bool) -> tuple[float, float] | None:
     half = pr.width / 2 - EDGE_INSET
     if pr.oneway:  # traffic runs along the line (against it for oneway=-1)
         return None if forward != pr.oneway_reverse else (-half, half)
-    centre = 0.0
-    if pr.lanes >= 2:
-        centre = pr.width / 2 - (pr.lanes + 1) // 2 * (pr.width / pr.lanes)
+    centre = pr.centre_offset
     # Arm along the line: traffic towards the node drives against the line, on its left.
     return (centre, half) if forward else (-half, centre)
 
@@ -508,8 +566,10 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
         for arm in arms:
             kk = next(k2 for l2, k2 in occ[nid] if l2 == arm.line and abs(lines[l2].node_dist[k2] - arm.d0) < 1e-9)
             arm.limit = _limit(lines, arm, nid, kk, node_arms.__contains__)
+            arm.signal = _signal(lines[arm.line], arm, kk, signals, node_arms.__contains__)
         _, y, _ = ln.at(float(ln.node_dist[k]))
-        j = Junction(nid, ln.xz[k].astype(float), y, arms, nid in signals,
+        j = Junction(nid, ln.xz[k].astype(float), y, arms,
+                     nid in signals or any(a.signal is not None for a in arms),
                      any(lines[a.line].bridge for a in arms))
         _layout(j, lines)
         if j.polygon.is_empty:
@@ -531,12 +591,15 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
             if lanes is None:
                 continue
             t = arm.setback + 0.3
+            if arm.signal is not None:  # stop at the traffic light
+                t = max(t, arm.signal)
             out = sorted((d - arm.d0) * (1 if arm.forward else -1) for d in crossing_at.get(arm.line, []))
             for c in (c for c in out if c > 0):  # stop before the zebras, never on one
                 if c - ZEBRA_LENGTH / 2 - 0.5 < t + STOP_LINE_WIDTH and c + ZEBRA_LENGTH / 2 + 0.5 > t:
                     t = c + ZEBRA_LENGTH / 2 + 0.5
             d0, d1 = sorted((arm.along(t), arm.along(t + STOP_LINE_WIDTH)))
-            if t <= arm.setback + 15.0 and d0 >= 0.0 and d1 <= ln_arm.length:
+            reach = SIGNAL_REACH if arm.signal is not None else 15.0
+            if t <= arm.setback + reach and d0 >= 0.0 and d1 <= ln_arm.length:
                 layout.stop_lines.append(Strip(arm.line, d0, d1, *lanes))
     for li, ds in crossing_at.items():
         ln = lines[li]
@@ -556,3 +619,38 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
     layout.mark_gaps = {li: _merge(v) for li, v in mark_gaps.items()}
     layout.edge_gaps = {li: _merge(v) for li, v in edge_gaps.items()}
     return layout
+
+
+class Surfaces:
+    """The triangulated junction surfaces, with a height lookup to drape paint onto them."""
+
+    def __init__(self, junctions: list[Junction]):
+        self.meshes = [j.surface() for j in junctions]
+        self.polys = [j.polygon for j in junctions]
+        self.tree = shapely.STRtree(self.polys) if self.polys else None
+
+    def height(self, xz: np.ndarray) -> np.ndarray:
+        """Surface height at points (n, 2); NaN outside every junction."""
+        out = np.full(len(xz), np.nan)
+        if self.tree is None or not len(xz):
+            return out
+        ip, ij = self.tree.query(shapely.points(xz[:, 0], xz[:, 1]), predicate="intersects")
+        for k in np.unique(ij):
+            sel = ip[ij == k]
+            v, f = self.meshes[k]
+            a, b, c = v[f[:, 0]][:, [0, 2]], v[f[:, 1]][:, [0, 2]], v[f[:, 2]][:, [0, 2]]
+            q = xz[sel][:, None, :]  # (m, 1, 2) against (t, 2) triangles
+            v0, v1, v2 = b - a, c - a, q - a
+            den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
+            den = np.where(np.abs(den) < 1e-12, np.nan, den)
+            wb = (v2[..., 0] * v1[:, 1] - v2[..., 1] * v1[:, 0]) / den
+            wc = (v0[:, 0] * v2[..., 1] - v0[:, 1] * v2[..., 0]) / den
+            wa = 1.0 - wb - wc
+            inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
+            hit = inside.any(axis=1)
+            t = np.argmax(inside, axis=1)
+            r = np.arange(len(sel))
+            ya, yb, yc = v[f[t, 0], 1], v[f[t, 1], 1], v[f[t, 2], 1]
+            h = wa[r, t] * ya + wb[r, t] * yb + wc[r, t] * yc
+            out[sel[hit]] = h[hit]
+        return out

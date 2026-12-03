@@ -435,3 +435,56 @@ def test_nearly_straight_width_change_at_a_t_follows_the_outer_edges():
     roads = trimmed([west, east, stem], layout)
     assert roads.intersection(j.polygon).area < 1.0
     assert j.polygon.contains(Point(0.5, -6.0))  # the wide road's edge at the node is kept
+
+
+@pytest.mark.parametrize("radius", [60.0, 30.0])
+def test_curved_side_road_leaves_no_hole(radius):
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary")
+    # Side road leaves the node southwards and curves east (circle through the node).
+    ang = np.linspace(math.pi, math.pi / 2, 40)
+    arc = np.column_stack([radius + radius * np.cos(ang), radius * np.sin(ang)])
+    ids = [2] + list(range(100, 139))
+    stem = line(ids, arc, "residential")
+    check_clean([main, stem], build_junctions([main, stem]))
+
+
+def test_signal_on_the_approach_gives_stop_lines():
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", lanes="2")
+    side = line([4, 5, 6, 2], [(0, 100), (0, 30), (0, 15), (0, 0)], "secondary", lanes="2")
+    layout = build_junctions([main, side], signals={5})  # lights 30 m up the side road
+    j, = layout.junctions
+    assert j.signals
+    side_stop = [s for s in layout.stop_lines if s.line == 1]
+    assert len(side_stop) == 1 and side_stop[0].d1 == pytest.approx(70.0)
+    assert len([s for s in layout.stop_lines if s.line == 0]) == 2  # the other arms stop at the mouth
+    far = build_junctions([main, line([4, 5, 2], [(0, 100), (0, 60), (0, 0)], "secondary", lanes="2")],
+                          signals={5})
+    assert not far.junctions[0].signals  # 60 m away: not this junction's lights
+
+
+def test_stop_line_respects_lanes_forward():
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "primary")
+    minor = line([4, 2], [(0, 100), (0, 0)], "secondary", lanes="3", **{"lanes:forward": "1"})
+    s, = build_junctions([main, minor]).stop_lines
+    lane = minor.prof.width / 3
+    assert minor.prof.centre_offset == pytest.approx(-minor.prof.width / 2 + lane)
+    offsets = sorted(m.offset for m in minor.prof.markings if abs(m.offset) < minor.prof.width / 2 - 0.5)
+    assert offsets == [pytest.approx(-minor.prof.width / 2 + lane), pytest.approx(-minor.prof.width / 2 + 2 * lane)]
+    # One forward lane on the right: the stop line ends at the centre line.
+    assert s.o2 == pytest.approx(minor.prof.centre_offset) and s.o2 - s.o1 < minor.prof.width / 2
+
+
+def test_surface_height_lookup_matches_the_mesh():
+    from omniabus_importer.junctions import Surfaces
+    slope = lambda p: 0.06 * p[:, 0] + 0.004 * p[:, 1] ** 2
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", height=slope)
+    stem = line([4, 5, 2], [(0, 100), (0, 6), (0, 0)], "residential", height=slope)
+    layout = build_junctions([main, stem])
+    surf = Surfaces(layout.junctions)
+    v, f = surf.meshes[0]
+    # At every vertex and every triangle centre the lookup returns the mesh height.
+    centres = v[f].mean(axis=1)
+    for pts in (v, centres):
+        assert np.allclose(surf.height(pts[:, [0, 2]]), pts[:, 1], atol=1e-6)
+    assert np.isnan(surf.height(np.array([[50.0, 50.0]]))).all()
+    assert len(Surfaces([]).height(np.zeros((3, 2)))) == 3
