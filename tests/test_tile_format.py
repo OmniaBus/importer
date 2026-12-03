@@ -8,7 +8,7 @@ import pytest
 import trimesh
 
 from omniabus_importer.osm_routes import find_routes
-from omniabus_importer.tile_build import DemCoverageError, FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
+from omniabus_importer.tile_build import DemCoverageError, FORMAT_VERSION, LAMP_RECORD, ROAD_LIFT, TileConfig, build_tile
 from omniabus_importer.vegetation import GROUND_PALETTE
 from conftest import LAT0, LON0, OsmBuilder, make_town, read_groundcover, read_terrain
 
@@ -84,7 +84,7 @@ def test_terrain_bin_matches_declared_grid(built):
 
 
 def test_objects_stand_on_the_decoded_terrain(built):
-    """The importer quantises its terrain before placing things, so the game's decoded raster matches."""
+    """The importer quantises its terrain before placing trees, stops and lamps, so they match the decoded raster."""
     out, meta, *_ = built
     t = meta["terrain"]
     h = read_terrain(out, meta)
@@ -100,6 +100,15 @@ def test_objects_stand_on_the_decoded_terrain(built):
     trees = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
     for x, y, z, *_ in trees:
         assert y == pytest.approx(sample(x, z), abs=2e-4)
+    # Stops and mast feet stand ROAD_LIFT above it (stops are rounded to cm in tile.json).
+    for st in meta["stops"]:
+        x, y, z = st["position"]
+        assert y == pytest.approx(sample(x, z) + ROAD_LIFT, abs=0.0051)
+    lamps = np.fromfile(out / "lamps.bin", "<f4").reshape(-1, LAMP_RECORD)
+    masts = lamps[lamps[:, 4] == 0]
+    assert len(masts) >= 1
+    for foot_x, foot_y, foot_z in masts[:, 5:8]:
+        assert foot_y == pytest.approx(sample(foot_x, foot_z) + ROAD_LIFT, abs=2e-4)
 
 
 def test_groundcover_grid_and_palette(built):

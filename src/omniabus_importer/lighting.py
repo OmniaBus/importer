@@ -3,6 +3,11 @@
 Real-time lights are expensive, so every lamp's light on the ground is computed once at
 import time and stored per vertex (as the alpha channel of the vertex colour). At night the
 game shows it as emitted light; a few real lights near the camera add the dynamic part.
+
+Since tile format 0.4 only road surfaces are baked here; the game computes the glow on the
+terrain itself from lamps.bin with a copy of this model (contract tile-0.4). Changing the model
+or its constants therefore needs the same change in the game (and a format bump), or road and
+terrain light stop matching.
 """
 
 from __future__ import annotations

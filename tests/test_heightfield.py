@@ -92,3 +92,16 @@ def test_unpack_rejects_a_wrong_size():
     blob = pack(np.zeros((4, 4), np.int16))
     with pytest.raises(ValueError, match="32 bytes"):
         unpack(blob, 5, 4)
+
+
+def test_unpack_without_content_size_in_the_frame():
+    q = np.arange(12, dtype=np.int16).reshape(3, 4)
+    raw = pack(q)
+    plain = zstandard.ZstdCompressor(write_content_size=False).compress(
+        zstandard.ZstdDecompressor().decompress(raw))
+    assert zstandard.get_frame_parameters(plain).content_size == zstandard.CONTENTSIZE_UNKNOWN
+    assert np.array_equal(unpack(plain, 4, 3), q)
+    with pytest.raises(ValueError, match="expected 12"):  # too short; the decoder never grows past 12 bytes
+        unpack(plain, 3, 2)
+    with pytest.raises(ValueError, match="expected 24"):
+        unpack(b"not zstd at all", 4, 3)

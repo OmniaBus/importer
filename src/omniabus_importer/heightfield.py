@@ -59,9 +59,17 @@ def pack(q: np.ndarray) -> bytes:
 
 def unpack(blob: bytes, width: int, depth: int) -> np.ndarray:
     """Inverse of `pack`: the int16 values (depth, width)."""
-    raw = zstandard.ZstdDecompressor().decompress(blob)
-    if len(raw) != width * depth * 2:
-        raise ValueError(f"terrain.bin holds {len(raw)} bytes, expected {width * depth * 2}")
+    expected = width * depth * 2
+    # Check the size the frame claims before decompressing: never allocate more than the grid needs.
+    try:
+        claimed = zstandard.get_frame_parameters(blob).content_size
+        if claimed not in (expected, zstandard.CONTENTSIZE_UNKNOWN):
+            raise ValueError(f"terrain.bin holds {claimed} bytes, expected {expected}")
+        raw = zstandard.ZstdDecompressor().decompress(blob, max_output_size=expected)
+    except zstandard.ZstdError as e:  # corrupt, or more data than the grid holds
+        raise ValueError(f"terrain.bin does not decompress to the expected {expected} bytes: {e}") from e
+    if len(raw) != expected:
+        raise ValueError(f"terrain.bin holds {len(raw)} bytes, expected {expected}")
     res = np.frombuffer(raw, "<i2").reshape(depth, width).view(np.uint16).astype(np.int64)
     # Undo the predictor: cumulative sums along both axes invert W + N - NW exactly (mod 2^16).
     return (np.cumsum(np.cumsum(res, axis=0), axis=1) % 65536).astype(np.uint16).view(np.int16)
