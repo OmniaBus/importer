@@ -3,7 +3,8 @@
 Generates OmniaBus world tiles from open data: OpenStreetMap, elevation models
 (Copernicus DEM, national 1 m models), orthophotos and GTFS timetables.
 
-> **Status: early development.** Builds a first v0 tile (terrain + roads + stops) around a transit line.
+> **Status: early development.** Builds a first v0 tile (format 0.4: terrain + ground cover + roads +
+> buildings + stops) around a transit line.
 
 ## Design
 
@@ -52,6 +53,19 @@ real data: samples outside the raster extent or on nodata/NaN cells count as unc
 terrain cells then take the height of the nearest covered cell, a warning names the uncovered
 percentage, and the tile stats report `dem_uncovered_fraction`. A tile with no coverage at all
 always fails.
+
+**Tile format 0.4** (ADR 0012, migration step 1; spec: `omniabus/docs/formats/tile-v0.md`). The
+game meshes the terrain itself, so `meshes.glb` holds no terrain any more:
+
+| Part | Content |
+|------|---------|
+| `terrain.bin` | Height grid (2 m, row 0 = north) as int16 `height = offset + q * step` (step 1 cm, or 2 cm for tiles with more than ~650 m of relief; more than ~1300 m fails), stored as the residuals of the predictor W + N − NW (mod 2¹⁶) in one zstd frame (`encoding: int16-le-pred2d-zstd`) |
+| `groundcover.bin` | Land-use class per 4 m point sample (`uint8`, row 0 = north, last row/column on the tile edge), indexing `groundcover.palette` in `tile.json` (`0` = `default`, no land-use area); the game owns the colours |
+| `meshes.glb` | Roads, sidewalks, kerbs, markings (street light baked into the vertex alpha) and buildings |
+| `lamps.bin`, `trees.bin` | Unchanged; the game computes the street-light glow on the terrain from `lamps.bin` |
+
+Every part has its `sha256` in `tile.json`. The importer quantises the heights before it places
+buildings, trees, lamps and stops, so they stand exactly on the heights the game decodes.
 
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
 

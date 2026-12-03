@@ -9,7 +9,8 @@ import trimesh
 
 from omniabus_importer.osm_routes import find_routes
 from omniabus_importer.tile_build import DemCoverageError, FORMAT_VERSION, LAMP_RECORD, TileConfig, build_tile
-from conftest import LAT0, LON0, OsmBuilder, make_town
+from omniabus_importer.vegetation import GROUND_PALETTE
+from conftest import LAT0, LON0, OsmBuilder, make_town, read_groundcover, read_terrain
 
 
 @pytest.fixture(scope="module")
@@ -35,13 +36,14 @@ def built(tmp_path_factory):
 
 def test_directory_layout(built):
     out, *_ = built
-    assert sorted(p.name for p in out.iterdir()) == ["lamps.bin", "meshes.glb", "terrain.bin", "tile.json", "trees.bin"]
+    assert sorted(p.name for p in out.iterdir()) == ["groundcover.bin", "lamps.bin", "meshes.glb", "terrain.bin", "tile.json",
+                                                         "trees.bin"]
 
 
 def test_top_level_metadata(built):
     _, meta, *_ = built
     assert meta["format"] == "omniabus-tile"
-    assert meta["format_version"] == FORMAT_VERSION == "0.3"
+    assert meta["format_version"] == FORMAT_VERSION == "0.4"
     assert meta["frame"] == "flat-enu-v0"
     assert (meta["id"], meta["name"]) == ("t1", "Testville")
     assert meta["origin"]["lon"] == pytest.approx(LON0)
@@ -60,7 +62,7 @@ def test_name_falls_back_to_id(built, tmp_path):
 
 def test_checksums_match_files(built):
     out, meta, *_ = built
-    for key in ("terrain", "meshes", "lamps", "trees"):
+    for key in ("terrain", "groundcover", "meshes", "lamps", "trees"):
         entry = meta[key]
         assert entry["sha256"] == hashlib.sha256((out / entry["file"]).read_bytes()).hexdigest(), key
 
@@ -68,15 +70,50 @@ def test_checksums_match_files(built):
 def test_terrain_bin_matches_declared_grid(built):
     out, meta, *_ = built
     t = meta["terrain"]
-    assert t["encoding"] == "float32-le" and t["spacing"] == 2.0
-    raw = np.fromfile(out / "terrain.bin", "<f4")
-    assert raw.size == t["width"] * t["depth"]
+    assert t["encoding"] == "int16-le-pred2d-zstd" and t["spacing"] == 2.0
+    assert t["step"] == 0.01  # a ~1 m slope: centimetres
+    assert t["offset"] == pytest.approx(round(t["offset"] / t["step"]) * t["step"], abs=1e-9)
+    h = read_terrain(out, meta)
+    assert h.shape == (t["depth"], t["width"])
     assert t["min_x"] == meta["bounds"]["min_x"] and t["min_z"] == meta["bounds"]["min_z"]
     b = meta["bounds"]
     assert (b["max_x"] - b["min_x"]) / t["spacing"] + 1 == t["width"]
     assert (b["max_z"] - b["min_z"]) / t["spacing"] + 1 == t["depth"]
-    assert np.isfinite(raw).all()
-    assert abs(raw).max() < 50  # heights are relative to the base height, here a ~1 m slope plus carving
+    assert abs(h).max() < 50  # heights are relative to the base height, here a ~1 m slope plus carving
+    assert np.ptp(h) > 0.3  # the DEM slope survives quantisation
+
+
+def test_objects_stand_on_the_decoded_terrain(built):
+    """The importer quantises its terrain before placing things, so the game's decoded raster matches."""
+    out, meta, *_ = built
+    t = meta["terrain"]
+    h = read_terrain(out, meta)
+
+    def sample(x, z):
+        fx, fz = (x - t["min_x"]) / t["spacing"], (z - t["min_z"]) / t["spacing"]
+        c, r = int(np.floor(fx)), int(np.floor(fz))
+        tx, tz = fx - c, fz - r
+        top = h[r, c] * (1 - tx) + h[r, c + 1] * tx
+        bot = h[r + 1, c] * (1 - tx) + h[r + 1, c + 1] * tx
+        return top * (1 - tz) + bot * tz
+
+    trees = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
+    for x, y, z, *_ in trees:
+        assert y == pytest.approx(sample(x, z), abs=2e-4)
+
+
+def test_groundcover_grid_and_palette(built):
+    out, meta, *_ = built
+    g, t, b = meta["groundcover"], meta["terrain"], meta["bounds"]
+    assert g["file"] == "groundcover.bin" and g["spacing"] == 4.0
+    assert (g["min_x"], g["min_z"]) == (t["min_x"], t["min_z"])
+    assert g["width"] == int(np.ceil((b["max_x"] - b["min_x"]) / 4.0)) + 1
+    assert g["depth"] == int(np.ceil((b["max_z"] - b["min_z"]) / 4.0)) + 1
+    assert g["palette"] == list(GROUND_PALETTE) and g["palette"][0] == "default"
+    assert "colours" not in g
+    cover = read_groundcover(out, meta)
+    assert (out / "groundcover.bin").stat().st_size == g["width"] * g["depth"]
+    assert (cover == 0).all()  # the base town maps no land use
 
 
 def test_lamps_bin_record_layout(built):
@@ -131,9 +168,9 @@ def test_glb_contains_documented_node_prefixes(built):
     out, *_ = built
     scene = trimesh.load(out / "meshes.glb")
     names = list(scene.geometry) + list(scene.graph.nodes)
-    for prefix in ("terrain_0_0_lod0", "terrain_0_0_lod1", "terrain_0_0_lod2", "roads_", "sidewalks_",
-                   "kerbs_", "markings_", "buildings_"):
+    for prefix in ("roads_", "sidewalks_", "kerbs_", "markings_", "buildings_"):
         assert any(n.startswith(prefix) for n in names), prefix
+    assert not any(n.startswith("terrain") for n in names), "0.4: the game meshes the terrain"
 
 
 def test_stats_and_progress(built):
@@ -196,7 +233,7 @@ def test_allow_partial_dem_fills_with_nearest_and_reports_fraction(built, tmp_pa
     assert 0.0 < frac < 1.0
     assert any("warning" in m and "outside the elevation model" in m and f"{frac * 100:.1f}%" in m for m in msgs)
     meta = json.loads((tmp_path / "p_tile" / "tile.json").read_text())["terrain"]
-    terrain = np.fromfile(tmp_path / "p_tile" / "terrain.bin", "<f4").reshape(meta["depth"], meta["width"])
+    terrain = read_terrain(tmp_path / "p_tile", meta)
     assert np.isfinite(terrain).all()
     # The DEM ramp rises eastwards and ends west of the tile, so the uncovered western strip is flat
     # (copied from the nearest covered column) and the covered part keeps rising.

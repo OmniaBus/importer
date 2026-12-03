@@ -1,4 +1,4 @@
-"""Vegetation and ground cover from OSM: single trees, tree rows, woods, land-use colours.
+"""Vegetation and ground cover from OSM: single trees, tree rows, woods, land-use classes.
 
 Placement inside woods is pseudo-random with the OSM id as seed, so a re-import gives the
 same forest. Trees are never placed on roads or inside buildings.
@@ -34,6 +34,9 @@ GROUND_COLOURS = {
 GROUND_PRIORITY = ["residential", "commercial", "retail", "industrial", "railway", "construction",
                    "farmland", "farmyard", "meadow", "grass", "village_green", "allotments", "orchard",
                    "cemetery", "park", "garden", "scrub", "wetland", "forest", "wood", "parking", "water"]
+# Ground-cover palette of the tile (groundcover.bin values index it): 0 = no land-use area.
+# The game owns the colours (a copy of GROUND_DEFAULT / GROUND_COLOURS).
+GROUND_PALETTE = ("default", *GROUND_PRIORITY)
 
 
 @dataclass
@@ -137,16 +140,15 @@ def tree_row(osm_id: int, line: np.ndarray, tags) -> list[Tree]:
 
 
 def rasterize_ground(classes: list[tuple[str, Polygon]], grid_x: np.ndarray, grid_z: np.ndarray) -> np.ndarray:
-    """RGB colour (float 0..1) per grid point from land-use polygons; priority order decides overlaps."""
-    rgb = np.empty(grid_x.shape + (3,), np.float32)
-    rgb[:] = GROUND_DEFAULT
-    order = {c: i for i, c in enumerate(GROUND_PRIORITY)}
-    for cls, poly in sorted(classes, key=lambda cp: order.get(cp[0], -1)):
+    """GROUND_PALETTE index (uint8) per grid point from land-use polygons; priority order decides overlaps."""
+    idx = np.zeros(grid_x.shape, np.uint8)
+    order = {c: i for i, c in enumerate(GROUND_PALETTE)}
+    for cls, poly in sorted(classes, key=lambda cp: order[cp[0]]):
         minx, minz, maxx, maxz = poly.bounds
         sel = (grid_x >= minx) & (grid_x <= maxx) & (grid_z >= minz) & (grid_z <= maxz)
         if not sel.any():
             continue
         inside = shapely.intersects_xy(poly, grid_x[sel], grid_z[sel])  # boundary counts
-        idx = np.nonzero(sel)
-        rgb[idx[0][inside], idx[1][inside]] = GROUND_COLOURS[cls]
-    return rgb
+        rows, cols = np.nonzero(sel)
+        idx[rows[inside], cols[inside]] = order[cls]
+    return idx

@@ -8,6 +8,7 @@ import numpy as np
 import osmium
 import pytest
 import rasterio
+import zstandard
 from osmium.osm.mutable import Node, Relation, Way
 from rasterio.transform import from_origin
 
@@ -49,6 +50,31 @@ class OsmBuilder:
             for r in sorted(self.relations, key=lambda o: o.id):
                 w.add_relation(r)
         return str(path)
+
+
+def read_terrain(tile_dir, meta: dict) -> np.ndarray:
+    """Heights (depth, width) from terrain.bin as the tile-0.4 contract describes it, decoded
+    independently of the importer: one zstd frame of int16-le residuals of W + N - NW (mod 2^16)."""
+    t = meta["terrain"] if "terrain" in meta else meta
+    assert t["encoding"] == "int16-le-pred2d-zstd"
+    raw = zstandard.ZstdDecompressor().decompress((tile_dir / t["file"]).read_bytes())
+    res = np.frombuffer(raw, "<i2").reshape(t["depth"], t["width"]).astype(np.int64)
+    q = np.zeros_like(res)
+    for r in range(res.shape[0]):
+        west = 0
+        for c in range(res.shape[1]):
+            north = int(q[r - 1, c]) if r else 0
+            nw = int(q[r - 1, c - 1]) if r and c else 0
+            q[r, c] = (int(res[r, c]) + west + north - nw) % 65536
+            west = int(q[r, c])
+    q = np.where(q >= 32768, q - 65536, q)
+    return t["offset"] + q * t["step"]
+
+
+def read_groundcover(tile_dir, meta: dict) -> np.ndarray:
+    g = meta["groundcover"]
+    assert g["encoding"] == "uint8"
+    return np.fromfile(tile_dir / g["file"], np.uint8).reshape(g["depth"], g["width"])
 
 
 @pytest.fixture
