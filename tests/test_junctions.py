@@ -531,11 +531,12 @@ def test_cut_out_junction_meets_its_neighbour_without_a_step():
     assert np.allclose(second.outline_y[on], h[on], atol=1e-6)
 
 
-def test_curved_arm_cut_vertices_carry_the_road_height():
-    slope = lambda p: 0.07 * p[:, 0] - 0.05 * p[:, 1]
-    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", height=slope)
+@pytest.mark.parametrize("radius", [30.0, 15.0, 9.0])
+def test_curved_arm_cut_vertices_carry_the_road_height(radius):
+    slope = lambda p: 0.07 * p[:, 0] - 0.05 * p[:, 1] + 0.01 * p[:, 1] ** 2
+    main = line([1, 2, 3], [(-100, 0), (0, 0), (100, 0)], "secondary", height=slope, lanes="4")
     ang = np.linspace(math.pi, math.pi / 2, 40)
-    arc = np.column_stack([30 + 30 * np.cos(ang), 30 * np.sin(ang)])
+    arc = np.column_stack([radius + radius * np.cos(ang), radius * np.sin(ang)])
     stem = line([2] + list(range(100, 139)), arc, "residential", height=slope)
     layout = build_junctions([main, stem])
     j, = layout.junctions
@@ -551,3 +552,16 @@ def test_curved_arm_cut_vertices_carry_the_road_height():
         on = (d < 1e-4)
         assert on.sum() >= 2
         assert np.allclose(j.outline_y[on], y, atol=1e-6)
+
+
+def test_vertices_on_a_cut_edge_always_take_the_road_height():
+    from shapely.geometry import Polygon
+    from omniabus_importer.junctions import Junction, _adopt
+    ring = np.array([(0, 0), (10, 0), (10, -10), (5, -10), (0, -10)], float)
+    j = Junction(1, np.array([5.0, -5.0]), 0.0, [])
+    # The cut runs along z = -10; a corner point (5, -10) on it carries another height.
+    j.cut_edges = [(np.array([10.0, -10.0]), np.array([0.0, -10.0]), 2.0)]
+    _adopt(j, Polygon(ring), [(ring, np.array([0.0, 0.0, 1.0, 3.5, 1.0]))])
+    on_cut = np.isclose(j.outline[:, 1], -10.0)
+    assert on_cut.sum() == 3 and np.allclose(j.outline_y[on_cut], 2.0)
+    assert np.allclose(j.outline_y[~on_cut], 0.0)

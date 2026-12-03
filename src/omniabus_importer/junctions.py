@@ -213,6 +213,8 @@ class Junction:
     # Kerb lines (points, heights), carriageway on their left; the sidewalk lies on the right.
     kerbs: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
     polygon: Polygon | None = None
+    # Cut edges (right end, left end, road height): where the trimmed roads meet the junction.
+    cut_edges: list[tuple[np.ndarray, np.ndarray, float]] = field(default_factory=list)
 
     def surface(self) -> tuple[np.ndarray, np.ndarray]:
         """Triangles of the junction area: vertices (n, 3) as x, y, z and faces facing up."""
@@ -417,6 +419,7 @@ def _layout(j: Junction, lines: list[RoadLine]) -> None:
         p, y, left = ln.at(a.along(a.setback), 1 if a.forward else -1)
         side = left if a.forward else -left
         la, ra = p + side * a.half, p - side * a.half
+        j.cut_edges.append((ra, la, y))
         lnb = lines[b.line]
         pb, yb, leftb = lnb.at(b.along(b.setback), 1 if b.forward else -1)
         rb = pb - (leftb if b.forward else -leftb) * b.half
@@ -492,21 +495,34 @@ def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]
         else:  # last resort: blend the nearby heights
             w = 1.0 / np.maximum(d, 1e-6) ** 2
             ys[i] = float(w @ ky / w.sum())
+    for a, b, y in j.cut_edges:  # the trimmed road ends there, flat across: match it exactly
+        ab = b - a
+        t = (ring - a) @ ab / max(float(ab @ ab), 1e-12)
+        on = np.linalg.norm(a + np.outer(np.clip(t, 0.0, 1.0), ab) - ring, axis=1) < 1e-4
+        ys[on] = y
+    seam = ~np.isnan(on_seam)  # inside a neighbour the road is cut away too: its surface wins
+    ys[seam] = on_seam[seam]
     j.outline, j.outline_y, j.polygon = ring, ys, Polygon(ring)
 
 
 def _on_edges(q: np.ndarray, known: list[tuple[np.ndarray, np.ndarray]], tol: float = 1e-4) -> float | None:
-    """Height at `q` interpolated along the edge of a known closed ring it lies on, or None."""
-    best, height = tol, None
-    for pts, ys in known:
+    """Height at `q` interpolated along an edge of a known closed ring it lies on, or None.
+
+    `known[0]` is the corner outline, the rest are curved-arm strips. A vertex created by the
+    union lies on two edges at once; road-derived edges win: strip edges first, then edges
+    that are flat across (cut edges carry the road height), then the closest."""
+    best = None
+    for ring, (pts, ys) in enumerate(known):
         a, b = pts, np.roll(pts, -1, axis=0)
         ab = b - a
         t = np.clip(np.einsum("ij,ij->i", q - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
         d = np.linalg.norm(a + ab * t[:, None] - q, axis=1)
-        k = int(np.argmin(d))
-        if d[k] <= best:
-            best, height = d[k], float(ys[k] + (np.roll(ys, -1)[k] - ys[k]) * t[k])
-    return height
+        yb = np.roll(ys, -1)
+        for k in np.nonzero(d <= tol)[0]:
+            rank = (0 if ring > 0 else 1 if abs(yb[k] - ys[k]) < 1e-9 else 2, d[k])
+            if best is None or rank < best[0]:
+                best = (rank, float(ys[k] + (yb[k] - ys[k]) * t[k]))
+    return None if best is None else best[1]
 
 
 def _arm_strip(ln: RoadLine, arm: Arm, centre: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
