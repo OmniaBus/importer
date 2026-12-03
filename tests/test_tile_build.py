@@ -1,7 +1,7 @@
 import numpy as np
 
 from omniabus_importer.road_profile import road_profile
-from omniabus_importer.tile_build import lane_offset, Terrain, _centreline, _ribbon, _terrain_chunk, _wall
+from omniabus_importer.tile_build import groundcover_axis, lane_offset, Terrain, _centreline, _ribbon, _wall
 
 
 def _flat_terrain():
@@ -51,18 +51,6 @@ def test_kerb_walls_face_the_carriageway():
         assert np.all(np.sign(n[:, 0]) == expected_x)
 
 
-def test_terrain_lods_get_coarser_and_keep_the_surface_facing_up():
-    t = Terrain(np.random.default_rng(2).normal(0, 1, (129, 129)).astype(np.float32), 2.0, 0.0, 0.0)
-    counts = []
-    for step in (2, 8, 32):
-        mesh, centre = _terrain_chunk(t, 0, 128, 0, 128, step, skirt=3.0)
-        counts.append(len(mesh.faces))
-        top = mesh.face_normals[: (128 // step) ** 2 * 2]
-        assert np.all(top[:, 1] > 0)
-        assert np.isclose(mesh.vertices[:, 1].min(), t.h.min() - 3.0, atol=3.0)
-    assert counts[0] > counts[1] > counts[2]
-
-
 def test_bus_drives_in_the_rightmost_lane():
     assert lane_offset(road_profile({"highway": "residential"})) == 1.45  # two-way, 2 x 2.9 m
     two_lane_oneway = road_profile({"highway": "primary", "oneway": "yes", "lanes": "2"})
@@ -71,3 +59,10 @@ def test_bus_drives_in_the_rightmost_lane():
     assert lane_offset(road_profile({"highway": "primary_link", "oneway": "yes"})) == 0.0
     four = road_profile({"highway": "primary", "lanes": "4"})
     assert lane_offset(four) == 13.0 / 2 - 3.25 / 2  # outer lane
+
+
+def test_groundcover_axis_reaches_the_tile_edge():
+    assert groundcover_axis(-8.0, 8.0).tolist() == [-8.0, -4.0, 0.0, 4.0, 8.0]  # multiple of 4 m
+    assert groundcover_axis(-8.0, 10.0).tolist() == [-8.0, -4.0, 0.0, 4.0, 8.0, 10.0]  # last sample clamped
+    assert groundcover_axis(0.0, 0.0).tolist() == [0.0]
+    assert len(groundcover_axis(-812.0, 814.0)) == int(np.ceil(1626 / 4)) + 1

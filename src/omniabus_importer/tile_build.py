@@ -1,5 +1,9 @@
 """Build one OmniaBus world tile (format v0, see omniabus/docs/formats/tile-v0.md).
 
+Format 0.4 (ADR 0012, migration step 1): the game meshes the terrain itself from the
+quantised heightfield (terrain.bin) and colours it from the ground-cover raster
+(groundcover.bin); street-light glow on the terrain is computed in the game from lamps.bin.
+
 v0 simplifications (documented in the format spec):
 - One ad-hoc tile around an area of interest; no global tile grid yet.
 - Flat local frame: horizontal positions are exact ENU metres (ADR 0007); vertical is
@@ -30,18 +34,21 @@ from shapely.geometry import LineString, Polygon, box
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
                         shopfront_faces)
 from .elevation import ElevationModel
+from . import heightfield
 from .lighting import bake as bake_light
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
 from .styles import DEFAULT as STYLE
-from .vegetation import Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height, tree_kind, tree_row
+from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
+                         tree_kind, tree_row)
 from .geo import EnuFrame
 from .osm_routes import Route
 from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
 from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
-FORMAT_VERSION = "0.3"
+FORMAT_VERSION = "0.4"
 ROAD_LIFT = 0.10  # m, road surface above the terrain under it
+GROUNDCOVER_SPACING = 4.0  # m between ground-cover samples
 
 Progress = Callable[[str], None]
 
@@ -245,36 +252,11 @@ class _MeshBucket:
             yield f"{key[0]}_{key[1]}", sub, centre
 
 
-TERRAIN_LOD_SPACING = (4.0, 16.0, 64.0)  # m between render vertices per LOD
-SKIRT_DEPTH = (2.0, 6.0, 15.0)  # m, hides cracks between chunks of different LODs
-
-
-def _terrain_chunk(terrain: Terrain, r0: int, r1: int, c0: int, c1: int, step: int, skirt: float):
-    """Grid mesh for rows r0..r1, cols c0..c1 (inclusive) of the height grid, every `step`
-    samples, with a skirt around the border. Vertices are relative to the chunk centre."""
-    s = terrain.spacing
-    rr = np.arange(r0, r1 + 1, step)
-    cc = np.arange(c0, c1 + 1, step)
-    if rr[-1] != r1:
-        rr = np.append(rr, r1)
-    if cc[-1] != c1:
-        cc = np.append(cc, c1)
-    R, C = np.meshgrid(rr, cc, indexing="ij")
-    v = np.column_stack([terrain.min_x + C.ravel() * s, terrain.h[R, C].ravel(), terrain.min_z + R.ravel() * s])
-    nr, nc = R.shape
-    idx = np.arange(nr * nc).reshape(nr, nc)
-    a, b, c, d = idx[:-1, :-1].ravel(), idx[:-1, 1:].ravel(), idx[1:, :-1].ravel(), idx[1:, 1:].ravel()
-    faces = [np.column_stack([a, c, b]), np.column_stack([b, c, d])]
-    # Skirt: a copy of the border ring lowered by the skirt depth, walls facing outwards.
-    ring = np.concatenate([idx[0, :], idx[1:, -1], idx[-1, -2::-1], idx[-2:0:-1, 0]])
-    low = len(v) + np.arange(len(ring))
-    v = np.vstack([v, v[ring] - [0.0, skirt, 0.0]])
-    nxt = np.roll(np.arange(len(ring)), -1)
-    faces.append(np.column_stack([ring, ring[nxt], low]))
-    faces.append(np.column_stack([ring[nxt], low[nxt], low]))
-    f = np.concatenate(faces)
-    centre = np.array([v[:, 0].mean(), 0.0, v[:, 2].mean()])
-    return trimesh.Trimesh(v - centre, f, process=False), centre
+def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING) -> np.ndarray:
+    """Sample positions lo, lo + spacing, ... with the last one clamped onto hi (so the raster
+    reaches the tile edge even when the extent is not a multiple of the spacing)."""
+    n = int(math.ceil(round((hi - lo) / spacing, 6))) + 1
+    return np.minimum(lo + np.arange(n) * spacing, hi)
 
 
 def _material(rgba):
@@ -456,7 +438,7 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
 
 
 def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
-    """Trees (single, rows, woods) and land-use polygons for ground colours."""
+    """Trees (single, rows, woods) and land-use polygons for the ground-cover classes."""
     trees = []
     ground: list[tuple[str, Polygon]] = []
 
@@ -613,6 +595,7 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         base_height = float(dem.sample(c_lon, c_lat)[0])
     else:  # centre in a gap: use the (filled) height of the grid cell nearest to it
         base_height = float(heights[np.abs(zs).argmin(), np.abs(xs).argmin()])
+    dem.close()  # all elevation samples taken
     heights = heights - base_height
     terrain = Terrain(heights.astype(np.float32), s, min_x, min_z)
     scene = trimesh.Scene()
@@ -691,8 +674,12 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         if c:
             sidewalks.add(_strip(c, -pw / 2, pw / 2, KERB_HEIGHT if raised else 0.0))
 
+    # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps, stops)
+    # stands on exactly the heights the game decodes.
+    q, h_offset, h_step = heightfield.encode(terrain.h)
+    terrain.h = heightfield.decode(q, h_offset, h_step)
     terrain_path = out / "terrain.bin"
-    terrain.h.astype("<f4").tofile(terrain_path)
+    terrain_path.write_bytes(heightfield.pack(q))
 
     say("buildings")
     road_lines = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]) if profiles else None
@@ -703,8 +690,10 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable] +
                                 building_polys)
     trees, ground_areas = _vegetation(cfg, to_tile, box(min_x, min_z, max_x, max_z), blocked)
-    gx, gz = np.meshgrid(min_x + np.arange(terrain.h.shape[1]) * s, min_z + np.arange(terrain.h.shape[0]) * s)
-    ground_rgb = rasterize_ground(ground_areas, gx, gz)
+    gc_x, gc_z = groundcover_axis(min_x, max_x), groundcover_axis(min_z, max_z)
+    cover = rasterize_ground(ground_areas, *np.meshgrid(gc_x, gc_z))
+    cover_path = out / "groundcover.bin"
+    cover.tofile(cover_path)
     tree_arr = np.array([[t.x, float(terrain.sample(t.x, t.z)), t.z, t.height, t.kind] for t in trees],
                         dtype="<f4").reshape(-1, 5)
     trees_path = out / "trees.bin"
@@ -726,25 +715,6 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         for key, m, centre in bucket.chunks(rgba, cfg.chunk_size, light):
             scene.add_geometry(m, geom_name=f"{name}_{key}",
                                transform=trimesh.transformations.translation_matrix(centre))
-
-    say("terrain: render mesh (LODs)")
-    chunk = int(round(cfg.chunk_size / s))
-    rows, cols = terrain.h.shape
-    for r0 in range(0, rows - 1, chunk):
-        for c0 in range(0, cols - 1, chunk):
-            r1, c1 = min(r0 + chunk, rows - 1), min(c0 + chunk, cols - 1)
-            for lod, spacing in enumerate(TERRAIN_LOD_SPACING):
-                mesh, centre = _terrain_chunk(terrain, r0, r1, c0, c1, max(1, int(round(spacing / s))),
-                                              SKIRT_DEPTH[lod])
-                # Ground colour per vertex from land use (vertices map back onto the 2 m grid).
-                vx = mesh.vertices + centre
-                cc = np.clip(np.round((vx[:, 0] - min_x) / s).astype(int), 0, cols - 1)
-                rr = np.clip(np.round((vx[:, 2] - min_z) / s).astype(int), 0, rows - 1)
-                glow = light(vx) if (light is not None and lod < 2) else np.zeros(len(vx))
-                rgba = np.column_stack([ground_rgb[rr, cc], glow])
-                mesh.visual = trimesh.visual.ColorVisuals(mesh, vertex_colors=(rgba * 255).astype(np.uint8))
-                scene.add_geometry(mesh, geom_name=f"terrain_{r0 // chunk}_{c0 // chunk}_lod{lod}",
-                                   transform=trimesh.transformations.translation_matrix(centre))
 
     say("stops and routes")
     stops = {}
@@ -794,8 +764,13 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         "origin": {"lon": c_lon, "lat": c_lat, "orthometric_height": round(base_height, 3)},
         "frame": "flat-enu-v0",
         "bounds": {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z},
-        "terrain": {"file": "terrain.bin", "encoding": "float32-le", "width": int(cols), "depth": int(rows),
-                    "spacing": s, "min_x": min_x, "min_z": min_z, "sha256": _sha256(terrain_path)},
+        "terrain": {"file": "terrain.bin", "encoding": "int16-le-pred2d-zstd", "width": int(terrain.h.shape[1]),
+                    "depth": int(terrain.h.shape[0]),
+                    "spacing": s, "min_x": min_x, "min_z": min_z, "offset": h_offset, "step": h_step,
+                    "sha256": _sha256(terrain_path)},
+        "groundcover": {"file": "groundcover.bin", "encoding": "uint8", "width": len(gc_x), "depth": len(gc_z),
+                        "spacing": GROUNDCOVER_SPACING, "min_x": min_x, "min_z": min_z,
+                        "palette": list(GROUND_PALETTE), "sha256": _sha256(cover_path)},
         "meshes": {"file": "meshes.glb", "sha256": _sha256(glb_path)},
         "lamps": {"file": "lamps.bin", "count": int(len(lamps)), "record_floats": LAMP_RECORD,
                   "encoding": "float32-le head x,y,z, heading, kind (0 mast, 1 suspended), anchor A x,y,z,"
@@ -813,7 +788,6 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         ],
     }
     (out / "tile.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
-    dem.close()
     return {"size_m": (max_x - min_x, max_z - min_z), "terrain": terrain.h.shape, "roads": len(road_meta),
             "buildings": n_buildings, "shop_buildings": n_shopfronts, "trees": int(len(tree_arr)), "lamps": len(lamps),
             "stops": len(stops), "dem_uncovered_fraction": uncovered_fraction, "triangles": sum(len(g.faces) for g in scene.geometry.values())}

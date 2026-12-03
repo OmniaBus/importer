@@ -8,7 +8,8 @@ import trimesh
 
 from omniabus_importer.osm_routes import find_routes
 from omniabus_importer.tile_build import TileConfig, build_tile
-from conftest import LAT0, LON0, OsmBuilder, make_town
+from omniabus_importer.vegetation import GROUND_PALETTE
+from conftest import LAT0, LON0, OsmBuilder, make_town, read_groundcover, read_terrain
 
 
 def _build(osm, tmp_path, dem, extra, sidewalks=True):
@@ -48,6 +49,16 @@ def test_wood_is_filled_with_conifers_and_trees_stay_off_the_road(osm, tmp_path,
     in_wood = recs[(recs[:, 0] > -250) & (recs[:, 0] < -100)]
     assert len(in_wood) > 20
     assert np.abs(in_wood[:, 2]).min() > 3.0, "no tree may stand on the carriageway of the road crossing the wood"
+    # Ground cover: the wood's class inside it (z = -north, so the ring spans z -60..60), default outside.
+    g = meta["groundcover"]
+    cover = read_groundcover(out, meta)
+
+    def at(x, z):
+        return g["palette"][cover[int(round((z - g["min_z"]) / 4)), int(round((x - g["min_x"]) / 4))]]
+
+    assert at(-180, 40) == "wood" and at(-180, -40) == "wood"
+    assert at(0, 100) == "default" and at(-300, 0) == "default"
+    assert set(np.unique(cover)) == {0, GROUND_PALETTE.index("wood")}
 
 
 def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
@@ -138,7 +149,7 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
     assert len(corner) > 0
     # Terrain is shaped under the junction: never above the road surface there.
     t = meta["terrain"]
-    h = np.fromfile(out / "terrain.bin", dtype="<f4").reshape(t["depth"], t["width"])
+    h = read_terrain(out, meta)
     c0 = int(round((0 - t["min_x"]) / t["spacing"]))
     r0 = int(round((0 - t["min_z"]) / t["spacing"]))
     assert h[r0 - 2:r0 + 3, c0 - 2:c0 + 3].max() <= near[:, 1].min()

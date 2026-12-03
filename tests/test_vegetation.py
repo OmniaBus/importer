@@ -1,8 +1,8 @@
 import numpy as np
 from shapely.geometry import Polygon, box
 
-from omniabus_importer.vegetation import (BROADLEAF, CONIFER, GROUND_COLOURS, GROUND_DEFAULT, Tree, clear_of,
-                                          fill_wood, rasterize_ground, tree_row)
+from omniabus_importer.vegetation import (BROADLEAF, CONIFER, GROUND_COLOURS, GROUND_PALETTE, GROUND_PRIORITY, Tree,
+                                          clear_of, fill_wood, ground_class, rasterize_ground, tree_row)
 
 WOOD = Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])
 
@@ -31,10 +31,19 @@ def test_mapped_trees_are_moved_off_the_road_or_dropped():
     assert [(t.x, t.z) for t in kept] == [(20.0, 10.5), (60.0, 15.0)]
 
 
-def test_ground_colours_by_priority():
+def test_ground_classes_by_priority():
     gx, gz = np.meshgrid(np.arange(0, 20, 2.0), np.arange(0, 20, 2.0))
-    rgb = rasterize_ground([("forest", box(0, 0, 10, 20)), ("residential", box(0, 0, 20, 20))], gx, gz)
-    assert np.allclose(rgb[0, 0], GROUND_COLOURS["forest"])  # forest drawn over residential
-    assert np.allclose(rgb[0, 9], GROUND_COLOURS["residential"])
-    rgb2 = rasterize_ground([], gx, gz)
-    assert np.allclose(rgb2[0, 0], GROUND_DEFAULT)
+    idx = rasterize_ground([("forest", box(0, 0, 10, 20)), ("residential", box(0, 0, 20, 20))], gx, gz)
+    assert idx.dtype == np.uint8 and idx.shape == gx.shape
+    assert GROUND_PALETTE[idx[0, 0]] == "forest"  # forest drawn over residential
+    assert GROUND_PALETTE[idx[0, 9]] == "residential"
+    assert GROUND_PALETTE[idx[0, 5]] == "forest"  # the boundary counts
+    assert (rasterize_ground([], gx, gz) == 0).all() and GROUND_PALETTE[0] == "default"
+
+
+def test_ground_palette_covers_every_class_once_in_draw_order():
+    assert GROUND_PALETTE[1:] == tuple(GROUND_PRIORITY)
+    assert sorted(GROUND_PALETTE[1:]) == sorted(GROUND_COLOURS)
+    assert len(GROUND_PALETTE) <= 256
+    assert ground_class({"landuse": "meadow"}) == "meadow" and ground_class({"natural": "water"}) == "water"
+    assert ground_class({"building": "yes"}) is None

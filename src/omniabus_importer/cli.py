@@ -8,6 +8,7 @@ import sys
 from . import __version__
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
+from .heightfield import HeightRangeError
 from .tile_build import DemCoverageError, TileConfig, build_tile
 from .osm_routes import RouteNotFound, find_routes
 
@@ -64,6 +65,9 @@ def _cmd_build_tile(args: argparse.Namespace) -> int:
         stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
+        return 2
+    except HeightRangeError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"tile {args.id} -> {args.out}: {stats}")
     return 0

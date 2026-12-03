@@ -87,6 +87,24 @@ def test_build_tile_with_too_small_dem_fails_unless_allowed(town, tmp_path, caps
     assert "warning:" in capsys.readouterr().err
 
 
+def test_build_tile_with_too_much_relief_fails_cleanly(town, tmp_path, capsys):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from conftest import LAT0, LON0
+    dem = str(tmp_path / "cliff.tif")
+    data = np.full((400, 400), 300.0, np.float32)
+    data[:, 205:] = 1800.0  # a 1500 m wall just east of the fixture origin: beyond int16 x 2 cm
+    with rasterio.open(dem, "w", driver="GTiff", width=400, height=400, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001)) as ds:
+        ds.write(data, 1)
+    out = tmp_path / "cliff"
+    assert main(["build-tile", "--pbf", town, "--dem", dem, "--ref", "99", "--id", "c", "--out", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "error: terrain height range 1500" in err and "2 cm" in err
+    assert not (out / "tile.json").exists()
+
+
 def test_route_info_warns_when_line_leaves_the_dem(town, tmp_path, capsys):
     import numpy as np
     import rasterio
