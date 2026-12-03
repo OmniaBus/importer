@@ -514,3 +514,18 @@ def test_neighbouring_junctions_do_not_stack_surfaces():
     assert p.intersection(q).area < 0.05
     for j in layout.junctions:
         assert faces_up(*j.surface())
+
+
+def test_cut_out_junction_meets_its_neighbour_without_a_step():
+    from omniabus_importer.junctions import Surfaces
+    slope = lambda p: 0.08 * p[:, 0] + 0.05 * p[:, 1]
+    main = line([1, 2, 3, 4], [(-100, 0), (0, 0), (6, 0), (100, 0)], "primary", height=slope, lanes="4")
+    a = line([5, 2], [(0, 100), (0, 0)], "secondary", height=slope)
+    b = line([6, 3], [(6, 100), (6, 0)], "secondary", height=slope)
+    layout = build_junctions([main, a, b])
+    first, second = layout.junctions
+    # Vertices of the later junction lying on the earlier one carry the earlier surface height.
+    h = Surfaces([first]).height(second.outline)
+    on = ~np.isnan(h)
+    assert on.any()
+    assert np.allclose(second.outline_y[on], h[on], atol=1e-6)

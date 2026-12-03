@@ -468,9 +468,10 @@ def _layout(j: Junction, lines: list[RoadLine]) -> None:
     _adopt(j, Polygon(max(polys, key=lambda g: g.area).exterior), known)
 
 
-def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]]) -> None:
+def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]], seam=None) -> None:
     """Make `poly` the junction outline (counter-clockwise from above); vertex heights come
-    from the `known` (points, heights) where they match, else blend the nearby ones."""
+    from the `known` (points, heights) where they match, else from the `seam` surfaces
+    (neighbours it was cut against), else blend the nearby ones."""
     ring = np.array(poly.exterior.coords)[:-1]
     a, b = ring, np.roll(ring, -1, axis=0)
     if np.sum(a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]) < 0:  # keep counter-clockwise from above
@@ -478,11 +479,14 @@ def _adopt(j: Junction, poly: Polygon, known: list[tuple[np.ndarray, np.ndarray]
     kp = np.vstack([p for p, _ in known])
     ky = np.concatenate([y for _, y in known])
     ys = np.empty(len(ring))
+    on_seam = seam.height(ring) if seam is not None else np.full(len(ring), np.nan)
     for i, q in enumerate(ring):
         d = np.linalg.norm(kp - q, axis=1)
         k = int(np.argmin(d))
         if d[k] < 1e-6:
             ys[i] = ky[k]
+        elif not np.isnan(on_seam[i]):  # on the neighbour's edge: match its surface
+            ys[i] = on_seam[i]
         else:  # vertex where the strips meet the corners: blend the nearby heights
             w = 1.0 / np.maximum(d, 1e-6) ** 2
             ys[i] = float(w @ ky / w.sum())
@@ -529,8 +533,8 @@ def _separate(junctions: list[Junction]) -> None:
         parts = [g for g in getattr(rest, "geoms", [rest]) if isinstance(g, Polygon) and not g.is_empty]
         if not parts:
             continue
-        _adopt(j, Polygon(max(parts, key=lambda g: g.area).exterior),
-               [(j.outline, j.outline_y)] + [(junctions[k].outline, junctions[k].outline_y) for k in earlier])
+        _adopt(j, Polygon(max(parts, key=lambda g: g.area).exterior), [(j.outline, j.outline_y)],
+               Surfaces([junctions[k] for k in earlier]))
 
 
 def _priority(j: Junction) -> set[int]:
