@@ -45,6 +45,8 @@ omniabus-import route-info --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" 
 # Build a tile (format v0: omniabus/docs/formats/tile-v0.md)
 omniabus-import build-tile --pbf linz.osm.pbf --dem dtm.tif --ref 38 --operator "Linz Linien" \
     --id linz38-dev --out tiles/linz38-dev
+# Build the line catalogue (ADR 0017; format: docs/line-catalogue.md)
+omniabus-import catalogue --pbf austria.osm.pbf --out catalogue/
 ```
 
 **DEM coverage.** `build-tile` fails (exit code 2) unless the DEM covers the whole tile area with
