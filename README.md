@@ -86,6 +86,7 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `lamps.bin`, `trees.bin` | As in 0.4; the game computes the street-light glow on the terrain from `lamps.bin` |
 | `objects.bin` *(optional, `part_version` 1)* | Generic placed objects (ADR 0014): traffic lights + signal controllers, traffic signs, bus/tram stop poles and furniture, benches, bins, bollards, … — see [docs/objects.md](docs/objects.md). Tiles without objects omit it |
 | `water.bin` | Optional (only tiles with water; manifest entry with `"part_version": 1`): water areas as rings with the water-surface height per vertex, and waterways as lines in flow direction with their width (`omniabus-water-v1`) |
+| `structures.bin` | Optional (`part_version` 1, contract `structures`): bridge decks with parapets and supports, tunnel tubes, culverts and terrain holes at tunnel portals; see [docs/structures.md](docs/structures.md) |
 
 `tile.json` also carries `region_keys` (country / state / city, e.g. `["at", "at.ooe", "at.ooe.linz"]`;
 the game picks regional styles with them) and, when the tile has `objects.bin`, an `objects`
