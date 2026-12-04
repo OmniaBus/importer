@@ -60,7 +60,7 @@ from shapely.geometry import LineString, Polygon, box
 
 from . import __version__, heightfield, objects, rail
 from . import structures
-from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_passage,
+from .buildings import (SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours, facade_uv, is_passage,
                         is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
                         passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
@@ -770,11 +770,11 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
 
     # Passage zones first (a pass of their own): a neighbour the passage runs along needs its wall
     # split at the zone and kept blind there, whichever building comes first in the file.
-    zones: list[tuple[int, tuple[Polygon, LineString]]] = []  # (building way id, (zone, passage line))
+    zones: list[tuple[int, PassageZone]] = []  # (building way id, zone)
     if passages:
         for w, _, _, poly, _, spec, base, through in footprints(cut_only=True):
             zones += [(w.id, zone) for zone in passage_zones(poly, through, base + spec.height)]
-    zone_tree = shapely.STRtree([zone for _, (zone, _) in zones]) if zones else None
+    zone_tree = shapely.STRtree([zone.area for _, zone in zones]) if zones else None
 
     for w, x, z, poly, owner, spec, base, through in footprints():
         c = np.array([poly.centroid.x, poly.centroid.y])

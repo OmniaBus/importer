@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 import shapely
@@ -173,8 +174,8 @@ def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool =
 
 
 def _opening(poly: Polygon, passage: Passage):
-    """(part of the building the passage runs through, the whole corridor); None unless the
-    passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
+    """(part of the building the passage runs through, the whole corridor, its axis: the way
+    extended past the walls); None unless the passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
     not with the part inside: a way node on a wall would leave a zero-width sliver of wall."""
     line = passage.line
     pts = [np.array(c) for c in line.coords]
@@ -187,12 +188,12 @@ def _opening(poly: Polygon, passage: Passage):
         # A way that ends inside the building (not at a wall) stays a dead end.
         return [pts[end] + d / n * PASSAGE_END_OVERSHOOT] if n > 0 and at_wall else []
 
-    pts = beyond(0, 1) + pts + beyond(-1, -2)
-    corridor = LineString(pts).buffer(passage.half_width, cap_style="flat", join_style="mitre")
+    axis = LineString(beyond(0, 1) + pts + beyond(-1, -2))
+    corridor = axis.buffer(passage.half_width, cap_style="flat", join_style="mitre")
     region = corridor.intersection(poly)
     if region.is_empty or region.area < 1.0 or poly.boundary.intersection(region).length < 0.5:
         return None
-    return region, corridor
+    return region, corridor, axis
 
 
 def _polygons(g) -> list[Polygon]:
@@ -324,66 +325,74 @@ def passage_wall_faces(walls: trimesh.Trimesh, outline) -> np.ndarray:
 PASSAGE_NEIGHBOUR_REACH = 1.0  # m: a neighbour's wall this close to a cut building borders its passage
 
 
-def passage_zones(poly: Polygon, passages, top: float) -> list[tuple[Polygon, LineString]]:
-    """(zone, passage line) where passages are cut through the building `poly` (as building_mesh
-    cuts them, `top` = absolute roof deck height). A zone is the corridor inside the building,
-    widened sideways by PASSAGE_NEIGHBOUR_REACH, so it reaches the wall of a neighbour the passage
-    runs along."""
+class PassageZone(NamedTuple):
+    """A passage cut through a building, as its neighbours see it."""
+    area: Polygon  # the corridor near the building (within PASSAGE_NEIGHBOUR_REACH): candidate walls
+    region: Polygon  # the part of the building the passage runs through (what is cut)
+    axis: LineString  # the way, extended past the walls like the cut
+    half_width: float
+
+
+def passage_zones(poly: Polygon, passages, top: float) -> list[PassageZone]:
+    """The passages cut through the building `poly` (as building_mesh cuts them, `top` = absolute
+    roof deck height), for the walls of neighbours they run along."""
     reach = poly.buffer(PASSAGE_NEIGHBOUR_REACH)
     out = []
-    for p in passages:  # one at a time, to keep each zone's line (crossing passages share a cut)
-        # Widened across the passage only: along the way it ends at the building's walls.
-        inside = p.line.intersection(poly)
-        if inside.is_empty:
-            continue
-        across = inside.buffer(p.half_width + PASSAGE_NEIGHBOUR_REACH, cap_style="flat")
-        for _, _, corridor in _openings(poly, [p], top):
-            zone = corridor.intersection(reach).intersection(across)
-            if not zone.is_empty:
-                out.append((zone, p.line))
+    for p in passages:  # one at a time, to keep each one's axis (crossing passages share a cut)
+        if not _openings(poly, [p], top):
+            continue  # not cut (e.g. too low)
+        region, corridor, axis = _opening(poly, p)
+        area = corridor.intersection(reach)
+        if not area.is_empty:
+            out.append(PassageZone(area, region, axis, p.half_width))
     return out
 
 
 def split_footprint(poly: Polygon, zones) -> Polygon:
-    """`poly` with extra vertices where its rings cross the boundaries of `zones` (zone, line), so every wall
-    segment lies either inside or outside a zone (a wall is extruded as two full-height triangles
-    per segment, classified by their centres)."""
-    cuts = unary_union([z.boundary for z, _ in zones])
+    """`poly` with extra vertices next to the corners of the cut `zones` (PassageZone.region) within
+    PASSAGE_NEIGHBOUR_REACH, so a wall along a passage is split where the passage ends (a wall is
+    extruded as two full-height triangles per segment, classified by their centres)."""
+    corners = shapely.points(np.vstack([shapely.get_coordinates(z.region.boundary) for z in zones]))
 
     def ring(coords):
         line = LineString(coords)
-        hits = line.intersection(cuts)
-        pts = [g for g in getattr(hits, "geoms", [hits]) if g.geom_type == "Point"]
-        if not pts:
+        near = corners[shapely.distance(corners, line) <= PASSAGE_NEIGHBOUR_REACH]
+        if not len(near):
             return list(coords)
         d = sorted({line.project(q) for q in shapely.points([c[:2] for c in coords[:-1]])}
-                   | {line.project(q) for q in pts})
+                   | {line.project(q) for q in near})
         out = [line.interpolate(x).coords[0] for x in d]
+        out = [c for k, c in enumerate(out) if k == 0 or np.hypot(c[0] - out[k - 1][0], c[1] - out[k - 1][1]) > 1e-6]
         return out + [out[0]]
 
     return Polygon(ring(list(poly.exterior.coords)), [ring(list(r.coords)) for r in poly.interiors])
 
 
 def neighbour_passage_faces(walls: trimesh.Trimesh, zones) -> np.ndarray:
-    """Boolean mask of a building's vertical faces inside the passage `zones` (zone, passage
-    line) of other buildings that face the passage way: its wall forms a side of their passage
-    (the way runs along it), so it gets no windows. A wall merely touching the zone at the
-    passage mouth (facing the street) keeps its facade."""
+    """Boolean mask of a building's vertical faces that form a side of the passages `zones` cut
+    through other buildings (the way runs along its wall), so they get no windows. A face counts
+    when it lies in a zone's area, faces the way, and a ray from it sideways towards the way meets
+    the cut part of the building within PASSAGE_NEIGHBOUR_REACH: a street facade at the passage
+    mouth, or a wall continuing past the mouth, keeps its facade."""
     normals = walls.face_normals
     mask = np.zeros(len(normals), bool)
     vertical = np.abs(normals[:, 1]) < 0.3
     if not zones or not vertical.any():
         return mask
-    pts = shapely.points(walls.triangles_center[:, [0, 2]])
-    for zone, line in zones:
-        inside = vertical & shapely.intersects(pts, zone)
-        if not inside.any():
+    centres = walls.triangles_center[:, [0, 2]]
+    pts = shapely.points(centres)
+    for z in zones:
+        idx = np.flatnonzero(vertical & shapely.intersects(pts, z.area))
+        if not len(idx):
             continue
-        idx = np.flatnonzero(inside)
-        near = shapely.get_coordinates(shapely.line_interpolate_point(line, shapely.line_locate_point(line, pts[idx])))
-        d = near - walls.triangles_center[idx][:, [0, 2]]
-        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
-        mask[idx[np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d) > 0.7]] = True
+        near = shapely.get_coordinates(shapely.line_interpolate_point(z.axis, shapely.line_locate_point(z.axis, pts[idx])))
+        d = near - centres[idx]
+        dist = np.linalg.norm(d, axis=1)
+        d /= np.maximum(dist[:, None], 1e-9)
+        facing = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d) > 0.7
+        # A short ray from the wall sideways towards the way must meet the cut part of the building.
+        ray = shapely.linestrings(np.stack([centres[idx], centres[idx] + d * np.minimum(dist, PASSAGE_NEIGHBOUR_REACH)[:, None]], axis=1))
+        mask[idx[facing & shapely.intersects(ray, z.region)]] = True
     return mask
 
 
