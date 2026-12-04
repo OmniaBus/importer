@@ -1,6 +1,10 @@
 """Build a region of OmniaBus world tiles (tile format 0.8, see omniabus/docs/formats/tile-v0.md).
 
 Format 0.8 = 0.7 + the optional part water.bin (water.py; listed with its own "part_version").
+Optional part objects.bin (objects.py, ADR 0014; "part_version" 1): generic placed objects —
+traffic lights with their signal controllers (signals.py), traffic signs (signs.py), stop poles
+and street furniture (furniture.py), all kept off the carriageways (roadside.py); every tile.json
+also carries "region_keys" (styles.region_keys) for the game's regional styles.
 
 Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipped together:
 - The region is a set of Web-Mercator tiles (z14 for the world; see grid.py). Each tile has

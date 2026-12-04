@@ -206,7 +206,7 @@ def test_no_pole_stands_on_a_drivable_surface(osm, tmp_path, flat_dem):
     from omniabus_importer.objects import decode
 
     def extra(b):
-        b.node(64, 60, 0.5, highway="street_lamp")  # mapped in the middle of the road
+        b.node(64, 60, 0.5, highway="street_lamp")  # mapped in the middle of the road (main road at z = 0)
         b.node(65, 1, 1, traffic_sign="AT:52.10a[30]")  # on the junction area at node 3
         b.node(66, -2, -3, highway="give_way")
 
@@ -233,6 +233,13 @@ def test_no_pole_stands_on_a_drivable_surface(osm, tmp_path, flat_dem):
             checked += 1
             assert road.distance(shapely.Point(*p)) >= 0.3, (cls, p)
     assert checked > 10
+    # The lamp mapped on the road was moved off it and its arm points back at the road (z = 0).
+    lamps = view.lamps()
+    moved = [l for l in lamps if l[4] == 0 and abs(l[5] - 60.0) < 3.0 and abs(l[7]) < 10.0]
+    assert len(moved) == 1
+    foot, head = moved[0][[5, 7]], moved[0][[0, 2]]
+    assert abs(foot[1]) > 3.0  # beside the carriageway now
+    assert np.sign(head[1] - foot[1]) == -np.sign(foot[1])  # arm towards the road
 def test_surface_part_marks_paved_ground(osm, tmp_path, flat_dem):
     def extra(b):
         ring = [b.node(150 + i, dx, dy) for i, (dx, dy) in enumerate(((100, 60), (140, 60), (140, 100), (100, 100)))]
