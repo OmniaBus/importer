@@ -1397,7 +1397,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "stops": stops,
             "routes": route_pieces[ti],
         }
-        tile_water = water.tile(cells[t.id], t.from_w)
+        try:
+            tile_water = water.tile(cells[t.id], t.from_w)
+        except ValueError as e:  # a contract limit (vertices, rings) exceeded
+            raise RegionError(f"tile {t.id}: {e}") from e
         if tile_water is not None:
             meta["water"] = {"encoding": water_mod.ENCODING, "areas": tile_water.areas, "lines": tile_water.lines}
         parts = {

@@ -100,6 +100,17 @@ class Line:
 
 
 @dataclass
+class _Strips:
+    """Strip centreline samples of one line kind for nearest-point queries."""
+
+    tree: cKDTree
+    level: np.ndarray  # surface (working y) per sample
+    half: np.ndarray  # half width per sample
+    depth: np.ndarray  # deepest bed below the surface per sample
+    bounds: tuple  # x0, z0, x1, z1
+
+
+@dataclass
 class TileWater:
     """One tile's water.bin and its counts."""
 
@@ -265,7 +276,7 @@ def read_water_polygons(path: str, bbox: tuple[float, float, float, float]) -> l
     Only the .shp file is read; shapes outside the box are skipped via their record bounds."""
     w0, s0, e0, n0 = bbox
     prj = Path(path).with_suffix(".prj")
-    if prj.exists() and "GEOGCS" not in prj.read_text(errors="replace").upper():
+    if prj.exists() and not prj.read_text(errors="replace").lstrip().upper().startswith(("GEOGCS", "GEOGCRS")):
         raise ValueError(f"{path}: water polygons must be in WGS84 lon/lat (EPSG:4326), see {prj.name}")
     out: list[Polygon] = []
     file_size = Path(path).stat().st_size
@@ -351,15 +362,10 @@ class Water:
         order = sorted(areas, key=lambda a: (a.kind != SEA, -round(a.poly.area, 3), a.osm_type, a.osm_id,
                                              a.poly.bounds))
         self.areas: list[Area] = []
-        kept: list[Polygon] = []  # the original areas taken so far
-        kept_box = np.zeros((0, 4))
-        for a in order:
-            b = np.array(a.poly.bounds)
-            hit = np.nonzero((kept_box[:, 0] <= b[2]) & (kept_box[:, 2] >= b[0]) &
-                             (kept_box[:, 1] <= b[3]) & (kept_box[:, 3] >= b[1]))[0]
-            rest = a.poly.difference(shapely.union_all([kept[i] for i in hit])) if len(hit) else a.poly
-            kept.append(a.poly)
-            kept_box = np.vstack([kept_box, b])
+        tree = shapely.STRtree([a.poly for a in order])
+        for k, a in enumerate(order):
+            earlier = [order[j].poly for j in sorted(tree.query(a.poly)) if j < k]  # bounding boxes meet
+            rest = a.poly.difference(shapely.union_all(earlier)) if earlier else a.poly
             for p in _polygons(rest):
                 if p.area >= MIN_AREA:
                     self.areas.append(Area(a.osm_type, a.osm_id, a.kind, a.flags, shapely.normalize(p)))
@@ -417,8 +423,9 @@ class Water:
             if not members:
                 continue
             comps = _polygons(shapely.union_all([a.poly for a in members]))
+            reps = shapely.STRtree([a.poly.representative_point() for a in members])
             for comp in sorted(comps, key=lambda c: c.bounds):
-                kinds = {a.kind for a in members if comp.intersects(a.poly.representative_point())}
+                kinds = {members[j].kind for j in reps.query(comp, predicate="intersects")}
                 pts = np.asarray(shapely.segmentize(comp.boundary, SHORE_STEP).coords
                                  if isinstance(comp.boundary, LineString) else
                                  np.vstack([np.asarray(shapely.segmentize(g, SHORE_STEP).coords)
@@ -503,27 +510,26 @@ class Water:
                 if p.length >= MIN_LINE:
                     self.pieces.append((k, flag, _oriented(p, src)))
         self.pieces.sort(key=lambda kp: (kp[0], shapely.line_locate_point(self.src[kp[0]], Point(kp[2].coords[0]))))
-        strip_pts, strip_lvl, strip_half, strip_depth, strips = [], [], [], [], []
+        groups: dict[int, list] = {}  # line kind -> [points, levels, half widths, depths]
+        strips = []
         for k, flag, p in self.pieces:
             if flag & FLAG_IN_AREA:
                 continue
             ln = self.lines[k]
             d, lvl = self._along(k, p, STRIP_STEP)
-            strip_pts.append(d)
-            strip_lvl.append(lvl)
-            strip_half.append(np.full(len(d), ln.width / 2))
-            strip_depth.append(np.full(len(d), LINE_MAX_DEPTH[ln.kind]))
+            g = groups.setdefault(ln.kind, [[], [], [], []])
+            g[0].append(d)
+            g[1].append(lvl)
+            g[2].append(np.full(len(d), ln.width / 2))
+            g[3].append(np.full(len(d), LINE_MAX_DEPTH[ln.kind]))
             strips.append(p.buffer(ln.width / 2, cap_style="flat"))
         self.strip_polys = [s for s in strips if not s.is_empty]
-        if strip_pts:
-            self.strip_pts = np.vstack(strip_pts)
-            self.strip_lvl = np.concatenate(strip_lvl)
-            self.strip_half = np.concatenate(strip_half)
-            self.strip_depth = np.concatenate(strip_depth)
-            self._strip_tree = cKDTree(self.strip_pts)
-            self._strip_bounds = (*self.strip_pts.min(axis=0), *self.strip_pts.max(axis=0))
-        else:
-            self._strip_tree = None
+        # One nearest-point search per line kind, so a narrow stream next to (or flowing into) a
+        # wider strip cannot hide that strip's channel; the carving only lowers, so the deepest wins.
+        self._strips: list[_Strips] = []
+        for kind in sorted(groups):
+            pts, lvl, half, depth = (np.concatenate(v) if k else np.vstack(v) for k, v in enumerate(groups[kind]))
+            self._strips.append(_Strips(cKDTree(pts), lvl, half, depth, (*pts.min(axis=0), *pts.max(axis=0))))
 
     # --- outputs -------------------------------------------------------------------------------
 
@@ -539,19 +545,20 @@ class Water:
         if self._shore_tree is not None and len(xz):
             inside = shapely.contains_xy(self.union, xz[:, 0], xz[:, 1])
             out[inside] = self.area_level(xz[inside])
-        if self._strip_tree is not None and len(xz):
-            d, i = self._strip_tree.query(xz, distance_upper_bound=float(self.strip_half.max()))
+        for g in self._strips if len(xz) else []:
+            d, i = g.tree.query(xz, distance_upper_bound=float(g.half.max()))
             hit = np.isfinite(d)
-            hit[hit] = d[hit] <= self.strip_half[i[hit]]
-            hit &= np.isnan(out)
-            out[hit] = self.strip_lvl[i[hit]]
+            hit[hit] = d[hit] <= g.half[i[hit]]
+            lvl = np.full(len(xz), np.inf)
+            lvl[hit] = g.level[i[hit]]
+            out = np.where(hit & ~(out <= lvl), lvl, out)  # no water yet (NaN) or a lower strip surface
         return out
 
     def carve(self, terrain, to_w: np.ndarray, from_w: np.ndarray) -> None:
         """Shape a tile heightfield (`terrain`: h, spacing, min_x, min_z in the tile frame; `to_w`/
         `from_w`: 4x4 tile <-> working frame) to the water: below the surface inside, at least at
         the surface right outside the shore, sloped strip banks."""
-        if self._shore_tree is None and self._strip_tree is None:
+        if self._shore_tree is None and not self._strips:
             return
         h = terrain.h
         s = terrain.spacing
@@ -589,16 +596,16 @@ class Water:
                 flat[idx[out]] = np.maximum(flat[idx[out]], lvl[out] + SHORE_RISE - SHORE_FALL * d[out])
                 deep = lvl[inside] - np.minimum(self.shore_depth[i[inside]], SHORE_DEPTH + DEPTH_SLOPE * d[inside])
                 flat[idx[inside]] = np.minimum(flat[idx[inside]], deep)
-        if self._strip_tree is not None:
-            reach = float(self.strip_half.max()) + s + BANK_WIDTH
-            idx = near(self._strip_bounds, reach)
+        for g in self._strips:
+            reach = float(g.half.max()) + s + BANK_WIDTH
+            idx = near(g.bounds, reach)
             if len(idx):
-                d, i = self._strip_tree.query(np.column_stack([wx[idx], wz[idx]]), distance_upper_bound=reach)
+                d, i = g.tree.query(np.column_stack([wx[idx], wz[idx]]), distance_upper_bound=reach)
                 ok = np.isfinite(d)
                 idx, d, i = idx[ok], d[ok], i[ok]
-                lvl = tile_y(wx[idx], self.strip_lvl[i], wz[idx])
-                edge = self.strip_half[i] + s  # the channel reaches one sample beyond the strip
-                bed = lvl - np.minimum(self.strip_depth[i], SHORE_DEPTH + DEPTH_SLOPE * np.maximum(self.strip_half[i] - d, 0))
+                lvl = tile_y(wx[idx], g.level[i], wz[idx])
+                edge = g.half[i] + s  # the channel reaches one sample beyond the strip
+                bed = lvl - np.minimum(g.depth[i], SHORE_DEPTH + DEPTH_SLOPE * np.maximum(g.half[i] - d, 0))
                 bank = lvl + SHORE_RISE + BANK_SLOPE * (d - edge)
                 wgt = np.clip(1.0 - (d - edge) / BANK_WIDTH, 0.0, 1.0)
                 cur = flat[idx]

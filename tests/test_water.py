@@ -477,3 +477,71 @@ def test_closed_and_clipped_waterways(tmp_path):
     # Every corner of the moat gets carved (strip points along the whole loop).
     for x, z in ((0, 0), (40, 0), (40, -40), (0, -40), (20, -40)):
         assert np.isfinite(w.surface_at([[x, z]])[0])
+
+
+def test_overlapping_areas_are_de_overlapped_larger_first():
+    big = water.Area(water.OSM_WAY, 1, water.LAKE, 0, shapely.box(0, 0, 100, 100))
+    small = water.Area(water.OSM_WAY, 2, water.POND, 0, shapely.box(80, 80, 120, 120))
+    w = _model([], [small, big])
+    by_id = {a.osm_id: a.poly for a in w.areas}
+    assert by_id[1].area == pytest.approx(10_000.0)
+    assert by_id[2].area == pytest.approx(1600.0 - 400.0)  # minus the corner inside the big lake
+    assert by_id[1].intersection(by_id[2]).area == pytest.approx(0.0)
+
+
+def test_stream_next_to_a_wider_strip_keeps_the_wider_channel():
+    """Where a narrow stream runs into a river strip, the river's deeper bed still wins."""
+    river = water.Line(1, water.LINE_RIVER, 0, 10.0, np.array([[-100.0, 0.0], [100.0, 0.0]]))
+    stream = water.Line(2, water.LINE_STREAM, 0, 1.0, np.array([[0.0, 50.0], [0.0, 0.0]]))
+    w = _model([river, stream])
+    from omniabus_importer.tile_build import Terrain
+    n = 41
+    terrain = Terrain(np.full((n, n), 20.0), 1.0, -20.0, -20.0)
+    w.carve(terrain, np.eye(4), np.eye(4))
+    # 3 m from the river centre, 1 m beside the stream: inside the river channel.
+    col, row = 20 + 1, 20 + 3
+    river_bed = 10.0 - min(water.LINE_MAX_DEPTH[water.LINE_RIVER], water.SHORE_DEPTH + water.DEPTH_SLOPE * 2.0)
+    assert terrain.h[row, col] == pytest.approx(river_bed, abs=1e-6)
+    assert w.surface_at([[1.0, 3.0]])[0] == pytest.approx(10.0)
+
+
+def test_skipped_and_flagged_osm_water(tmp_path):
+    from omniabus_importer.geo import EnuFrame
+    b = OsmBuilder()
+
+    def square(nid, wid, x0, **tags):
+        ids = [b.node(nid + k, x, y) for k, (x, y) in enumerate([(x0, 0), (x0 + 30, 0), (x0 + 30, 30), (x0, 30)])]
+        b.way(wid, ids + ids[:1], **tags)
+
+    square(1, 10, 0, natural="water", covered="yes")
+    square(10, 11, 100, landuse="basin", basin="retention")
+    square(20, 12, 200, natural="water", intermittent="yes")
+    b.way(13, [b.node(30, 0, 100), b.node(31, 50, 100)], waterway="stream", location="underground")
+    b.way(14, [b.node(32, 0, 200), b.node(33, 50, 200)], waterway="ditch", seasonal="yes")
+    pbf = b.write(tmp_path / "w.osm.pbf")
+    frame = EnuFrame(LON0, LAT0, 0.0)
+
+    def to_w(lon, lat):
+        p = frame.to_godot(lon, lat, 0.0)
+        return p[..., 0], p[..., 2]
+
+    areas, lines = water.read_osm(pbf, to_w, shapely.box(-500, -500, 500, 500))
+    assert [(a.osm_id, a.kind, a.flags) for a in areas] == [(12, water.POND, water.FLAG_INTERMITTENT)]
+    assert [(ln.osm_id, ln.kind, ln.flags) for ln in lines] == [(14, water.LINE_DITCH, water.FLAG_INTERMITTENT)]
+
+
+def test_water_limits_are_region_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(water, "MAX_VERTICES", 3)
+    with pytest.raises(RegionError, match="water vertices"):
+        _build(tmp_path, tmp_path / "out", sea=False)
+    assert not (tmp_path / "out").exists()
+
+
+def test_projected_prj_is_rejected(tmp_path):
+    ring = np.array([[14.29, 48.30], [14.30, 48.30], [14.30, 48.29], [14.29, 48.29], [14.29, 48.30]])
+    path = write_shp(tmp_path / "w.shp", [[ring]])
+    (tmp_path / "w.prj").write_text('PROJCS["WGS 84 / UTM zone 33N",GEOGCS["WGS 84"]]')
+    with pytest.raises(ValueError, match="WGS84"):
+        water.read_water_polygons(path, (14.0, 48.0, 15.0, 49.0))
+    (tmp_path / "w.prj").write_text('GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984"]]')
+    assert len(water.read_water_polygons(path, (14.0, 48.0, 15.0, 49.0))) == 1
