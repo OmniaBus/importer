@@ -235,13 +235,15 @@ def test_build_tile_ground_gathers_paths_areas_and_holes():
     lift = np.full(len(path_v), 0.08)
     far = (np.array([[500, 0, 500], [501, 0, 500], [500, 0, 501]], float), np.array([[0, 1, 2]]))
     areas = [("paved", MultiPolygon([box(30, 30, 40, 40), box(42, 30, 45, 33)])), ("gravel", box(900, 900, 901, 901)),
-             ("sand", Polygon([(30, -40), (40, -30), (30, -30), (40, -40)]))]  # self-intersecting: made valid
-    holes = [np.array([[-40, -40], [-30, -40], [-30, -30], [-40, -30]], float), np.array([[900, 900], [901, 900], [901, 901]])]
+             ("sand", Polygon([(30, -40), (40, -30), (30, -30), (40, -40)])),  # self-intersecting: made valid
+             ("gravel", Polygon([(-20, 30), (-10, 30), (-10, 40), (-20, 40), (-20, 30), (-25, 30)]))]  # spike
+    holes = [np.array([[-40, -40], [-30, -40], [-30, -30], [-40, -30]], float), np.array([[900, 900], [901, 900], [901, 901]]),
+             np.array([[-40, 30], [-30, 30], [-30, 40], [-40, 40], [-40, 30], [-45, 30]], float)]  # spike: a line part
     g = ground_tile.build_tile_ground(tile, Polygon(QUAD), 0.0, {"road": road, "sidewalk": far}, (path_v, path_f, lift),
                                       areas, holes)
     names = {gm.CLASSES[f.cls] for f in g.part.faces}
     assert {"road", "path", "paved", "hole", "ground"} <= names
-    assert "sidewalk" not in names and "gravel" not in names
+    assert "sidewalk" not in names and "sand" in names and "gravel" in names
     assert g.mesh.stats["cracks"] == 0 and g.stats["triangles"] == len(g.mesh.tris)
     assert height_at(g.mesh, 21.0, 0.0, "path") == pytest.approx(plane(22.0, 0.0) + 0.08, abs=0.02)
     nodes = ground_tile.preview_nodes(g.mesh, 256.0, lambda name, v, f, rgba, a, size, out: out.__setitem__(name, len(f)))
@@ -276,6 +278,11 @@ def test_decode_rejects_corrupt_parts():
     bad = gm.GroundPart(part.xz, [gm.Face(f.cls, [f.rings[0][:2]], [f.heights[0][:2]])])
     with pytest.raises(ValueError, match="bad ground ring"):
         gm.GroundPart.decode(bad.encode())
+    road = next(f for f in part.faces if gm.CLASSES[f.cls] == "road")
+    hf = [h.copy() for h in road.heights]
+    hf[0][0] = gm.HEIGHTFIELD
+    with pytest.raises(ValueError, match="heightfield height"):
+        gm.GroundPart.decode(gm.GroundPart(part.xz, [gm.Face(road.cls, road.rings, hf)]).encode())
     bad = gm.GroundPart(part.xz[:2], [f])
     with pytest.raises(ValueError, match="bad ground ring"):
         gm.GroundPart.decode(bad.encode())

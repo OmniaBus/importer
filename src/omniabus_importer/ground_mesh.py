@@ -63,7 +63,8 @@ BOUNDARY_TOL = 3.0  # mm: snap rounding moves points on the quad or a hole ring 
 @dataclass
 class Face:
     cls: int  # index into CLASSES
-    rings: list[np.ndarray]  # vertex indices; outer ring first (counter-clockwise in x/z), then holes
+    rings: list[np.ndarray]  # vertex indices; outer ring first (positive shoelace area in x, z = clockwise
+    #                          seen from +y, since z points south), then holes (negative area)
     heights: list[np.ndarray]  # int64 mm per ring vertex, or HEIGHTFIELD
 
 
@@ -121,6 +122,8 @@ class GroundPart:
                 off += 4 * n
                 heights.append(np.frombuffer(blob, "<i4", n, off).astype(np.int64))
                 off += 4 * n
+            if CLASSES[cls] in DECIDED and any(np.any(h == HEIGHTFIELD) for h in heights):
+                raise ValueError(f"ground face of class {CLASSES[cls]} with a heightfield height")
             faces.append(Face(cls, rings, heights))
         if off != len(blob):
             raise ValueError("trailing bytes after the ground part")

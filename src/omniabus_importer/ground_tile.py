@@ -56,6 +56,15 @@ def _polygon_to_tile(from_w: np.ndarray, poly: Polygon, y: float) -> Polygon:
                    [_to_tile(from_w, np.asarray(r.coords), y) for r in poly.interiors])
 
 
+def _valid(p: Polygon) -> list[Polygon]:
+    """The polygon parts of `p` made valid (no lines or points from collapsed spikes: the overlay
+    in ground_mesh.build refuses mixed-dimension input)."""
+    if p.is_valid:
+        return [p]
+    v = shapely.make_valid(p, method="structure", keep_collapsed=False)
+    return [q for q in shapely.get_parts(v) if q.geom_type == "Polygon" and not q.is_empty]
+
+
 def _near(verts_w: np.ndarray, faces: np.ndarray, quad_w: Polygon) -> np.ndarray:
     """Faces with their centre within NEAR of the tile quad (working frame)."""
     if not len(faces):
@@ -109,12 +118,12 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float, surfaces: dict[str, t
             if poly.geom_type != "Polygon":
                 continue
             p = _polygon_to_tile(tile.from_w, poly, h_ref)
-            areas.append((cls, p if p.is_valid else shapely.make_valid(p)))
+            areas += [(cls, q) for q in _valid(p)]
     holes = []
     for ring in holes_w:
         if Polygon(ring).intersects(quad_w):
             p = Polygon(_to_tile(tile.from_w, np.asarray(ring, float), h_ref))
-            holes.append(p if p.is_valid else shapely.make_valid(p))
+            holes += _valid(p)
     part = gm.build(np.asarray(tile.corners, float), soups, areas, holes)
     t1 = time.perf_counter()
     axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]

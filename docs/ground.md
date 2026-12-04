@@ -54,7 +54,8 @@ F times:
   u16    R            ring count (1 outer + holes)
   u32[R] ring sizes
   R times:
-    u32[n] vertex indices    outer ring counter-clockwise in (x, z), holes clockwise,
+    u32[n] vertex indices    outer ring with positive shoelace area in (x, z) (clockwise seen from
+                             +y, since z points south), holes negative,
                              each starting at its smallest index
     i32[n] heights           millimetres (tile frame y), or -2^31 = follow the heightfield
 ```
@@ -64,7 +65,8 @@ input gives the same bytes.
 
 A reader must check every count against the bytes left before using it, and reject (skip) the
 part on a bad magic or version, a class ≥ the class count, a face without rings, a ring with
-fewer than 3 vertices, a vertex index ≥ V, or trailing bytes (`GroundPart.decode` does).
+fewer than 3 vertices, a vertex index ≥ V, a `HEIGHTFIELD` height on a decided face (road,
+sidewalk, path), or trailing bytes (`GroundPart.decode` does).
 `tile.json` `ground.preview` is true for a debug `--ground-preview` build (see below).
 
 ## How the game meshes it (contract proposal)
