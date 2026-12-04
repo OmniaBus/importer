@@ -381,7 +381,7 @@ def test_carve_keeps_footway_ground():
     assert t.h[22, 20] == pytest.approx(10.0)  # its half width
 
 
-def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0)):
+def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0), roads=()):
     """build_tracks on a tiny OSM file (`build(OsmBuilder)`), working frame = fixture metres (z = -north)."""
     from conftest import OsmBuilder
     b = OsmBuilder()
@@ -392,9 +392,11 @@ def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0)):
     data = rail.read(pbf, to_w, region, lambda tags: (None, None))
     # Bridge/tunnel track levels come from the structures module, as in tile_build.
     extras = structures.scan_osm(pbf, to_w, region)
+    beds = rail.BedIndex(list(roads))
     ways = structures.standalone(structures.own_rail_structures(extras.rails, []), ground,
-                                 lambda w: structures.TRACK_HEIGHT, None)
-    return rail.build_tracks(data, ground, [], structure_levels=structures.structure_profiles(ways))
+                                 lambda w: structures.TRACK_HEIGHT, None,
+                                 lambda w, p: rail.approach_level(beds, w.tags, p, ground))
+    return rail.build_tracks(data, ground, list(roads), structure_levels=structures.structure_profiles(ways))
 
 
 def _tunnel_line(b, **tunnel_tags):
@@ -405,7 +407,7 @@ def _tunnel_line(b, **tunnel_tags):
     b.way(12, [3, 4], railway="tram", gauge="900")
 
 
-PORTAL = 300.0 + structures.TRACK_HEIGHT  # track level at a portal on flat 300 m ground (structures)
+PORTAL = 300.0 + rail.LIFT[rail.BALLAST]  # ballasted approach on flat 300 m ground: the tunnel starts there
 
 
 def test_tram_tunnel_follows_the_structures_profile(tmp_path):
@@ -630,3 +632,27 @@ def test_tunnels_below_do_not_block_surface_poles(tmp_path):
     clear = rail._Clearance(plan.tracks, [], [])
     assert clear.free(np.array([0.0, 1.0]), "tram")  # 1 m from the tunnel's centreline, but it runs below
     assert not clear.free(np.array([-250.0, 1.0]), "tram")  # 1 m from a surface track
+
+
+
+def test_tram_tunnel_from_a_street_starts_at_the_road_surface(tmp_path):
+    """The approach rides on a road (embedded): the structures profile starts at the road
+    surface, so there is no step at the portal (verify finding)."""
+    xs = np.linspace(-320, -195, 126)
+    street = rail.RoadRef(77, np.column_stack([xs, np.zeros(len(xs))]), np.full(len(xs), 300.1), 4.0, False)
+    plan = _plan(tmp_path, _tunnel_line, roads=[street])
+    approach = next(t for t in plan.tracks if t.way.osm_id == 10)
+    tunnel = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert (approach.bed == rail.EMBEDDED).all()
+    assert approach.y[-1] == pytest.approx(300.1, abs=1e-6)
+    assert tunnel.y[0] == pytest.approx(300.1, abs=1e-6)  # same node, same level
+    assert abs(tunnel.y[1] - tunnel.y[0]) <= rail.DENSIFY * 0.06 + 1e-6
+
+
+def test_structure_width_counts_parallel_tracks():
+    assert structures.rail_half({"railway": "rail"}) == structures.RAIL_HALF
+    assert structures.rail_half({"railway": "rail", "tracks": "2"}) == pytest.approx(
+        structures.RAIL_HALF + rail.TRACK_SPACING[rail.RAIL] / 2)
+    assert structures.rail_half({"railway": "tram", "tracks": "3"}) == pytest.approx(
+        structures.RAIL_HALF + rail.TRACK_SPACING[rail.TRAM])
+    assert structures.rail_half({"railway": "monorail"}) == structures.RAIL_HALF

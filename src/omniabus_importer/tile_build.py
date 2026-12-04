@@ -1298,11 +1298,19 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
+    # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).
+    road_refs = [rail.RoadRef(nw.way_id, pts, ys, prof.width / 2, nw.bridge, prof.total_half_width, nw.tunnel)
+                 for nw, prof, pts, ys in profiles]
+    ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
+    rail_data = rail.read(cfg.pbf, to_w, region_box, _road_widths)
+    rail_beds = rail.BedIndex(road_refs, ground_paths, rail_data.squares)
     other = structures.standalone(path_structures + structures.own_rail_structures(extras.rails, [
                                       (nw.xz, nw.half_width) for nw, _ in drivable if nw.bridge or nw.tunnel]) +
                           [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
-                          (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance)
+                          (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
+                          lambda w, p: rail.approach_level(rail_beds, w.tags, p, surf.sample)
+                          if w.carries == structures.RAIL else None)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if nw.bridge or nw.tunnel] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over)
@@ -1338,10 +1346,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 sidewalks.add(_strip(c, -sw.half, sw.half))
 
     say("rail: tracks")
-    road_refs = [rail.RoadRef(nw.way_id, pts, ys, prof.width / 2, nw.bridge, prof.total_half_width, nw.tunnel)
-                 for nw, prof, pts, ys in profiles]
-    ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
-    rail_plan = rail.build_tracks(rail.read(cfg.pbf, to_w, region_box, _road_widths), surf.sample, road_refs,
+    rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
                                   _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other))
     rail_lines = rail_plan.carve_lines()
     # Footways near the tracks keep their ground (they are draped on it, not carved).

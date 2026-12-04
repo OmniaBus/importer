@@ -498,6 +498,43 @@ def _tri_height(tri: np.ndarray, p: np.ndarray) -> float | None:
     return float(a * y1 + b * y2 + c * y3)
 
 
+class BedIndex:
+    """Bed of a track point (and the road it rides on), shared by `build_tracks` and
+    `approach_level` so the structures module starts its rail bridges/tunnels at the height the
+    approaching track has."""
+
+    def __init__(self, roads: list[RoadRef], paths: list[tuple[np.ndarray, float]] = (), squares=(),
+                 carriageway: tuple[np.ndarray, np.ndarray] | None = None):
+        self.roads = _RoadIndex(roads, carriageway)
+        geoms = [LineString(p).buffer(w / 2 + PATH_MARGIN) for p, w in paths if len(p) >= 2] + list(squares)
+        self.paved = shapely.STRtree(geoms) if geoms else None
+
+    def classify(self, tt: TrackTags, pts: np.ndarray, terrain: np.ndarray):
+        """(bed, road osm id or 0, road surface height or nan) per point."""
+        road, ys = self.roads.classify(pts, terrain, tt.bridge, tt.tunnel)
+        bed = np.full(len(pts), DECK if (tt.bridge or tt.tunnel) else tt.bed)
+        if tt.kind in (TRAM, LIGHT_RAIL) and not (tt.bridge or tt.tunnel) and tt.bed == BALLAST:
+            bed[_in_any(self.roads.street_tree, pts) | _in_any(self.paved, pts)] = PAVED
+        return np.where(road != 0, EMBEDDED, bed), road, ys
+
+
+def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
+    """Rail top of the ground track arriving at a bridge/tunnel end `p` (x, z) of the OSM rail
+    way with `tags`: the road surface if the approach rides on a road, else the terrain plus the
+    lift of its bed (the unsmoothed start of `build_tracks`, which then pins the structure end).
+    None for ways that are not tracks."""
+    tt = track_tags(tags)
+    if tt is None:
+        return None
+    approach = TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False})
+    q = np.asarray(p, float).reshape(1, 2)
+    g = ground(q[:, 0], q[:, 1])
+    bed, road, ys = beds.classify(approach, q, g)
+    if road[0] != 0:
+        return float(ys[0])
+    return float(g[0]) + LIFT[int(bed[0])]
+
+
 def build_tracks(data: RailData, ground, roads: list[RoadRef],
                  carriageway: tuple[np.ndarray, np.ndarray] | None = None,
                  paths: list[tuple[np.ndarray, float]] = (),
@@ -510,9 +547,7 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
     OSM way id -> (points (n, 2), track level (n,)) of rail bridges and tunnels from the
     structures module (`structures.structure_profiles`)."""
     plan = RailPlan()
-    index = _RoadIndex(roads, carriageway)
-    paved_geoms = [LineString(p).buffer(w / 2 + PATH_MARGIN) for p, w in paths if len(p) >= 2] + list(data.squares)
-    paved_tree = shapely.STRtree(paved_geoms) if paved_geoms else None
+    beds = BedIndex(roads, paths, data.squares, carriageway)
     levels = {}
     for wid, (lp, ly) in (structure_levels or {}).items():
         lp = np.asarray(lp, float)
@@ -538,7 +573,7 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                     keys[i] = next_key
                     next_key -= 1
             tt = w.tags
-            road, rys = index.classify(pts, ground(pts[:, 0], pts[:, 1]), tt.bridge, tt.tunnel)
+            bed, road, rys = beds.classify(tt, pts, ground(pts[:, 0], pts[:, 1]))
             if (tt.bridge or tt.tunnel) and w.osm_id in levels:
                 # The structures module owns bridge and tunnel profiles (cross-pair rule): the
                 # track lies at its level (formation = level - FORMATION_DEPTH).
@@ -546,11 +581,6 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                 d = shapely.line_locate_point(lp, shapely.points(pts))
                 own = road == 0
                 rys = np.where(own, np.interp(d, lcum, ly), rys)
-            own_bed = np.full(len(pts), DECK if (tt.bridge or tt.tunnel) else tt.bed)
-            if tt.kind in (TRAM, LIGHT_RAIL) and not (tt.bridge or tt.tunnel) and tt.bed == BALLAST:
-                street = _in_any(index.street_tree, pts) | _in_any(paved_tree, pts)
-                own_bed[street] = PAVED
-            bed = np.where(road != 0, EMBEDDED, own_bed)
             t = Track(w, c, pts, keys, orig if n_tr == 1 else np.zeros(len(pts), bool), bed, road)
             t.y = rys  # embedded heights now (pinned), the rest after solving
             if n_tr > 1:  # parallel copies hang on the OSM end nodes (heights, tunnel portals)

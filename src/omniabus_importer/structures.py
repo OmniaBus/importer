@@ -76,7 +76,7 @@ HOLE_MARGIN = 1.0  # m, hole wider than the tube on each side
 HOLE_OUTWARD = 4.0  # m, hole reaches this far out of the portal over the cutting
 MIN_TUBE = 4.0  # m, shorter covered runs stay open
 CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the surface it is given
-CUT_EXTENSION = 12.0  # m, cuttings of rail/path tunnels reach beyond the OSM end
+CUT_EXTENSION = 12.0  # m, cuttings of path tunnels reach beyond the OSM end
 END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
 PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
     BEAM: {ROAD: 35.0, MIXED: 35.0, RAIL: 30.0, PATH: 25.0},
@@ -941,12 +941,13 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             if sel.sum() < 2:
                 return
             q, qy = p[sel], cut_y[sel]
-            # Rail and paths have no approach road carving in front of the OSM end: carry the
-            # cutting on beyond it, straight, at the end level.
-            if extend_start and w0.carries != ROAD:
+            # Paths have no approach road carving in front of the OSM end: carry the cutting on
+            # beyond it, straight, at the end level. Rail has its own approach bed (rail.carve,
+            # graded with the track), so its cutting stops at the OSM end.
+            if extend_start and w0.carries == PATH:
                 d0 = (q[0] - q[1]) / max(float(np.linalg.norm(q[0] - q[1])), 1e-9)
                 q, qy = np.vstack([q[0] + d0 * CUT_EXTENSION, q]), np.concatenate([[qy[0]], qy])
-            if extend_end and w0.carries != ROAD:
+            if extend_end and w0.carries == PATH:
                 d1 = (q[-1] - q[-2]) / max(float(np.linalg.norm(q[-1] - q[-2])), 1e-9)
                 q, qy = np.vstack([q, q[-1] + d1 * CUT_EXTENSION]), np.concatenate([qy, [qy[-1]]])
             qd = densify(q, DECK_STEP)
@@ -1271,6 +1272,16 @@ class OsmExtras:
 RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
 
 
+def rail_half(tags) -> float:
+    """Half width of a rail structure: one bed, plus the track spacing per extra track
+    (tracks=N ways are laid as N parallel tracks by rail.py)."""
+    from .rail import TRACK_SPACING, track_tags  # rail does not import structures
+    tt = track_tags(tags)
+    if tt is None or tt.tracks <= 1:
+        return RAIL_HALF
+    return RAIL_HALF + (tt.tracks - 1) * TRACK_SPACING[tt.kind] / 2
+
+
 def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
     """Railway lines, waterway lines and bridge outlines inside the region box."""
     import osmium
@@ -1303,7 +1314,7 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
         if rw in RAILWAYS:
             if tags.get("tunnel") in ("building_passage", "passage"):
                 tk = None
-            out.rails.append(RawWay(w.id, list(ids), xz, t, RAIL, RAIL_HALF,
+            out.rails.append(RawWay(w.id, list(ids), xz, t, RAIL, rail_half(tags),
                                     layer_of(tags, 1 if br else (-1 if tk else 0)), br, "tunnel" if tk else None))
         else:
             out.waterways.append(RawWay(w.id, list(ids), xz, t, WATER, waterway_width(tags) / 2,
@@ -1319,8 +1330,8 @@ def _raw_chains(ways: list[RawWay]) -> list[list[tuple[RawWay, bool]]]:
     return [[(back[id(p)], r) for p, r in ch] for ch in _chains(proxy)]
 
 
-def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clearance: Clearance | None
-               ) -> list[StructureWay]:
+def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clearance: Clearance | None,
+               end_level: Callable[[RawWay, np.ndarray], float | None] | None = None) -> list[StructureWay]:
     """Profiles of bridge/tunnel ways outside the road network (paths, rail, culverts): ways
     chained end to end, then
 
@@ -1329,7 +1340,8 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
     - path bridges: vertical curve clearing what passes underneath,
     - path tunnels: straight, lowered to stay covered.
 
-    The ends stand on the ground (`ground(x, z)` + `lift(way)`). Bridges are added to
+    The ends stand on the ground (`ground(x, z)` + `lift(way)`), unless `end_level(way, end
+    point)` gives the level there (rail: the height of the approaching track). Bridges are added to
     `clearance` layer by layer. Returns one StructureWay per chain (dense points)."""
     out: list[StructureWay] = []
     chains = []
@@ -1349,6 +1361,10 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
         s = arclength(p)
         y0 = float(ground(p[0, 0], p[0, 1])) + lift(w0)
         y1 = float(ground(p[-1, 0], p[-1, 1])) + lift(w0)
+        if end_level is not None:
+            e0, e1 = end_level(ch[0][0], p[0]), end_level(ch[-1][0], p[-1])
+            y0 = y0 if e0 is None else float(e0)
+            y1 = y1 if e1 is None else float(e1)
         half = max(w.half for w, _ in ch)
         layer = max(w.layer for w, _ in ch)
         if w0.carries == WATER:
