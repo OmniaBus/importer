@@ -44,7 +44,7 @@ import shutil
 import tempfile
 import struct
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
@@ -60,8 +60,8 @@ from shapely.geometry import LineString, Polygon, box
 
 from . import __version__, heightfield, objects, rail
 from . import structures
-from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
-                        shopfront_faces)
+from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_passage,
+                        is_shop_poi, passage_for_way, shopfront_faces)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
@@ -677,14 +677,52 @@ class _Building:
     parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4)), working frame
 
 
-def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None):
+def _passage(w, to_w, region_box, bus: bool):
+    """The Passage of a tunnel=building_passage way, if it touches the region. Its floor is set
+    per building (_passage_floor)."""
+    pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
+    if len(pts) < 2:
+        return None
+    x, z = to_w(*np.array(pts).T)
+    xz = np.column_stack([x, z])
+    if not LineString(xz).intersects(region_box):
+        return None
+    return passage_for_way(w.id, w.tags, xz, 0.0, bus)
+
+
+PASSAGE_FLOOR_MARGIN = 1.5  # m around the footprint over which the ground counts for a passage floor
+
+
+def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
+    """Highest ground along the parts of the passage inside (or at) the building; the whole way
+    when it does not touch it."""
+    part = p.line.intersection(poly.buffer(PASSAGE_FLOOR_MARGIN))
+    pieces = [g for g in getattr(part, "geoms", [part]) if g.geom_type == "LineString" and not g.is_empty] or [p.line]
+    best = -np.inf
+    for line in pieces:
+        n = max(2, int(line.length) + 1)
+        pts = np.array([line.interpolate(d).coords[0] for d in np.linspace(0, line.length, n)])
+        best = max(best, float(np.max(surf.sample(pts[:, 0], pts[:, 1]))))
+    return best
+
+
+def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
+               bus_ways: frozenset[int] = frozenset()):
     """Extrude OSM building footprints (closed ways) in the working frame.
 
     Buildings with a shop or restaurant inside (or tagged as retail/commercial) get shop
     fronts on the ground floor of their road-facing walls (vertex alpha 0 on those faces).
+    Ways with tunnel=building_passage (`bus_ways`: used by a bus route) are cut through the
+    buildings they cross, as openings with side walls and a ceiling.
     """
     shop_points = []
+    passages = []
     for o in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
+        if o.is_way() and is_passage(o.tags):
+            p = _passage(o, to_w, region_box, o.id in bus_ways)
+            if p is not None:
+                passages.append(p)
+            continue
         if not is_shop_poi(o.tags):
             continue
         if o.is_node() and o.location.valid():
@@ -694,6 +732,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             if n:
                 shop_points.append(to_w(np.mean([x.lon for x in n]), np.mean([x.lat for x in n])))
     shop_tree = shapely.STRtree(shapely.points(np.array(shop_points, float).reshape(-1, 2))) if shop_points else None
+    passage_tree = shapely.STRtree([p.line for p in passages]) if passages else None
     out: list[_Building] = []
     polys: list[Polygon] = []
     n_shopfronts = 0
@@ -717,7 +756,10 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
         if spec is None:
             continue
         base = float(np.min(surf.sample(x, z)))
-        walls, roof = building_mesh(spec, base)
+        through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
+            if passage_tree is not None else []
+        through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
+        walls, roof = building_mesh(spec, base, through)
         # Flat shading: no shared vertices between faces, so exported normals are face normals
         # (the game's facade shader lays windows out along them).
         walls.unmerge_vertices()
@@ -736,7 +778,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 top = part.vertex_normals[:, 1] > 0.9
                 vc[top, :3] = roof_rgb
             if has_shop and not is_roof:
-                fronts = shopfront_faces(part, roads)
+                fronts = shopfront_faces(part, roads, poly.boundary if through else None)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
@@ -1671,7 +1713,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
                                     if not nw.bridge and not nw.tunnel]) if profiles else None
-    buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union)
+    buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union,
+                                                            frozenset(w for r in routes for w in r.way_ids))
 
     say("rail: overhead lines")
     rail.place_overhead(rail_plan, road_refs, building_polys, surf.sample)

@@ -329,3 +329,67 @@ def test_footway_crossing_is_not_meshed_over_the_carriageway(osm, tmp_path, flat
     paint = view.vertices("markings_")
     zebra = paint[(np.abs(paint[:, 0] - 150) <= 1.6) & (np.abs(paint[:, 2]) < 3.3)]
     assert len(np.unique(np.round(zebra[:, 2], 2))) >= 10, "the zebra paint stays"
+
+def _building_mesh_in_town_frame(view):
+    import trimesh
+    parts = []
+    for key in view.metas:
+        sc = view.scene(key)
+        for node in sc.graph.nodes_geometry:
+            if node.startswith("buildings_"):
+                tf, geom = sc.graph[node]
+                g = sc.geometry[geom]
+                parts.append(trimesh.Trimesh(view._move(key, g.vertices @ tf[:3, :3].T + tf[:3, 3]), g.faces, process=False))
+    return trimesh.util.concatenate(parts)
+
+
+def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
+    from test_buildings import _hits
+
+    def through(b):  # the house spans x 20..50, north 15..35 (z = -north); the passage runs north-south at x = 35
+        b.node(90, 35, 5)
+        b.node(91, 35, 45)
+        b.way(130, [90, 91], highway="service", tunnel="building_passage", maxheight="3")
+
+    _, view, stats = _build(osm, tmp_path / "with", flat_dem, through)
+    _, closed_view, _ = _build(OsmBuilder(), tmp_path / "without", flat_dem, lambda b: None)
+    g = view.height(35, -25)
+    walls = _building_mesh_in_town_frame(view)
+    assert stats["buildings"] == 1
+    assert len(_hits(walls, [35, g + 1.5, 0], [0, 0, -1])) == 0, "open from the south to the north wall"
+    assert len(_hits(walls, [35, g + 3.4, 0], [0, 0, -1])) == 2, "wall above the 3 m opening"
+    assert len(_hits(walls, [30, g + 1.5, 0], [0, 0, -1])) == 2, "wall beside the opening"
+    ceiling = g + 1.5 + _hits(walls, [35, g + 1.5, -25], [0, 1, 0])[0]
+    assert abs(ceiling - (g + 3.0)) < 0.2, "ceiling at the maxheight above the ground"
+    closed = _building_mesh_in_town_frame(closed_view)
+    assert len(_hits(closed, [35, g + 1.5, 0], [0, 0, -1])) == 2
+
+
+def test_passage_floor_is_taken_inside_the_building_only():
+    from shapely.geometry import LineString, Polygon
+    from omniabus_importer.buildings import Passage
+    from omniabus_importer.tile_build import _passage_floor
+
+    class Slope:  # ground rises 1 m per metre of x
+        def sample(self, x, z):
+            return np.asarray(x, float)
+
+    long_way = Passage(1, LineString([(0, 0), (100, 0)]), 1.5, 3.5, 0.0)
+    house = Polygon([(10, -5), (20, -5), (20, 5), (10, 5)])
+    floor = _passage_floor(long_way, house, Slope())
+    assert 20.0 <= floor <= 21.6, "highest ground at the building (+ margin), not at the far end of the way"
+
+
+def test_passage_floor_covers_every_piece_inside_a_ring_building():
+    from shapely.geometry import LineString, Polygon
+    from omniabus_importer.buildings import Passage
+    from omniabus_importer.tile_build import _passage_floor
+
+    class Slope:
+        def sample(self, x, z):
+            return np.asarray(x, float)
+
+    ring = Polygon([(10, -5), (40, -5), (40, 5), (10, 5)], [[(15, -2), (35, -2), (35, 2), (15, 2)]])
+    way = Passage(1, LineString([(0, 0), (100, 0)]), 1.5, 3.5, 0.0)  # in through the west wing, out through the east wing
+    floor = _passage_floor(way, ring, Slope())
+    assert 40.0 <= floor <= 41.6, "the east wing (x 35..40) counts as well as the west wing"
