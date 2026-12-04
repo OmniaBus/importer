@@ -292,7 +292,6 @@ def test_closed_highway_ways_only_paint_with_area_yes(osm, tmp_path, flat_dem):
     assert view.surface(120, -230) == "grass"
 
 
-
 def test_footway_crossing_is_not_meshed_over_the_carriageway(osm, tmp_path, flat_dem):
     def extra(b):
         # Zebra footway across the main road (way 101, 6.5 m wide) at x = 150 and a plain path at x = 220.
