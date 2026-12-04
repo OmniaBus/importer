@@ -349,7 +349,9 @@ def test_tube_bridges_a_dip_in_the_cover():
     assert len(tubes) == 1 and len(holes) == 2
 
 
-def test_rail_tunnel_cuttings_reach_beyond_the_end_at_formation():
+def test_rail_tunnel_cuttings_stop_at_the_osm_end_at_formation():
+    """Rail cuttings are carved at the formation inside the OSM tunnel way; beyond its ends the
+    rail module's own (graded) bed carve shapes the approach, so the cutting is not extended."""
     def hill(x, z):
         return np.clip(30.0 - np.abs(np.asarray(x, float) - 100.0) * 0.5, 0.0, None)
 
@@ -358,7 +360,7 @@ def test_rail_tunnel_cuttings_reach_beyond_the_end_at_formation():
     _, _, cuts = st.build_tubes([w], hill, lambda w: w.half + 1.0)
     assert len(cuts) == 2
     for pts, ys, _ in cuts:
-        assert pts[:, 0].min() < -10.0 or pts[:, 0].max() > 210.0
+        assert pts[:, 0].min() >= 0.0 and pts[:, 0].max() <= 200.0
         assert ys == pytest.approx(np.full(len(ys), st.CUT_BELOW_SURFACE))  # ground = formation 0.0
 
 

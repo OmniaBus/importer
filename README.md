@@ -64,6 +64,26 @@ into memory as a whole, so cut a local window out of large remote rasters first 
 An interrupted build leaves a hidden `.<name>.partial-*` work directory next to `--out`; it
 can be deleted once no build is running.
 
+**Railways** (`rail.py`, part `rail.bin`). OSM `railway=rail|light_rail|tram|narrow_gauge|subway|funicular`
+(not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel
+tracks (tied to the way's end nodes; switches and crossings are only detected on single-track ways). Every point lying on a road carriageway of the importer's own road mesh (trams in streets,
+level crossings) is *embedded*: its rail top is the road surface there, and the track record names
+the road's OSM way (also trams on road bridges and in road tunnels). On rail bridges and in rail
+tunnels the track lies at the level the structures module decides for that way (`structures.py`:
+straight over bridges; in tunnels below the terrain by clear height + 1.5 m cover, grade-limited;
+formation = rail top − 0.65 m); other tracks follow the terrain, smoothed over the track graph so
+ways meeting at a node (and the structure ends) stay continuous. Ballast beds are carved into the
+terrain after roads and water (never under road surfaces or water beds), before the structures pass,
+to the formation level, with about 1:1.5 slopes. Switches (tagged `railway=switch|railway_crossing`, or any node where three or more track
+branches meet) and level crossings (`railway=level_crossing|crossing|tram_level_crossing|tram_crossing`
+with the road through the node) are emitted per tile by position. Electrified tracks
+(`electrified=contact_line`) get generated supports (rail ~55 m, tram ~32 m apart, shorter in curves;
+masts 3–3.5 m / 2–3.5 m beside the track, clear of other tracks, carriageways and buildings; trams
+fall back to wall anchors on houses within 12 m, everything else to span poles up to 25 m away)
+and a staggered contact wire from support to support. Tracks are cut at tile edges (the cut point
+is in both tiles, `start_m` continues along the way); a wire span belongs to the tile of the support
+it starts at. Tiles without rail have no `rail.bin`.
+
 **DEM coverage.** `build-region` fails (exit code 2) unless the DEM and geoid cover every tile with
 real data: samples outside the raster extent or on nodata/NaN cells count as uncovered. With
 `--min-dem-coverage FRACTION` (0–1, default 1) a partly covered tile is accepted; uncovered
@@ -87,6 +107,7 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `objects.bin` *(optional, `part_version` 1)* | Generic placed objects (ADR 0014): traffic lights + signal controllers, traffic signs, bus/tram stop poles and furniture, benches, bins, bollards, … — see [docs/objects.md](docs/objects.md). Tiles without objects omit it |
 | `water.bin` | Optional (only tiles with water; manifest entry with `"part_version": 1`): water areas as rings with the water-surface height per vertex, and waterways as lines in flow direction with their width (`omniabus-water-v1`) |
 | `structures.bin` | Optional (`part_version` 1, contract `structures`): bridge decks with parapets and supports, tunnel tubes, culverts and terrain holes at tunnel portals; see [docs/structures.md](docs/structures.md) |
+| `rail.bin` (optional) | Railway and tram tracks, switches, level crossings, overhead-line supports and contact wires (`"part_version": 1` in the manifest; layout: contract rail v0.1, see below) |
 
 `tile.json` also carries `region_keys` (country / state / city, e.g. `["at", "at.ooe", "at.ooe.linz"]`;
 the game picks regional styles with them) and, when the tile has `objects.bin`, an `objects`
