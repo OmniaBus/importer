@@ -624,3 +624,17 @@ def test_underground_platforms_get_no_street_pole():
     assert not is_stop({"public_transport": "platform", "indoor": "yes"})
     assert is_stop({"public_transport": "platform", "tram": "yes", "level": "0"})
     assert is_stop({"highway": "bus_stop", "layer": "x"})  # unparseable: treated as street level
+
+
+def test_tunnel_approach_gets_no_head_and_is_no_carriageway():
+    from omniabus_importer.roadside import Carriageways, on_deck
+    lines = [line([10, 1, 11], [[-80, 0], [0, 0], [80, 0]], "secondary"),
+             line([1, 21], [[0, 0], [0, 200]], "secondary", tunnel="yes")]
+    lines[1].bridge = lines[1].tunnel = True
+    assert on_deck(lines[1], 5.0) and on_deck(lines[1], 100.0)  # underground over its whole length
+    layout = build_junctions(lines, set(), {1})
+    placed, _ = place_signals(lines, layout, {1}, set())
+    heads = [p for p in placed if p.cls == "traffic_light.vehicle.3aspect"]
+    assert len(heads) == 2 and all(p.z < 15.0 for p in heads)  # none on the ground above the tunnel
+    cw = Carriageways(lines, layout.junctions)
+    assert tuple(cw.clear((0.0, 100.0))) == (0.0, 100.0)  # above the tunnel: free ground

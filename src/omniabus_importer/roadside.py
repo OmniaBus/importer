@@ -120,6 +120,8 @@ class Carriageways:
         for ln in lines:
             if len(ln.pts) < 2:
                 continue
+            if ln.tunnel:  # underground: objects may stand on the ground above it
+                continue
             geom = LineString(ln.pts)
             parts = [geom]
             if ln.bridge:
@@ -178,9 +180,10 @@ class Carriageways:
 
 
 def on_deck(line: RoadLine, d: float) -> bool:
-    """Whether distance `d` along a bridge line lies on its elevated span (not within BRIDGE_END
-    of an end, where the deck is still near the ground)."""
-    return line.bridge and BRIDGE_END < d < line.length - BRIDGE_END
+    """Whether distance `d` along a line is off the ground: anywhere in a tunnel, or on the
+    elevated span of a bridge (not within BRIDGE_END of an end, where the deck is still near the
+    ground)."""
+    return line.tunnel or line.bridge and BRIDGE_END < d < line.length - BRIDGE_END
 
 
 def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE) -> list:

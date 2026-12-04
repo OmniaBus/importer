@@ -94,7 +94,8 @@ class RoadLine:
     pts: np.ndarray
     ys: np.ndarray
     prof: RoadProfile
-    bridge: bool = False
+    bridge: bool = False  # not draped on the ground: a bridge or a tunnel
+    tunnel: bool = False  # of those, a tunnel (underground over its whole length)
 
     def __post_init__(self):
         keep = np.concatenate([[True], np.linalg.norm(np.diff(self.pts, axis=0), axis=1) > 1e-6])

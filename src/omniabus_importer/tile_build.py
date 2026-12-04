@@ -1436,7 +1436,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
-    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel) for nw, prof, pts, ys in profiles]
+    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel, nw.tunnel)
+             for nw, prof, pts, ys in profiles]
     layout = build_junctions(lines, crossings - unmarked, signals)
     carve_lines = [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge and not nw.tunnel] + \
         layout.carve_lines()
