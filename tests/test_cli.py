@@ -59,35 +59,50 @@ def test_extract_command_writes_file_and_reports_counts(town, tmp_path, capsys):
     assert "pass 1/3" in captured.err  # progress goes to stderr, results to stdout
 
 
-def test_build_tile_end_to_end(town, flat_dem, tmp_path, capsys):
-    out = tmp_path / "tile"
-    rc = main(["build-tile", "--pbf", town, "--dem", flat_dem, "--ref", "99", "--id", "unit-test",
-               "--name", "Testville", "--out", str(out), "--margin", "100"])
+def test_build_region_end_to_end(town, flat_dem, tmp_path, capsys):
+    out = tmp_path / "region"
+    rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99",
+               "--id", "unit-test", "--name", "Testville", "--out", str(out), "--zoom", "17", "--buffer-tiles", "0"])
     assert rc == 0
-    assert (out / "tile.json").exists()
-    assert "tile unit-test" in capsys.readouterr().out
-    assert json.loads((out / "tile.json").read_text())["name"] == "Testville"
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["name"] == "Testville" and manifest["grid"]["z"] == 17 and len(manifest["tiles"]) >= 3
+    assert "region unit-test" in capsys.readouterr().out
 
 
-def test_build_tile_with_too_small_dem_fails_unless_allowed(town, tmp_path, capsys):
+def test_build_region_needs_a_geoid(town, flat_dem, tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["build-region", "--pbf", town, "--dem", flat_dem, "--ref", "99", "--id", "x", "--out", str(tmp_path)])
+    assert e.value.code == 2
+    assert "--geoid" in capsys.readouterr().err
+
+
+def test_build_region_unknown_line_returns_1(town, flat_dem, tmp_path, capsys):
+    assert main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "0", "--ref", "nope",
+                 "--id", "x", "--out", str(tmp_path / "x")]) == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_build_region_with_too_small_dem_fails_unless_allowed(town, tmp_path, capsys):
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
     from conftest import LAT0, LON0
     dem = str(tmp_path / "small.tif")
-    # Covers only the western part of the 100 m-margin tile around the fixture line.
-    with rasterio.open(dem, "w", driver="GTiff", width=200, height=400, count=1, dtype="float32",
-                       crs="EPSG:4326", transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001)) as ds:
-        ds.write(np.full((400, 200), 300.0, np.float32), 1)
-    args = ["build-tile", "--pbf", town, "--dem", dem, "--ref", "99", "--id", "t", "--margin", "100"]
+    # Starts at LON0 - 0.0055: inside the westernmost z17 tile of the line (x 70740, lon 14.2932..14.2960),
+    # so that tile is only partly covered.
+    with rasterio.open(dem, "w", driver="GTiff", width=255, height=400, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=from_origin(LON0 - 0.0055, LAT0 + 0.02, 0.0001, 0.0001)) as ds:
+        ds.write(np.full((400, 255), 300.0, np.float32), 1)
+    args = ["build-region", "--pbf", town, "--dem", dem, "--geoid-constant", "48", "--ref", "99", "--id", "t",
+            "--zoom", "17", "--buffer-tiles", "0"]
     assert main([*args, "--out", str(tmp_path / "a")]) == 2
     err = capsys.readouterr().err
-    assert "error:" in err and "DEM covers only" in err and not (tmp_path / "a" / "tile.json").exists()
+    assert "error:" in err and "covers only" in err and not (tmp_path / "a" / "manifest.json").exists()
     assert main([*args, "--out", str(tmp_path / "b"), "--min-dem-coverage", "0"]) == 0
-    assert "warning:" in capsys.readouterr().err
+    assert "warning:" in capsys.readouterr().err and (tmp_path / "b" / "manifest.json").exists()
 
 
-def test_build_tile_with_too_much_relief_fails_cleanly(town, tmp_path, capsys):
+def test_build_region_with_too_much_relief_fails_cleanly(town, tmp_path, capsys):
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
@@ -99,10 +114,11 @@ def test_build_tile_with_too_much_relief_fails_cleanly(town, tmp_path, capsys):
                        crs="EPSG:4326", transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001)) as ds:
         ds.write(data, 1)
     out = tmp_path / "cliff"
-    assert main(["build-tile", "--pbf", town, "--dem", dem, "--ref", "99", "--id", "c", "--out", str(out)]) == 2
+    assert main(["build-region", "--pbf", town, "--dem", dem, "--geoid-constant", "0", "--ref", "99", "--id", "c",
+                 "--out", str(out), "--zoom", "15", "--buffer-tiles", "0"]) == 2
     err = capsys.readouterr().err
     assert "error: terrain height range 1500" in err and "2 cm" in err
-    assert not (out / "tile.json").exists()
+    assert not (out / "manifest.json").exists()
 
 
 def test_route_info_warns_when_line_leaves_the_dem(town, tmp_path, capsys):

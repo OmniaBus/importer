@@ -1,16 +1,25 @@
-"""Build one OmniaBus world tile (format v0, see omniabus/docs/formats/tile-v0.md).
+"""Build a region of OmniaBus world tiles (tile format 0.7, see omniabus/docs/formats/tile-v0.md).
 
-Format 0.4 (ADR 0012, migration step 1): the game meshes the terrain itself from the
-quantised heightfield (terrain.bin) and colours it from the ground-cover raster
-(groundcover.bin); street-light glow on the terrain is computed in the game from lamps.bin.
+Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipped together:
+- The region is a set of Web-Mercator tiles (z14 for the world; see grid.py). Each tile has
+  its own true ENU frame (`enu-v1`) at its centre, ellipsoidal height 0; every height is
+  ellipsoidal (DEM height + geoid undulation, ADR 0007), so y includes the Earth-curvature drop.
+- Every decision (road network and heights, junctions, buildings, trees, lamps, stops) is
+  taken ONCE for the whole region in one working frame. Each object then goes to exactly one
+  tile (the tile whose geodetic bounds hold its reference point: triangle centroid, building
+  footprint centroid, tree/lamp/stop position) and is moved into that tile's frame with the
+  exact rigid transform through ECEF. So nothing is missing or duplicated at tile edges, and
+  roads continue across them. Route polylines are split at the tile edge; both pieces hold the
+  same split vertex.
+- Each tile's heightfield (1025 x 1025 samples, centred on the tile origin, covering the tile
+  plus at least one sample of overlap) is sampled from the DEM in the tile's own frame and
+  shaped to the same road surfaces, so neighbours agree in the overlap up to quantisation.
+- Every part is one zstd frame; `manifest.json` lists the tiles with sha256, size and
+  decompressed size of every part, plus sources, attribution, lines and the spawn point.
+- The output is deterministic: the same inputs give byte-identical files.
 
-v0 simplifications (documented in the format spec):
-- One ad-hoc tile around an area of interest; no global tile grid yet.
-- Flat local frame: horizontal positions are exact ENU metres (ADR 0007); vertical is
-  orthometric height minus the tile's base height. Earth curvature is ignored inside the
-  tile (< 0.5 m within 2.5 km of the origin).
-- Roads are ribbons draped over the terrain, cut back at junctions, which get their own
-  polygons (see junctions.py); bridges are straight decks, tunnels are left out.
+Roads are ribbons draped over the terrain, cut back at junctions, which get their own polygons
+(see junctions.py); bridges are straight decks, tunnels are left out.
 """
 
 from __future__ import annotations
@@ -18,62 +27,82 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
+import struct
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import osmium
-import trimesh
-from scipy.ndimage import distance_transform_edt
 import shapely
 import shapely.ops
-import random
+import trimesh
+import zstandard
+from scipy.ndimage import distance_transform_edt
 from shapely.geometry import LineString, Polygon, box
 
+from . import __version__, heightfield
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
                         shopfront_faces)
-from .elevation import ElevationModel
-from . import heightfield
+from .elevation import ElevationModel, Geoid
+from .geo import EnuFrame, geodetic_to_ecef
+from .grid import TileId, apply, godot_transform, tile_xy
+from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
 from .lighting import bake as bake_light
+from .osm_routes import Route
+from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
+from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
 from .styles import DEFAULT as STYLE
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
                          tree_kind, tree_row)
-from .geo import EnuFrame
-from .osm_routes import Route
-from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
-from .road_network import NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
-from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 
-FORMAT_VERSION = "0.4"
+FORMAT_VERSION = "0.7"
+MIN_MESHER = 1  # game mesher version the tiles need
 ROAD_LIFT = 0.10  # m, road surface above the terrain under it
 GROUNDCOVER_SPACING = 4.0  # m between ground-cover samples
+HEIGHTFIELD_SAMPLES = 1025  # per tile edge (ADR 0012)
+ZSTD_LEVEL = 19
+SURFACE_ITERATIONS = 3  # fixed-point steps to meet the ground along a frame's vertical
+LAMP_RECORD = 13  # floats per lamp in lamps.bin
+OWNER_TOLERANCE = 1e-3  # m, precision of route split points
+ATTRIBUTION_OSM = "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
 
 Progress = Callable[[str], None]
 
 
 class DemCoverageError(ValueError):
-    """The elevation model does not cover enough of the tile area."""
+    """The elevation model (or the geoid model) does not cover enough of a tile."""
 
 
 @dataclass
-class TileConfig:
-    tile_id: str
+class RegionConfig:
+    region_id: str
     pbf: str
     dem: str
-    bounds: tuple[float, float, float, float]  # min_lon, min_lat, max_lon, max_lat
-    terrain_spacing: float = 2.0  # m, collision heightmap
-    chunk_size: float = 256.0  # m, render mesh chunks (for culling)
+    tiles: list[TileId]
+    # Geoid undulation: path to a raster of N (ellipsoidal = DEM height + N), or a constant (m).
+    geoid: str | float = 0.0
     name: str = ""  # human-readable region name shown in the game's place search
-    # Required fraction of the tile area with real DEM data (inside the raster, not nodata).
-    # 1.0 = fail unless fully covered; lower values fill the rest with the nearest valid height.
-    # A tile with no coverage at all is always rejected.
+    chunk_size: float = 256.0  # m, render mesh chunks (for culling)
+    # Required fraction of each tile's heightfield with real DEM data (inside the raster, not
+    # nodata). 1.0 = fail unless fully covered; lower values fill the rest with the nearest
+    # valid height. A tile with no coverage at all is always rejected.
     min_dem_coverage: float = 1.0
+    samples: int = HEIGHTFIELD_SAMPLES  # heightfield samples per tile edge (odd)
+    dem_attribution: str = "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0"
+    geoid_attribution: str = "Geoid: BEV – Bundesamt für Eich- und Vermessungswesen, GEOID_GRS80_Oesterreich, CC BY 4.0"
 
     def __post_init__(self):
         if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
             raise ValueError(f"min_dem_coverage must be within 0..1, got {self.min_dem_coverage}")
+        if not self.tiles:
+            raise ValueError("a region needs at least one tile")
+        if len({t.z for t in self.tiles}) != 1:
+            raise ValueError("all tiles of a region must have the same zoom level")
+        if self.samples < 5 or self.samples % 2 == 0:
+            raise ValueError(f"samples must be odd and >= 5, got {self.samples}")
 
 
 class Terrain:
@@ -98,8 +127,35 @@ class Terrain:
         return top * (1 - tz) + bot * tz
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+class Surface:
+    """The ground as seen from one frame: the height y (true ENU up, Godot y) where the
+    frame's vertical through (x, z) meets the DEM surface, with the geoid applied.
+    Points outside the DEM take the clamped edge value; `heights` reports coverage."""
+
+    def __init__(self, frame: EnuFrame, dem: ElevationModel, geoid: Geoid, guess: float):
+        self.frame = frame
+        self.dem = dem
+        self.geoid = geoid
+        self.guess = guess
+
+    def heights(self, x, z) -> tuple[np.ndarray, np.ndarray]:
+        """(y, covered) at the points (x, z) of the frame."""
+        x = np.asarray(x, float)
+        z = np.asarray(z, float)
+        u = np.full(x.shape, self.guess)
+        for _ in range(SURFACE_ITERATIONS):
+            lon, lat, hg = self.frame.to_geodetic(np.stack([x, -z, u], axis=-1))
+            lon, lat = lon.ravel(), lat.ravel()
+            ground = (self.dem.sample(lon, lat) + self.geoid.undulation(lon, lat)).reshape(x.shape)
+            u = u + (ground - hg)  # the frame's up is within a fraction of a degree of the local up
+        lon, lat, _ = self.frame.to_geodetic(np.stack([x, -z, u], axis=-1))
+        lon, lat = lon.ravel(), lat.ravel()
+        covered = (self.dem.covered(lon, lat) & self.geoid.covered(lon, lat)).reshape(x.shape)
+        return u, covered
+
+    def sample(self, x, z) -> np.ndarray:
+        return self.heights(x, z)[0]
 
 
 @dataclass
@@ -224,6 +280,8 @@ def _ribbon(points: np.ndarray, width: float, terrain: Terrain, lift: float,
     return _strip(c, -width / 2, width / 2) if c else None
 
 
+
+
 class _MeshBucket:
     def __init__(self):
         self.parts: list[trimesh.Trimesh] = []
@@ -232,35 +290,12 @@ class _MeshBucket:
         if geom:
             self.parts.append(trimesh.Trimesh(*geom, process=False))
 
-    def chunks(self, rgba, size: float, light=None):
-        """Split into square chunks (by triangle centre) so the game can cull and fade them.
-        `light(vertices) -> 0..1` bakes street-light illumination into the vertex colour alpha.
-        Yields (chunk key, mesh relative to its centre, centre)."""
-        if not self.parts:
-            return
-        m = trimesh.util.concatenate(self.parts)
-        centres = m.triangles_center
-        keys = np.floor(centres[:, [0, 2]] / size).astype(int)
-        for key in np.unique(keys, axis=0):
-            sel = np.all(keys == key, axis=1)
-            sub = m.submesh([np.nonzero(sel)[0]], append=True)
-            centre = np.array([(key[0] + 0.5) * size, 0.0, (key[1] + 0.5) * size])
-            colours = np.tile(np.array(rgba, float), (len(sub.vertices), 1))
-            colours[:, 3] = light(sub.vertices) if light is not None else 0.0
-            sub.apply_translation(-centre)
-            sub.visual = trimesh.visual.ColorVisuals(sub, vertex_colors=(colours * 255).astype(np.uint8))
-            yield f"{key[0]}_{key[1]}", sub, centre
-
 
 def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING) -> np.ndarray:
     """Sample positions lo, lo + spacing, ... with the last one clamped onto hi (so the raster
     reaches the tile edge even when the extent is not a multiple of the spacing)."""
     n = int(math.ceil(round((hi - lo) / spacing, 6))) + 1
     return np.minimum(lo + np.arange(n) * spacing, hi)
-
-
-def _material(rgba):
-    return trimesh.visual.material.PBRMaterial(baseColorFactor=rgba, metallicFactor=0.0, roughnessFactor=0.9)
 
 
 def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> None:
@@ -351,8 +386,144 @@ def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, side
             part.vertices = v
 
 
-def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: trimesh.Scene, roads=None):
-    """Extrude OSM building footprints (closed ways) onto the shaped terrain, chunked.
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _osm_timestamp(pbf: str) -> str | None:
+    """Data timestamp from the PBF header (replication timestamp), if the file has one."""
+    header = osmium.io.Reader(pbf, osmium.osm.NOTHING).header()
+    return header.get("osmosis_replication_timestamp") or header.get("timestamp") or None
+
+
+def _empty_glb() -> bytes:
+    """A valid GLB with an empty scene (trimesh refuses to export one)."""
+    doc = json.dumps({"asset": {"version": "2.0", "generator": "omniabus-importer"}, "scene": 0,
+                      "scenes": [{"nodes": []}]}, separators=(",", ":")).encode()
+    doc += b" " * (-len(doc) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(doc)) + struct.pack("<I4s", len(doc), b"JSON") + doc
+
+
+def _lines_bbox(lines) -> np.ndarray:
+    """(n, 4) min_x, min_z, max_x, max_z of (points, ys, half) lines, widened by their half width."""
+    if not lines:
+        return np.zeros((0, 4))
+    return np.array([[p[:, 0].min() - h, p[:, 1].min() - h, p[:, 0].max() + h, p[:, 1].max() + h]
+                     for p, _, h in lines])
+
+
+@dataclass
+class _Tile:
+    """One output tile: frame, transforms from/to the working frame, heightfield."""
+
+    id: TileId
+    frame: EnuFrame
+    from_w: np.ndarray  # 4x4: working frame -> tile frame (Godot coordinates)
+    to_w: np.ndarray  # 4x4: tile frame -> working frame
+    corners: np.ndarray  # (4, 2) x, z of the geodetic corners NW, NE, SE, SW
+    spacing: float
+    terrain: Terrain | None = None
+    offset: float = 0.0
+    step: float = 0.0
+    covered_fraction: float = 1.0
+    stats: dict = field(default_factory=dict)
+
+    @property
+    def half_extent(self) -> float:
+        return float(self.terrain.h.shape[0] // 2 * self.spacing) if self.terrain is not None else 0.0
+
+    def ground(self, pts_w: np.ndarray, lift: float = 0.0) -> np.ndarray:
+        """Points (n, 3) of the working frame -> tile frame, standing on this tile's
+        (quantised) terrain + `lift`."""
+        p = apply(self.from_w, pts_w)
+        p[:, 1] = self.terrain.sample(p[:, 0], p[:, 2]) + lift
+        return p
+
+
+class _Owners:
+    """Which tile of the region owns a point (half-open geodetic bounds), from working-frame
+    coordinates. -1 = outside the region."""
+
+    def __init__(self, frame: EnuFrame, tiles: list[TileId]):
+        self.frame = frame
+        self.z = tiles[0].z
+        xs = [t.x for t in tiles]
+        ys = [t.y for t in tiles]
+        self.x0, self.y0 = min(xs), min(ys)
+        self.table = np.full((max(xs) - self.x0 + 1, max(ys) - self.y0 + 1), -1, np.int64)
+        for i, t in enumerate(tiles):
+            self.table[t.x - self.x0, t.y - self.y0] = i
+
+    def __call__(self, pts_w) -> np.ndarray:
+        p = np.asarray(pts_w, float).reshape(-1, 3)
+        if len(p) == 0:
+            return np.zeros(0, np.int64)
+        lon, lat, _ = self.frame.godot_to_geodetic(p)
+        tx, ty = tile_xy(lon, lat, self.z)
+        i, j = tx - self.x0, ty - self.y0
+        ok = (i >= 0) & (i < self.table.shape[0]) & (j >= 0) & (j < self.table.shape[1])
+        out = np.full(len(p), -1, np.int64)
+        out[ok] = self.table[i[ok], j[ok]]
+        return out
+
+
+def _bucket_arrays(bucket: _MeshBucket) -> tuple[np.ndarray, np.ndarray]:
+    """All parts of a bucket as one vertex and one face array (parts keep their vertex order)."""
+    if not bucket.parts:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    verts, faces, off = [], [], 0
+    for p in bucket.parts:
+        v = np.asarray(p.vertices, float)
+        verts.append(v)
+        faces.append(np.asarray(p.faces, np.int64) + off)
+        off += len(v)
+    return np.vstack(verts), np.vstack(faces)
+
+
+def _select(verts: np.ndarray, faces: np.ndarray, sel: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Faces `sel` with only the vertices they use: (vertex indices into `verts`, new faces)."""
+    f = faces[sel]
+    used, inverse = np.unique(f.ravel(), return_inverse=True)
+    return used, inverse.reshape(-1, 3), f
+
+
+def _chunk(name: str, verts: np.ndarray, faces: np.ndarray, rgba, alpha: np.ndarray, size: float,
+           out: dict[str, tuple[trimesh.Trimesh, np.ndarray]]) -> None:
+    """Split a tile's mesh into square chunks (by triangle centre) so the game can cull and fade
+    them; vertex colour alpha carries the baked street light."""
+    if len(faces) == 0:
+        return
+    centres = verts[faces].mean(axis=1)
+    keys = np.floor(centres[:, [0, 2]] / size).astype(int)
+    for key in np.unique(keys, axis=0):
+        used, f, _ = _select(verts, faces, np.all(keys == key, axis=1))
+        centre = np.array([(key[0] + 0.5) * size, 0.0, (key[1] + 0.5) * size])
+        sub = trimesh.Trimesh(verts[used] - centre, f, process=False)
+        colours = np.tile(np.array(rgba, float), (len(used), 1))
+        colours[:, 3] = alpha[used]
+        sub.visual = trimesh.visual.ColorVisuals(sub, vertex_colors=np.round(colours * 255).astype(np.uint8))
+        out[f"{name}_{key[0]}_{key[1]}"] = (sub, centre)
+
+
+@dataclass
+class _Building:
+    owner: int
+    centroid: np.ndarray  # (x, z), working frame
+    footprint: np.ndarray  # (n, 2) x, z, working frame
+    base: float  # y of the base in the working frame
+    height: float
+    levels: int
+    parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4)), working frame
+
+
+def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None):
+    """Extrude OSM building footprints (closed ways) in the working frame.
 
     Buildings with a shop or restaurant inside (or tagged as retail/commercial) get shop
     fronts on the ground floor of their road-facing walls (vertex alpha 0 on those faces).
@@ -362,17 +533,14 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
         if not is_shop_poi(o.tags):
             continue
         if o.is_node() and o.location.valid():
-            shop_points.append(to_tile(o.location.lon, o.location.lat))
+            shop_points.append(to_w(o.location.lon, o.location.lat))
         elif o.is_way():
             n = [x for x in o.nodes if x.location.valid()]
             if n:
-                lo = np.mean([x.lon for x in n])
-                la = np.mean([x.lat for x in n])
-                shop_points.append(to_tile(lo, la))
+                shop_points.append(to_w(np.mean([x.lon for x in n]), np.mean([x.lat for x in n])))
     shop_tree = shapely.STRtree(shapely.points(np.array(shop_points, float).reshape(-1, 2))) if shop_points else None
-    per_chunk: dict[tuple[int, int], list[trimesh.Trimesh]] = {}
+    out: list[_Building] = []
     polys: list[Polygon] = []
-    count = 0
     n_shopfronts = 0
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way() or "building" not in w.tags or not w.is_closed():
@@ -381,14 +549,19 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
         if len(coords) < 4:
             continue
         lo, la = np.array(coords).T
-        x, z = to_tile(lo, la)
+        x, z = to_w(lo, la)
         poly = Polygon(np.column_stack([x, z]))
-        if not poly.is_valid or not tile_box.contains(poly.centroid):
+        if not poly.is_valid or not region_box.contains(poly.centroid):
+            continue
+        c = np.array([poly.centroid.x, poly.centroid.y])
+        cy = float(surf.sample(c[0], c[1]))
+        owner = int(owners(np.array([[c[0], cy, c[1]]]))[0])
+        if owner < 0:
             continue
         spec = building_spec(w.id, w.tags, poly)
         if spec is None:
             continue
-        base = float(np.min(terrain.sample(x, z)))
+        base = float(np.min(surf.sample(x, z)))
         walls, roof = building_mesh(spec, base)
         # Flat shading: no shared vertices between faces, so exported normals are face normals
         # (the game's facade shader lays windows out along them).
@@ -396,13 +569,12 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
         if roof is not None:
             roof.unmerge_vertices()
         wall_rgb, roof_rgb = colours(w.id, spec.gabled)
-        eave = base + spec.height
         has_shop = w.tags.get("building") in SHOP_BUILDING_TYPES or is_shop_poi(w.tags) or (
             shop_tree is not None and len(shop_tree.query(poly, predicate="intersects")) > 0)
-        parts = [walls] if roof is None else [walls, roof]
-        for part in parts:
-            # Per-vertex colour (flat roofs: top faces in roof colour) plus facade data as UV.
-            # Alpha 0 marks shop-front faces (vertices are unshared, so per face).
+        parts = []
+        for part in ([walls] if roof is None else [walls, roof]):
+            # Per-vertex colour (flat roofs: top faces in roof colour). Alpha 0 marks shop-front
+            # faces (vertices are unshared, so per face).
             is_roof = part is roof
             vc = np.tile([*(roof_rgb if is_roof else wall_rgb), 1.0], (len(part.vertices), 1))
             if not is_roof and roof is None:
@@ -412,39 +584,59 @@ def _add_buildings(cfg: TileConfig, terrain: Terrain, to_tile, tile_box, scene: 
                 fronts = shopfront_faces(part, roads)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
-            part.visual = trimesh.visual.TextureVisuals(
-                uv=facade_uv(len(part.vertices), base, spec.levels, eave),
-                material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
-            part.visual.vertex_attributes["color"] = (vc * 255).astype(np.uint8)
-        key = (int(np.floor(poly.centroid.x / cfg.chunk_size)), int(np.floor(poly.centroid.y / cfg.chunk_size)))
-        per_chunk.setdefault(key, []).extend(parts)
+            parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
+                          (vc * 255).astype(np.uint8)))
+        out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts))
         polys.append(poly)
-        count += 1
-    for (i, j), parts in per_chunk.items():
-        # trimesh drops custom vertex attributes when concatenating: rebuild colour + UV
-        # from the parts (concatenation keeps vertex order).
-        uv = np.vstack([p.visual.uv for p in parts])
-        vertex_rgba = np.vstack([p.visual.vertex_attributes["color"] for p in parts])
-        m = trimesh.Trimesh(np.vstack([p.vertices for p in parts]),
-                            np.vstack([p.faces + off for p, off in zip(parts, np.cumsum([0] + [len(p.vertices) for p in parts[:-1]]))]),
-                            process=False)
+    return out, polys, n_shopfronts
+
+
+def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,
+                     out: dict[str, tuple[trimesh.Trimesh, np.ndarray]]) -> int:
+    """Owned buildings moved into the tile frame onto its terrain, chunked. Each chunk node is
+    lifted to a reference height, so the facade data in UV (ground and eave height, see
+    buildings.facade_uv) is relative to the node and stays inside the shader's range."""
+    per_chunk: dict[tuple[int, int], list] = {}
+    for b in buildings:
+        foot = np.column_stack([b.footprint[:, 0], np.full(len(b.footprint), b.base), b.footprint[:, 1]])
+        foot_t = apply(tile.from_w, foot)
+        base_t = float(np.min(tile.terrain.sample(foot_t[:, 0], foot_t[:, 2])))
+        anchor = apply(tile.from_w, np.array([[b.centroid[0], b.base, b.centroid[1]]]))[0]
+        dy = base_t - anchor[1]
+        parts = []
+        for v, f, rgba in b.parts:
+            vt = apply(tile.from_w, v)
+            vt[:, 1] += dy
+            parts.append((vt, f, rgba))
+        key = (int(np.floor(anchor[0] / size)), int(np.floor(anchor[2] / size)))
+        per_chunk.setdefault(key, []).append((base_t, b, parts))
+    for (i, j), items in per_chunk.items():
+        ref = float(np.floor(min(base for base, _, _ in items)))
+        centre = np.array([(i + 0.5) * size, ref, (j + 0.5) * size])
+        verts, faces, rgba, uv, off = [], [], [], [], 0
+        for base_t, b, parts in items:
+            for v, f, c in parts:
+                verts.append(v - centre)
+                faces.append(f + off)
+                rgba.append(c)
+                uv.append(facade_uv(len(v), base_t - ref, b.levels, base_t + b.height - ref))
+                off += len(v)
+        m = trimesh.Trimesh(np.vstack(verts), np.vstack(faces), process=False)
         m.visual = trimesh.visual.TextureVisuals(
-            uv=uv, material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
-        m.visual.vertex_attributes["color"] = vertex_rgba
-        centre = np.array([(i + 0.5) * cfg.chunk_size, 0.0, (j + 0.5) * cfg.chunk_size])
-        m.apply_translation(-centre)
-        scene.add_geometry(m, geom_name=f"buildings_{i}_{j}", transform=trimesh.transformations.translation_matrix(centre))
-    return count, polys, n_shopfronts
+            uv=np.vstack(uv), material=trimesh.visual.material.PBRMaterial(baseColorFactor=[1, 1, 1, 1]))
+        m.visual.vertex_attributes["color"] = np.vstack(rgba)
+        out[f"buildings_{i}_{j}"] = (m, centre)
+    return sum(len(v) for v in per_chunk.values())
 
 
-def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
+def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
     """Trees (single, rows, woods) and land-use polygons for the ground-cover classes."""
     trees = []
     ground: list[tuple[str, Polygon]] = []
 
     def to_poly(ring_lonlat):
         lo, la = np.array(ring_lonlat).T
-        x, z = to_tile(lo, la)
+        x, z = to_w(lo, la)
         return np.column_stack([x, z])
 
     # Areas (closed ways and multipolygons) for land use and woods.
@@ -462,9 +654,9 @@ def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
                 if len(hc) >= 4:
                     holes.append(to_poly(hc))
             poly = Polygon(to_poly(coords), holes).buffer(0)
-            if poly.is_empty or not poly.intersects(tile_box):
+            if poly.is_empty or not poly.intersects(region_box):
                 continue
-            poly = poly.intersection(tile_box)
+            poly = poly.intersection(region_box)
             ground.append((cls, poly))
             if cls in ("forest", "wood"):
                 trees += fill_wood(a.orig_id(), poly, a.tags, blocked)
@@ -473,8 +665,8 @@ def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
     mapped = []
     for obj in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if obj.is_node() and obj.tags.get("natural") == "tree" and obj.location.valid():
-            x, z = to_tile(obj.location.lon, obj.location.lat)
-            if tile_box.contains(shapely.Point(float(x), float(z))):
+            x, z = to_w(obj.location.lon, obj.location.lat)
+            if region_box.contains(shapely.Point(float(x), float(z))):
                 rng = random.Random(obj.id)
                 kind = max(tree_kind(obj.tags), 0)
                 mapped.append(Tree(float(x), float(z), tree_height(obj.tags, rng, kind), kind))
@@ -483,15 +675,13 @@ def _vegetation(cfg: TileConfig, to_tile, tile_box, blocked):
             if len(coords) >= 2:
                 line = to_poly(coords)
                 mapped += [t for t in tree_row(obj.id, line, obj.tags)
-                           if tile_box.contains(shapely.Point(t.x, t.z))]
+                           if region_box.contains(shapely.Point(t.x, t.z))]
     return trees + clear_of(mapped, blocked), ground
 
 
-LAMP_RECORD = 13  # floats per lamp in lamps.bin
-
-
-def _street_lights(cfg: TileConfig, to_tile, tile_box, terrain: Terrain, profiles, lit_by_way, buildings):
-    """Lamp records: head x,y,z, heading, kind, anchor A x,y,z,is_pole, anchor B x,y,z,is_pole.
+def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles, lit_by_way, buildings):
+    """Lamp records in the working frame: head x,y,z, heading, kind, anchor A x,y,z,is_pole,
+    anchor B x,y,z,is_pole; plus each lamp's foot (x, ground y, z) it stands on.
 
     Mapped lamps (highway=street_lamp) are masts at their real position; lit roads get
     generated lamps: cable-suspended over the road where the regional style says so and
@@ -504,9 +694,9 @@ def _street_lights(cfg: TileConfig, to_tile, tile_box, terrain: Terrain, profile
     for n in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE):
         if n.tags.get("highway") != "street_lamp" or not n.location.valid():
             continue
-        x, z = to_tile(n.location.lon, n.location.lat)
+        x, z = to_w(n.location.lon, n.location.lat)
         p = shapely.Point(float(x), float(z))
-        if not tile_box.contains(p):
+        if not region_box.contains(p):
             continue
         heading = 0.0
         if roads_union is not None:
@@ -529,13 +719,12 @@ def _street_lights(cfg: TileConfig, to_tile, tile_box, terrain: Terrain, profile
             hx = np.array([[l.x, l.z] for l in hanging])
             masts = [m for m in masts if np.min(np.hypot(hx[:, 0] - m.x, hx[:, 1] - m.z)) > style.suspended_spacing * 0.7]
         generated += hanging + masts
-    lamps = mapped + drop_near_mapped(generated, mapped)
-
-    records = []
-    for l in lamps:
-        if not tile_box.contains(shapely.Point(l.x, l.z)):
-            continue
-        ground = float(terrain.sample(l.x, l.z)) + ROAD_LIFT
+    lamps = [l for l in mapped + drop_near_mapped(generated, mapped) if region_box.contains(shapely.Point(l.x, l.z))]
+    if not lamps:
+        return np.zeros((0, LAMP_RECORD)), np.zeros((0, 3))
+    grounds = surf.sample(np.array([l.x for l in lamps]), np.array([l.z for l in lamps])) + ROAD_LIFT
+    records, feet = [], []
+    for l, ground in zip(lamps, grounds.tolist()):
         if l.kind == MAST:
             arm = np.array([-np.sin(l.heading), -np.cos(l.heading)]) * 1.6
             head = (l.x + arm[0], ground + l.height - 0.15, l.z + arm[1])
@@ -545,68 +734,148 @@ def _street_lights(cfg: TileConfig, to_tile, tile_box, terrain: Terrain, profile
             (ax, az, apole), (bx, bz, bpole) = l.anchors
             records.append([*head, l.heading, l.kind, ax, head[1] + 0.4, az, float(apole),
                             bx, head[1] + 0.4, bz, float(bpole)])
-    return records
+        feet.append([l.x, ground, l.z])
+    return np.array(records, float), np.array(feet, float)
 
 
-def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Progress | None = None) -> dict:
+def _heading_in(m: np.ndarray, heading: np.ndarray) -> np.ndarray:
+    """Headings (rad about +y; forward = (-sin, -cos) in x, z) moved into another frame."""
+    d = np.column_stack([-np.sin(heading), np.zeros_like(heading), -np.cos(heading)]) @ m[:3, :3].T
+    return np.arctan2(-d[:, 0], -d[:, 2])
+
+
+def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.ndarray], list[int]]]:
+    """Split a route polyline (working frame, (n, 3)) where it crosses a tile edge.
+
+    Returns pieces (owner, points, source index per point for attributes such as the lane
+    offset); the split point (found by bisection to OWNER_TOLERANCE) ends one piece and starts
+    the next. Raises ValueError if the route leaves the region."""
+    own = owners(pts)
+    if (own < 0).any():
+        raise ValueError("the route leaves the region; build a region that covers the whole line")
+    pieces = [(int(own[0]), [pts[0]], [0])]
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        while True:
+            cur = pieces[-1][0]
+            if int(owners(b[None])[0]) == cur:
+                break
+            lo, hi = a, b  # owner(lo) == cur != owner(hi)
+            while np.linalg.norm(hi - lo) > OWNER_TOLERANCE:
+                mid = (lo + hi) / 2
+                if int(owners(mid[None])[0]) == cur:
+                    lo = mid
+                else:
+                    hi = mid
+            p = (lo + hi) / 2
+            nxt = int(owners(hi[None])[0])
+            if nxt < 0:
+                raise ValueError("the route leaves the region; build a region that covers the whole line")
+            pieces[-1][1].append(p)
+            pieces[-1][2].append(i)
+            pieces.append((nxt, [p], [i]))
+            a = hi
+        pieces[-1][1].append(b)
+        pieces[-1][2].append(i + 1)
+    return [(o, p, s) for o, p, s in pieces if len(p) >= 2]
+
+
+def _part(out_dir: Path, tile: TileId, name: str, raw: bytes) -> dict:
+    """Write one part as a single zstd frame; its manifest entry."""
+    blob = zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_content_size=True).compress(raw)
+    d = out_dir / str(tile.z) / str(tile.x) / str(tile.y)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.zst").write_bytes(blob)
+    return {"file": f"{name}.zst", "sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob), "raw_size": len(raw)}
+
+
+def _r(v, nd: int = 3):
+    """Round floats (and nested lists) for JSON."""
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [_r(x, nd) for x in v]
+    return round(float(v), nd)
+
+
+def region_tiles_for_routes(routes: list[Route], zoom: int = 14, buffer: int = 1) -> list[TileId]:
+    """All tiles touched by the bounding box of the routes, plus `buffer` rings around them."""
+    from .grid import tiles_covering
+    b = (min(r.bounds()[0] for r in routes), min(r.bounds()[1] for r in routes),
+         max(r.bounds()[2] for r in routes), max(r.bounds()[3] for r in routes))
+    return tiles_covering(b, zoom, buffer)
+
+
+def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: Progress | None = None) -> dict:
+    """Build every tile of the region into `out_dir` (`manifest.json` + `<z>/<x>/<y>/<part>.zst`)."""
     say = progress or (lambda _m: None)
+    if not routes:
+        raise ValueError("a region needs at least one route (for the spawn point)")
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    min_lon, min_lat, max_lon, max_lat = cfg.bounds
-    c_lon, c_lat = (min_lon + max_lon) / 2, (min_lat + max_lat) / 2
-    frame = EnuFrame(c_lon, c_lat)
+    tiles_ids = sorted(set(cfg.tiles))
     dem = ElevationModel(cfg.dem)
-
-    def to_tile(lon, lat):
-        enu = frame.to_enu(lon, lat)
-        return enu[..., 0], -enu[..., 1]  # Godot x, z
-
-    # Tile rectangle in the local frame, snapped to the terrain spacing.
-    corners_x, corners_z = to_tile([min_lon, max_lon, min_lon, max_lon], [min_lat, min_lat, max_lat, max_lat])
-    s = cfg.terrain_spacing
-    min_x = math.ceil(max(corners_x[0], corners_x[2]) / s) * s
-    max_x = math.floor(min(corners_x[1], corners_x[3]) / s) * s
-    min_z = math.ceil(max(corners_z[2], corners_z[3]) / s) * s
-    max_z = math.floor(min(corners_z[0], corners_z[1]) / s) * s
-
-    say("terrain: sampling elevation model")
-    xs = np.arange(min_x, max_x + s / 2, s)
-    zs = np.arange(min_z, max_z + s / 2, s)
-    gx, gz = np.meshgrid(xs, zs)
-    lon, lat, _ = frame.to_geodetic(np.stack([gx, -gz, np.zeros_like(gx)], axis=-1))
-    lon_f, lat_f = lon.ravel(), lat.ravel()
-    heights = dem.sample(lon_f, lat_f).reshape(gx.shape)  # absolute (orthometric) for now
-    covered = dem.covered(lon_f, lat_f).reshape(gx.shape)
-    covered_fraction = float(covered.mean())
-    uncovered_fraction = 1.0 - covered_fraction
-    if not covered.any() or covered_fraction < cfg.min_dem_coverage:
+    try:
+        geoid = Geoid(cfg.geoid)
+    except BaseException:
         dem.close()
-        raise DemCoverageError(
-            f"elevation model has no data for part of the tile (DEM covers only {covered_fraction * 100:.1f}% "
-            f"of it; the rest lies outside the raster or is nodata). Use a larger DEM or lower min_dem_coverage "
-            f"to fill the gap with the nearest valid height")
-    if uncovered_fraction > 0.0:
-        # Documented fallback: copy the height of the nearest covered terrain cell.
-        _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)
-        heights = heights[ri, ci]
-        say(f"warning: {uncovered_fraction * 100:.1f}% of the tile lies outside the elevation model "
-            f"(or on nodata); filled with the nearest valid height")
-    if dem.covered(c_lon, c_lat)[0]:
-        base_height = float(dem.sample(c_lon, c_lat)[0])
-    else:  # centre in a gap: use the (filled) height of the grid cell nearest to it
-        base_height = float(heights[np.abs(zs).argmin(), np.abs(xs).argmin()])
-    dem.close()  # all elevation samples taken
-    heights = heights - base_height
-    terrain = Terrain(heights.astype(np.float32), s, min_x, min_z)
-    scene = trimesh.Scene()
+        raise
+    try:
+        return _build(cfg, tiles_ids, routes, out, dem, geoid, say)
+    finally:
+        dem.close()
+        geoid.close()
+
+
+def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
+           geoid: Geoid, say: Progress) -> dict:
+    west = min(t.bounds()[0] for t in tile_ids)
+    south = min(t.bounds()[1] for t in tile_ids)
+    east = max(t.bounds()[2] for t in tile_ids)
+    north = max(t.bounds()[3] for t in tile_ids)
+    work = EnuFrame((west + east) / 2, (south + north) / 2, 0.0)
+    owners = _Owners(work, tile_ids)
+
+    # Reference ellipsoidal height: horizontal positions are projected at it, and it seeds the
+    # search for the ground along each vertical.
+    probe_lon, probe_lat = np.meshgrid(np.linspace(west, east, 9), np.linspace(south, north, 9))
+    probe_lon, probe_lat = probe_lon.ravel(), probe_lat.ravel()
+    ok = dem.covered(probe_lon, probe_lat) & geoid.covered(probe_lon, probe_lat)
+    if not ok.any():
+        raise DemCoverageError("the elevation model (or the geoid model) has no data for the region")
+    h_ref = float(np.round(np.median(dem.sample(probe_lon[ok], probe_lat[ok]) +
+                                     geoid.undulation(probe_lon[ok], probe_lat[ok]))))
+    surf = Surface(work, dem, geoid, h_ref)
+
+    def to_w(lon, lat):
+        p = work.to_godot(lon, lat, h_ref)
+        return p[..., 0], p[..., 2]
+
+    say(f"region: {len(tile_ids)} tiles, zoom {tile_ids[0].z}")
+    half = cfg.samples // 2
+    tiles: list[_Tile] = []
+    extent = []
+    for tid in tile_ids:
+        f = tid.frame()
+        corners = f.to_godot(*np.array(tid.corners()).T)[:, [0, 2]]
+        e = float(np.abs(corners).max())
+        s = math.ceil(e / (half - 1) * 1e4) / 1e4  # covers the tile plus >= 1 sample on every side
+        t = _Tile(tid, f, godot_transform(work, f), godot_transform(f, work), corners, s)
+        tiles.append(t)
+        g = half * s
+        extent.append(apply(t.to_w, np.array([[-g, h_ref, -g], [g, h_ref, -g], [g, h_ref, g], [-g, h_ref, g]])))
+    extent = np.vstack(extent)
+    min_x, min_z = extent[:, 0].min() - 60.0, extent[:, 2].min() - 60.0
+    max_x, max_z = extent[:, 0].max() + 60.0, extent[:, 2].max() + 60.0
+    region_box = box(min_x, min_z, max_x, max_z)
+    quads_w = [Polygon(apply(t.to_w, np.column_stack([t.corners[:, 0], np.full(4, h_ref), t.corners[:, 1]]))[:, [0, 2]])
+               for t in tiles]
 
     say("roads")
-    near = box(min_x - 50, min_z - 50, max_x + 50, max_z + 50)
     road_meta = []
     carriageway, sidewalks, kerbs, markings = _MeshBucket(), _MeshBucket(), _MeshBucket(), _MeshBucket()
+    paths = _MeshBucket()  # draped onto each tile's own terrain when distributed
+    path_lift: list[np.ndarray] = []
     drivable: list[tuple[NetWay, RoadProfile]] = []
     lit_by_way: dict[int, bool] = {}
-    paths: list[tuple[np.ndarray, float, bool, bool]] = []
+    path_ways: list[tuple[np.ndarray, float, bool, bool]] = []
     crossings: set[int] = set()
     unmarked: set[int] = set()
     signals: set[int] = set()
@@ -634,29 +903,28 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         if len(nodes) < 2:
             continue
         ids, lo, la = zip(*nodes)
-        x, z = to_tile(np.array(lo), np.array(la))
+        x, z = to_w(np.array(lo), np.array(la))
         xz = np.column_stack([x, z])
-        if not LineString(xz).intersects(near):
+        if not LineString(xz).intersects(region_box):
             continue
         is_bridge = tags.get("bridge") not in (None, "no")
         if prof is not None:
             drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge), prof))
             lit_by_way[w.id] = is_lit(tags)
-            road_meta.append({"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
-                              "width": round(prof.width, 2), "lanes": prof.lanes, "oneway": prof.oneway,
-                              "bridge": is_bridge})
+            road_meta.append((LineString(xz), {"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
+                                               "width": round(prof.width, 2), "lanes": prof.lanes,
+                                               "oneway": prof.oneway, "bridge": is_bridge}))
         else:
-            paths.append((xz, pw, tags.get("footway") == "sidewalk", is_bridge))
+            path_ways.append((xz, pw, tags.get("footway") == "sidewalk", is_bridge))
 
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
-    say("road network: profiles and terrain shaping")
-    net = RoadNetwork([nw for nw, _ in drivable], terrain, ROAD_LIFT)
+    say("road network: profiles")
+    net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT)
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
     lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge) for nw, prof, pts, ys in profiles]
     layout = build_junctions(lines, crossings - unmarked, signals)
-    carve(terrain, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge] +
-          layout.carve_lines(), ROAD_LIFT)
-    carve_under_bridges(terrain, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if nw.bridge])
+    carve_lines = [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge] + layout.carve_lines()
+    bridge_lines = [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if nw.bridge]
     for li, ln in enumerate(lines):
         c = _centreline_from(ln.pts, ln.ys)
         if c is None:
@@ -668,126 +936,290 @@ def build_tile(cfg: TileConfig, routes: list[Route], out_dir: str, progress: Pro
         f"{len(layout.stop_lines)} stop lines")
     _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings)
     _add_junction_caps(profiles, layout.joins, carriageway)
-    for xz, pw, raised, is_bridge in paths:
+    for xz, pw, raised, is_bridge in path_ways:
         # Separately mapped sidewalks are raised like a kerb; other paths sit on the ground.
-        c = _centreline(xz, pw / 2, terrain, ROAD_LIFT - 0.02, (xz[0], xz[-1]) if is_bridge else None)
-        if c:
+        lift = ROAD_LIFT - 0.02 + (KERB_HEIGHT if raised else 0.0)
+        c = _centreline(xz, pw / 2, surf, ROAD_LIFT - 0.02, (xz[0], xz[-1]) if is_bridge else None)
+        if c is None:
+            continue
+        if is_bridge:  # bridges span straight between their ends
             sidewalks.add(_strip(c, -pw / 2, pw / 2, KERB_HEIGHT if raised else 0.0))
+        else:
+            g = _strip(c, -pw / 2, pw / 2, KERB_HEIGHT if raised else 0.0)
+            paths.add(g)
+            path_lift.append(np.full(len(g[0]), lift))
 
-    # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps, stops)
-    # stands on exactly the heights the game decodes.
-    q, h_offset, h_step = heightfield.encode(terrain.h)
-    terrain.h = heightfield.decode(q, h_offset, h_step)
-    terrain_path = out / "terrain.bin"
-    terrain_path.write_bytes(heightfield.pack(q))
+    say("terrain: sampling the elevation model per tile")
+    carve_box = _lines_bbox(carve_lines)
+    bridge_box = _lines_bbox(bridge_lines)
+    reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
+    axis = (np.arange(cfg.samples) - half)
+    for t in tiles:
+        s = t.spacing
+        gx, gz = np.meshgrid(axis * s, axis * s)
+        tsurf = Surface(t.frame, dem, geoid, h_ref)
+        heights, covered = tsurf.heights(gx, gz)
+        t.covered_fraction = float(covered.mean())
+        if not covered.any() or t.covered_fraction < cfg.min_dem_coverage:
+            raise DemCoverageError(
+                f"tile {t.id}: elevation (or geoid) model has no data for part of the tile (it covers only "
+                f"{t.covered_fraction * 100:.1f}% of it; the rest lies outside the raster or is nodata). Use a "
+                f"larger DEM or lower min_dem_coverage to fill the gap with the nearest valid height")
+        if t.covered_fraction < 1.0:
+            # Documented fallback: copy the height of the nearest covered grid sample.
+            _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)
+            heights = heights[ri, ci]
+            say(f"warning: {(1 - t.covered_fraction) * 100:.1f}% of tile {t.id} lies outside the elevation model "
+                f"(or on nodata); filled with the nearest valid height")
+        t.terrain = Terrain(heights, s, -half * s, -half * s)
+        g = half * s + reach
+        corners_w = apply(t.to_w, np.array([[-g, h_ref, -g], [g, h_ref, -g], [g, h_ref, g], [-g, h_ref, g]]))
+        lo, hi = corners_w[:, [0, 2]].min(axis=0), corners_w[:, [0, 2]].max(axis=0)
+
+        def near(bb):
+            return np.nonzero((bb[:, 0] <= hi[0]) & (bb[:, 2] >= lo[0]) & (bb[:, 1] <= hi[1]) & (bb[:, 3] >= lo[1]))[0] \
+                if len(bb) else []
+
+        def moved(ls):
+            res = []
+            for p, ys, hw in ls:
+                q = apply(t.from_w, np.column_stack([p[:, 0], ys, p[:, 1]]))
+                res.append((q[:, [0, 2]], q[:, 1], hw))
+            return res
+
+        carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
+        carve_under_bridges(t.terrain, moved([bridge_lines[k] for k in near(bridge_box)]))
+        # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
+        # stops) stands on exactly the heights the game decodes.
+        q, t.offset, t.step = heightfield.encode(t.terrain.h)
+        t.terrain.h = heightfield.decode(q, t.offset, t.step)
+        t.stats["terrain"] = heightfield.residual_bytes(q)
 
     say("buildings")
-    road_lines = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]) if profiles else None
-    n_buildings, building_polys, n_shopfronts = _add_buildings(cfg, terrain, to_tile, box(min_x, min_z, max_x, max_z),
-                                                               scene, road_lines)
+    road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]) if profiles else None
+    buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union)
 
     say("vegetation and ground cover")
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable] +
                                 building_polys)
-    trees, ground_areas = _vegetation(cfg, to_tile, box(min_x, min_z, max_x, max_z), blocked)
-    gc_x, gc_z = groundcover_axis(min_x, max_x), groundcover_axis(min_z, max_z)
-    cover = rasterize_ground(ground_areas, *np.meshgrid(gc_x, gc_z))
-    cover_path = out / "groundcover.bin"
-    cover.tofile(cover_path)
-    tree_arr = np.array([[t.x, float(terrain.sample(t.x, t.z)), t.z, t.height, t.kind] for t in trees],
-                        dtype="<f4").reshape(-1, 5)
-    trees_path = out / "trees.bin"
-    tree_arr.tofile(trees_path)
+    trees, ground_areas = _vegetation(cfg, to_w, region_box, blocked)
+    tree_arr = np.array([[tr.x, tr.z, tr.height, tr.kind] for tr in trees], float).reshape(-1, 4)
+    tree_pos = np.column_stack([tree_arr[:, 0], surf.sample(tree_arr[:, 0], tree_arr[:, 1]), tree_arr[:, 1]]) \
+        if len(tree_arr) else np.zeros((0, 3))
+    tree_owner = owners(tree_pos)
 
     say("street lights")
-    lamps = _street_lights(cfg, to_tile, box(min_x, min_z, max_x, max_z), terrain, profiles, lit_by_way,
-                           shapely.union_all(building_polys) if building_polys else None)
-    heads = np.array([[l[0], l[1], l[2]] for l in lamps], dtype=float).reshape(-1, 3)
-    light = (lambda verts: bake_light(np.asarray(verts), heads)) if len(heads) else None
-    lamps_path = out / "lamps.bin"
-    np.array(lamps, dtype="<f4").reshape(-1, LAMP_RECORD).tofile(lamps_path)
+    lamp_rec, lamp_feet = _street_lights(cfg, to_w, region_box, surf, profiles, lit_by_way,
+                                         shapely.union_all(building_polys) if building_polys else None)
+    lamp_owner = owners(lamp_feet)
+    heads = lamp_rec[:, 0:3]
+    light = (lambda verts: bake_light(np.asarray(verts), heads)) if len(heads) else (lambda verts: np.zeros(len(verts)))
 
-    say("road meshes (with baked street light)")
+    say("stops and routes")
+    stop_w: dict[int, tuple[str, np.ndarray, int]] = {}
+    for r in routes:
+        for st in r.stops:
+            if st.osm_id not in stop_w:
+                x, z = to_w(st.lon, st.lat)
+                p = np.array([float(x), float(surf.sample(x, z)), float(z)])
+                stop_w[st.osm_id] = (st.name, p, int(owners(p[None])[0]))
+    route_pieces: dict[int, list[dict]] = {i: [] for i in range(len(tiles))}
+    lines_meta = []
+    spawn = None
+    for ri, r in enumerate(routes):
+        lo, la = np.array(r.points).T
+        x, z = to_w(lo, la)
+        pw = np.column_stack([x, surf.sample(x, z), z])
+        pieces = _split_route(pw, owners)
+        # Every point (also each split point) gets ONE position: on the terrain of the tile
+        # that holds the piece starting there, so both pieces carry the identical vertex.
+        placed = []
+        for k, (o, pts, src) in enumerate(pieces):
+            p = tiles[o].ground(np.array(pts), ROAD_LIFT)
+            pw_k = apply(tiles[o].to_w, p)
+            if k > 0:
+                pw_k[0] = placed[-1][1][-1]  # the split point as placed by the previous piece's tile
+            placed.append((o, pw_k, src))
+        offsets = [lane_offset(profile_by_way.get(wid)) for wid in r.point_ways]
+        tiles_of_line = []
+        for k, (o, pw_k, src) in enumerate(placed):
+            pt = apply(tiles[o].from_w, pw_k)
+            route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "piece": k,
+                                    "points": _r(np.round(pt, 3).tolist(), 3),
+                                    "lane_offsets": [round(offsets[i], 2) for i in src]})
+            tiles_of_line.append(str(tiles[o].id))
+        lines_meta.append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name,
+                           "stops": [st.osm_id for st in r.stops if stop_w[st.osm_id][2] >= 0],
+                           "tiles": tiles_of_line})
+        if ri == 0 and r.stops:
+            # Spawn at the first stop of the first route, facing along the route, in the lane.
+            allpts = np.vstack([pw_k if k == 0 else pw_k[1:] for k, (_, pw_k, _) in enumerate(placed)])
+            allsrc = [s for k, (_, _, src) in enumerate(placed) for s in (src if k == 0 else src[1:])]
+            start = stop_w[r.stops[0].osm_id][1]
+            i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
+            j = min(i + 5, len(allpts) - 1)
+            d = allpts[j] - allpts[i]
+            right = np.array([-d[2], 0.0, d[0]]) / max(float(np.hypot(d[0], d[2])), 1e-9)
+            pos = allpts[i] + right * lane_offset(profile_by_way.get(r.point_ways[allsrc[i]])) + np.array([0, 0.3, 0])
+            o = int(owners(pos[None])[0])
+            if o >= 0:
+                m = tiles[o].from_w
+                p = apply(m, pos[None])[0]
+                heading = float(np.degrees(_heading_in(m, np.array([math.atan2(-d[0], -d[2])]))[0]))
+                spawn = {"tile": str(tiles[o].id), "position": _r(p.tolist(), 3), "heading_deg": round(heading, 2)}
+
+    say("meshes and parts")
+    buckets = []
     for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
                                ("sidewalks", sidewalks, [0.62, 0.62, 0.60, 1.0]),
                                ("kerbs", kerbs, [0.70, 0.70, 0.68, 1.0]),
                                ("markings", markings, [0.95, 0.95, 0.95, 1.0])):
-        for key, m, centre in bucket.chunks(rgba, cfg.chunk_size, light):
-            scene.add_geometry(m, geom_name=f"{name}_{key}",
-                               transform=trimesh.transformations.translation_matrix(centre))
+        v, f = _bucket_arrays(bucket)
+        buckets.append((name, rgba, v, f, light(v) if len(v) else np.zeros(0), owners(v[f].mean(axis=1)) if len(f) else np.zeros(0, int)))
+    pv, pf = _bucket_arrays(paths)
+    p_lift = np.concatenate(path_lift) if path_lift else np.zeros(0)
+    p_alpha = light(pv) if len(pv) else np.zeros(0)
+    p_owner = owners(pv[pf].mean(axis=1)) if len(pf) else np.zeros(0, int)
+    b_by_owner: dict[int, list[_Building]] = {}
+    for b in buildings:
+        b_by_owner.setdefault(b.owner, []).append(b)
 
-    say("stops and routes")
-    stops = {}
-    for r in routes:
-        for st in r.stops:
-            if st.osm_id not in stops:
-                x, z = to_tile(st.lon, st.lat)
-                stops[st.osm_id] = {"osm_id": st.osm_id, "name": st.name,
-                                    "position": [round(float(x), 2), round(float(terrain.sample(x, z)) + ROAD_LIFT, 2),
-                                                 round(float(z), 2)]}
-    stop_ids = list(stops)
-    route_meta = []
-    for r in routes:
-        lo, la = np.array(r.points).T
-        x, z = to_tile(lo, la)
-        y = terrain.sample(x, z) + ROAD_LIFT
-        # Lateral position of the driving lane centre, right of the OSM centre line (m):
-        # buses use the rightmost lane, whatever the road type.
-        offsets = [round(lane_offset(profile_by_way.get(wid)), 2) for wid in r.point_ways]
-        route_meta.append({
-            "osm_relation": r.relation_id, "ref": r.ref, "name": r.name,
-            "points": np.round(np.column_stack([x, y, z]), 2).tolist(),
-            "lane_offsets": offsets,
-            "stops": [stop_ids.index(st.osm_id) for st in r.stops],
-        })
+    manifest_tiles = {}
+    totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "bytes": 0}
+    for ti, t in enumerate(tiles):
+        nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
+        for name, rgba, v, f, alpha, own in buckets:
+            sel = own == ti
+            if name == "sidewalks" and len(pf):
+                # Paths: drape each cross-section (vertex pairs 2k, 2k+1) flat onto this tile's terrain.
+                used, nf, _ = _select(pv, pf, p_owner == ti)
+                if len(used):
+                    a = apply(t.from_w, pv[used])
+                    b = apply(t.from_w, pv[used ^ 1])
+                    mid = (a + b) / 2
+                    ys = np.maximum.reduce([t.terrain.sample(q[:, 0], q[:, 2]) for q in (a, b, mid)])
+                    a[:, 1] = ys + p_lift[used]
+                    used_s, nf_s, _ = _select(v, f, sel)
+                    va = np.vstack([apply(t.from_w, v[used_s]), a])
+                    fa = np.vstack([nf_s, nf + len(used_s)])
+                    _chunk(name, va, fa, rgba, np.concatenate([alpha[used_s], p_alpha[used]]), cfg.chunk_size, nodes)
+                    continue
+            used, nf, _ = _select(v, f, sel)
+            _chunk(name, apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
+        n_buildings = _building_chunks(b_by_owner.get(ti, []), t, cfg.chunk_size, nodes)
+        if nodes:
+            scene = trimesh.Scene()
+            for key in sorted(nodes):
+                m, centre = nodes[key]
+                scene.add_geometry(m, geom_name=key, node_name=key,
+                                   transform=trimesh.transformations.translation_matrix(centre))
+            glb = scene.export(file_type="glb")
+        else:
+            glb = _empty_glb()
 
-    # Spawn at the first stop of the first route, facing along the route.
-    first = route_meta[0]
-    pts = np.array(first["points"])
-    start = np.array(stops[stop_ids[first["stops"][0]]]["position"])
-    i = int(np.argmin(np.linalg.norm(pts[:, [0, 2]] - start[[0, 2]], axis=1)))
-    j = min(i + 5, len(pts) - 1)
-    d = pts[j] - pts[i]
-    heading = math.degrees(math.atan2(-d[0], -d[2]))  # rotation about +y from -z (Godot forward)
-    # Start in the driving lane, not on the centre line.
-    right = np.array([-d[2], 0.0, d[0]]) / max(float(np.hypot(d[0], d[2])), 1e-9)
-    spawn = pts[i] + right * first["lane_offsets"][i]
+        trees_t = tree_arr[tree_owner == ti]
+        tp = t.ground(tree_pos[tree_owner == ti]) if len(trees_t) else np.zeros((0, 3))
+        tree_bin = np.column_stack([tp, trees_t[:, 2:4]]).astype("<f4") if len(trees_t) else np.zeros((0, 5), "<f4")
 
-    say("writing files")
-    glb_path = out / "meshes.glb"
-    scene.export(glb_path)
-    meta = {
-        "format": "omniabus-tile",
+        lsel = lamp_owner == ti
+        recs = lamp_rec[lsel].copy()
+        if len(recs):
+            feet = apply(t.from_w, lamp_feet[lsel])
+            dy = t.terrain.sample(feet[:, 0], feet[:, 2]) + ROAD_LIFT - feet[:, 1]
+            for k0 in (0, 5, 9):
+                recs[:, k0:k0 + 3] = apply(t.from_w, recs[:, k0:k0 + 3])
+                recs[:, k0 + 1] += dy
+            recs[:, 3] = _heading_in(t.from_w, recs[:, 3])
+        lamp_bin = recs.astype("<f4").reshape(-1, LAMP_RECORD)
+
+        stops = []
+        for osm_id, (sname, p, o) in stop_w.items():
+            if o == ti:
+                q = t.ground(p[None], ROAD_LIFT)[0]
+                stops.append({"osm_id": osm_id, "name": sname, "position": _r(q.tolist(), 2)})
+
+        gc_x = groundcover_axis(t.terrain.min_x, t.terrain.min_x + (cfg.samples - 1) * t.spacing)
+        gc_z = groundcover_axis(t.terrain.min_z, t.terrain.min_z + (cfg.samples - 1) * t.spacing)
+        gx, gz = np.meshgrid(gc_x, gc_z)
+        gw = apply(t.to_w, np.stack([gx, t.terrain.sample(gx, gz), gz], axis=-1).reshape(-1, 3))
+        cover = rasterize_ground(ground_areas, gw[:, 0].reshape(gx.shape), gw[:, 2].reshape(gx.shape))
+
+        quad = quads_w[ti]
+        roads_t = [meta for ls, meta in road_meta if ls.intersects(quad)]
+        o_lon, o_lat = t.id.centre()
+        ecef = np.array(geodetic_to_ecef(o_lon, o_lat, 0.0))
+        g = half * t.spacing
+        meta = {
+            "format": "omniabus-tile",
+            "format_version": FORMAT_VERSION,
+            "id": str(t.id),
+            "name": cfg.name or cfg.region_id,
+            "frame": "enu-v1",
+            "origin": {"lon": o_lon, "lat": o_lat, "h": 0.0, "ecef": [float(v) for v in ecef]},
+            "bounds": {"min_x": round(float(t.corners[:, 0].min()), 3), "max_x": round(float(t.corners[:, 0].max()), 3),
+                       "min_z": round(float(t.corners[:, 1].min()), 3), "max_z": round(float(t.corners[:, 1].max()), 3)},
+            "corners": _r(t.corners.tolist(), 3),
+            "terrain": {"encoding": "int16-le-pred2d", "width": cfg.samples, "depth": cfg.samples,
+                        "spacing": t.spacing, "min_x": -g, "min_z": -g, "offset": t.offset, "step": t.step},
+            "groundcover": {"encoding": "uint8", "width": len(gc_x), "depth": len(gc_z), "spacing": GROUNDCOVER_SPACING,
+                            "min_x": -g, "min_z": -g, "palette": list(GROUND_PALETTE)},
+            "lamps": {"count": int(len(lamp_bin)), "record_floats": LAMP_RECORD,
+                      "encoding": "float32-le head x,y,z, heading, kind (0 mast, 1 suspended), anchor A x,y,z,"
+                                  " is_pole, anchor B x,y,z, is_pole"},
+            "trees": {"encoding": "float32-le x,y,z,height,kind (0 broadleaf, 1 conifer)", "count": int(len(tree_bin))},
+            "roads": roads_t,
+            "stops": stops,
+            "routes": route_pieces[ti],
+        }
+        parts = {
+            "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
+            "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),
+            "groundcover.bin": _part(out, t.id, "groundcover.bin", cover.astype(np.uint8).tobytes()),
+            "meshes.glb": _part(out, t.id, "meshes.glb", glb),
+            "lamps.bin": _part(out, t.id, "lamps.bin", lamp_bin.tobytes()),
+            "trees.bin": _part(out, t.id, "trees.bin", tree_bin.tobytes()),
+        }
+        w_, s_, e_, n_ = t.id.bounds()
+        manifest_tiles[str(t.id)] = {"format_version": FORMAT_VERSION, "min_mesher": MIN_MESHER,
+                                     "origin": {"lon": o_lon, "lat": o_lat}, "bounds_lonlat": [w_, s_, e_, n_],
+                                     "dem_covered_fraction": round(t.covered_fraction, 6), "parts": parts}
+        tri = sum(len(m.faces) for m, _ in nodes.values())
+        totals["triangles"] += tri
+        totals["buildings"] += n_buildings
+        totals["trees"] += len(tree_bin)
+        totals["lamps"] += len(lamp_bin)
+        totals["stops"] += len(stops)
+        totals["bytes"] += sum(p["size"] for p in parts.values())
+        say(f"tile {t.id}: {tri} triangles, {n_buildings} buildings, {len(tree_bin)} trees, {len(lamp_bin)} lamps")
+
+    if spawn is None:
+        raise ValueError("no spawn point: the first route has no stop inside the region")
+    sources = [{"id": "osm", "file": Path(cfg.pbf).name, "sha256": _sha256_file(cfg.pbf),
+                "timestamp": _osm_timestamp(cfg.pbf), "license": "ODbL-1.0"},
+               {"id": "dem", "file": Path(cfg.dem).name, "sha256": _sha256_file(cfg.dem), "license": "CC-BY-4.0"}]
+    attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
+    if isinstance(cfg.geoid, str):
+        sources.append({"id": "geoid", "file": Path(cfg.geoid).name, "sha256": _sha256_file(cfg.geoid),
+                        "license": "CC-BY-4.0"})
+        attribution.append(cfg.geoid_attribution)
+    else:
+        sources.append({"id": "geoid", "constant": float(cfg.geoid)})
+    manifest = {
+        "format": "omniabus-tile-manifest",
         "format_version": FORMAT_VERSION,
-        "id": cfg.tile_id,
-        "name": cfg.name or cfg.tile_id,
-        "origin": {"lon": c_lon, "lat": c_lat, "orthometric_height": round(base_height, 3)},
-        "frame": "flat-enu-v0",
-        "bounds": {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z},
-        "terrain": {"file": "terrain.bin", "encoding": "int16-le-pred2d-zstd", "width": int(terrain.h.shape[1]),
-                    "depth": int(terrain.h.shape[0]),
-                    "spacing": s, "min_x": min_x, "min_z": min_z, "offset": h_offset, "step": h_step,
-                    "sha256": _sha256(terrain_path)},
-        "groundcover": {"file": "groundcover.bin", "encoding": "uint8", "width": len(gc_x), "depth": len(gc_z),
-                        "spacing": GROUNDCOVER_SPACING, "min_x": min_x, "min_z": min_z,
-                        "palette": list(GROUND_PALETTE), "sha256": _sha256(cover_path)},
-        "meshes": {"file": "meshes.glb", "sha256": _sha256(glb_path)},
-        "lamps": {"file": "lamps.bin", "count": int(len(lamps)), "record_floats": LAMP_RECORD,
-                  "encoding": "float32-le head x,y,z, heading, kind (0 mast, 1 suspended), anchor A x,y,z,"
-                              " is_pole, anchor B x,y,z, is_pole", "sha256": _sha256(lamps_path)},
-        "trees": {"file": "trees.bin", "encoding": "float32-le x,y,z,height,kind (0 broadleaf, 1 conifer)",
-                  "count": int(len(tree_arr)), "sha256": _sha256(trees_path)},
-        "roads": road_meta,
-        "stops": [stops[k] for k in stop_ids],
-        "routes": route_meta,
-        "spawn": {"position": [float(spawn[0]), float(spawn[1]) + 0.3, float(spawn[2])],
-                  "heading_deg": round(heading, 2)},
-        "attribution": [
-            "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)",
-            "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
-        ],
+        "id": cfg.region_id,
+        "name": cfg.name or cfg.region_id,
+        "importer": {"name": "omniabus-importer", "version": __version__},
+        "grid": {"scheme": "web-mercator-xyz", "z": tile_ids[0].z},
+        "frame": "enu-v1",
+        "sources": sources,
+        "attribution": attribution,
+        "spawn": spawn,
+        "lines": lines_meta,
+        "tiles": manifest_tiles,
     }
-    (out / "tile.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
-    return {"size_m": (max_x - min_x, max_z - min_z), "terrain": terrain.h.shape, "roads": len(road_meta),
-            "buildings": n_buildings, "shop_buildings": n_shopfronts, "trees": int(len(tree_arr)), "lamps": len(lamps),
-            "stops": len(stops), "dem_uncovered_fraction": uncovered_fraction, "triangles": sum(len(g.faces) for g in scene.geometry.values())}
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return {"tiles": len(tiles), "roads": len(road_meta), "buildings": totals["buildings"],
+            "shop_buildings": n_shopfronts, "trees": totals["trees"], "lamps": totals["lamps"],
+            "stops": totals["stops"], "triangles": totals["triangles"], "bytes": totals["bytes"],
+            "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles)}

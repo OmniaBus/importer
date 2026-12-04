@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import osmium
@@ -52,29 +54,179 @@ class OsmBuilder:
         return str(path)
 
 
-def read_terrain(tile_dir, meta: dict) -> np.ndarray:
-    """Heights (depth, width) from terrain.bin as the tile-0.4 contract describes it, decoded
-    independently of the importer: one zstd frame of int16-le residuals of W + N - NW (mod 2^16)."""
-    t = meta["terrain"] if "terrain" in meta else meta
-    assert t["encoding"] == "int16-le-pred2d-zstd"
-    raw = zstandard.ZstdDecompressor().decompress((tile_dir / t["file"]).read_bytes())
-    res = np.frombuffer(raw, "<i2").reshape(t["depth"], t["width"]).astype(np.int64)
+def read_part(region_dir, key: str, part: str) -> bytes:
+    """Decompressed part `part` of tile `key` ("z/x/y"): one zstd frame with the content size in its header."""
+    blob = (Path(region_dir) / key / f"{part}.zst").read_bytes()
+    assert zstandard.get_frame_parameters(blob).content_size == len(zstandard.ZstdDecompressor().decompress(blob))
+    return zstandard.ZstdDecompressor().decompress(blob)
+
+
+def read_meta(region_dir, key: str) -> dict:
+    return json.loads(read_part(region_dir, key, "tile.json"))
+
+
+def read_terrain(region_dir, key: str, meta: dict) -> np.ndarray:
+    """Heights (depth, width) as the tile-0.7 contract describes them, decoded independently of the
+    importer: int16-le residuals of W + N - NW (mod 2^16), undone row by row."""
+    t = meta["terrain"]
+    assert t["encoding"] == "int16-le-pred2d"
+    res = np.frombuffer(read_part(region_dir, key, "terrain.bin"), "<i2").reshape(t["depth"], t["width"]).astype(np.int64)
     q = np.zeros_like(res)
+    prev = np.zeros(res.shape[1], np.int64)
     for r in range(res.shape[0]):
-        west = 0
-        for c in range(res.shape[1]):
-            north = int(q[r - 1, c]) if r else 0
-            nw = int(q[r - 1, c - 1]) if r and c else 0
-            q[r, c] = (int(res[r, c]) + west + north - nw) % 65536
-            west = int(q[r, c])
+        # q[r, c] - q[r-1, c] = res[r, c] + (q[r, c-1] - q[r-1, c-1]): a running sum along the row.
+        q[r] = (prev + np.cumsum(res[r])) % 65536
+        prev = q[r]
     q = np.where(q >= 32768, q - 65536, q)
     return t["offset"] + q * t["step"]
 
 
-def read_groundcover(tile_dir, meta: dict) -> np.ndarray:
+def read_groundcover(region_dir, key: str, meta: dict) -> np.ndarray:
     g = meta["groundcover"]
     assert g["encoding"] == "uint8"
-    return np.fromfile(tile_dir / g["file"], np.uint8).reshape(g["depth"], g["width"])
+    return np.frombuffer(read_part(region_dir, key, "groundcover.bin"), np.uint8).reshape(g["depth"], g["width"])
+
+
+def bilinear(h: np.ndarray, grid: dict, x: float, z: float) -> float:
+    fx, fz = (x - grid["min_x"]) / grid["spacing"], (z - grid["min_z"]) / grid["spacing"]
+    c, r = min(int(np.floor(fx)), h.shape[1] - 2), min(int(np.floor(fz)), h.shape[0] - 2)
+    assert c >= 0 and r >= 0 and fx <= h.shape[1] - 1 + 1e-6 and fz <= h.shape[0] - 1 + 1e-6, "outside the grid"
+    tx, tz = fx - c, fz - r
+    top = h[r, c] * (1 - tx) + h[r, c + 1] * tx
+    bot = h[r + 1, c] * (1 - tx) + h[r + 1, c + 1] * tx
+    return float(top * (1 - tz) + bot * tz)
+
+
+class RegionView:
+    """All tiles of a built region seen from one frame (default: the fixture town's ENU frame at
+    LON0/LAT0, ellipsoidal height 0), so tests can check positions in town metres."""
+
+    def __init__(self, region_dir, lon: float = LON0, lat: float = LAT0):
+        from omniabus_importer.geo import EnuFrame
+        from omniabus_importer.grid import TileId, godot_transform
+        self.dir = Path(region_dir)
+        self.manifest = json.loads((self.dir / "manifest.json").read_text())
+        self.frame = EnuFrame(lon, lat, 0.0)
+        self.metas = {k: read_meta(self.dir, k) for k in self.manifest["tiles"]}
+        self.to_view = {k: godot_transform(TileId.parse(k).frame(), self.frame) for k in self.metas}
+        self.from_view = {k: np.linalg.inv(m) for k, m in self.to_view.items()}
+        self._terrain = {}
+
+    def _move(self, key, pts):
+        m = self.to_view[key]
+        return np.asarray(pts, float).reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
+
+    def owner(self, x: float, z: float, y: float = 350.0) -> str:
+        from omniabus_importer.grid import tile_xy
+        lon, lat, _ = self.frame.godot_to_geodetic(np.array([x, y, z]))
+        z_ = int(next(iter(self.metas)).split("/")[0])
+        tx, ty = tile_xy(lon, lat, z_)
+        return f"{z_}/{int(tx)}/{int(ty)}"
+
+    def terrain(self, key):
+        if key not in self._terrain:
+            self._terrain[key] = read_terrain(self.dir, key, self.metas[key])
+        return self._terrain[key]
+
+    def height(self, x: float, z: float) -> float:
+        """Ground height at view (x, z), from the terrain of the tile that owns the point."""
+        key = self.owner(x, z)
+        m = self.from_view[key]
+        y = 350.0
+        for _ in range(3):  # the tile's vertical differs from the view's by a tiny angle
+            p = np.array([x, y, z]) @ m[:3, :3].T + m[:3, 3]
+            ht = bilinear(self.terrain(key), self.metas[key]["terrain"], p[0], p[2])
+            q = self._move(key, [p[0], ht, p[2]])[0]
+            y += ht - p[1]
+        return float(q[1])
+
+    def trees(self) -> np.ndarray:
+        out = []
+        for k in self.metas:
+            r = np.frombuffer(read_part(self.dir, k, "trees.bin"), "<f4").reshape(-1, 5).astype(float)
+            if len(r):
+                r[:, :3] = self._move(k, r[:, :3])
+                out.append(r)
+        return np.vstack(out) if out else np.zeros((0, 5))
+
+    def lamps(self) -> np.ndarray:
+        out = []
+        for k in self.metas:
+            r = np.frombuffer(read_part(self.dir, k, "lamps.bin"), "<f4").reshape(-1, 13).astype(float)
+            for c in (0, 5, 9):
+                if len(r):
+                    r[:, c:c + 3] = self._move(k, r[:, c:c + 3])
+            out.append(r)
+        return np.vstack(out)
+
+    def stops(self) -> list[dict]:
+        out = []
+        for k, m in self.metas.items():
+            for s in m["stops"]:
+                out.append({**s, "tile": k, "view": self._move(k, s["position"])[0]})
+        return out
+
+    def roads(self) -> dict[int, dict]:
+        return {r["osm_id"]: r for m in self.metas.values() for r in m["roads"]}
+
+    def scene(self, key):
+        import io
+        import trimesh
+        return trimesh.load(io.BytesIO(read_part(self.dir, key, "meshes.glb")), file_type="glb")
+
+    def vertices(self, prefix: str) -> np.ndarray:
+        """View-space vertices of all meshes whose node name starts with `prefix`, over all tiles."""
+        import trimesh
+        out = []
+        for k in self.metas:
+            if not self.metas[k] or not read_part(self.dir, k, "meshes.glb"):
+                continue
+            sc = self.scene(k)
+            for node in sc.graph.nodes_geometry:
+                if node.startswith(prefix):
+                    tf, geom = sc.graph[node]
+                    out.append(self._move(k, trimesh.transform_points(sc.geometry[geom].vertices, tf)))
+        return np.vstack(out) if out else np.zeros((0, 3))
+
+    def triangles(self, prefix: str) -> np.ndarray:
+        """View-space triangles (n, 3, 3) of all meshes whose node name starts with `prefix`."""
+        import trimesh
+        out = []
+        for k in self.metas:
+            sc = self.scene(k)
+            for node in sc.graph.nodes_geometry:
+                if node.startswith(prefix):
+                    tf, geom = sc.graph[node]
+                    g = sc.geometry[geom]
+                    out.append(self._move(k, trimesh.transform_points(g.vertices, tf))[g.faces])
+        return np.vstack(out) if out else np.zeros((0, 3, 3))
+
+    def faces(self, prefix: str) -> int:
+        n = 0
+        for k in self.metas:
+            sc = self.scene(k)
+            for node in sc.graph.nodes_geometry:
+                if node.startswith(prefix):
+                    n += len(sc.geometry[sc.graph[node][1]].faces)
+        return n
+
+    def cover(self, x: float, z: float) -> str:
+        key = self.owner(x, z)
+        m, meta = self.from_view[key], self.metas[key]
+        p = np.array([x, self.height(x, z), z]) @ m[:3, :3].T + m[:3, 3]
+        g = meta["groundcover"]
+        cover = read_groundcover(self.dir, key, meta)
+        return g["palette"][cover[int(round((p[2] - g["min_z"]) / g["spacing"])), int(round((p[0] - g["min_x"]) / g["spacing"]))]]
+
+
+def build_town_region(pbf: str, dem: str, out, zoom: int = 16, buffer: int = 1, samples: int = 65, geoid=48.0,
+                      progress=None, **kw):
+    """Build the tiles around the fixture line "99" (small heightfields by default, for speed)."""
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import RegionConfig, build_region, region_tiles_for_routes
+    routes = find_routes(pbf, "99")
+    cfg = RegionConfig("town", pbf, dem, region_tiles_for_routes(routes, zoom, buffer), geoid=geoid, samples=samples, **kw)
+    return build_region(cfg, routes, str(out), progress=progress)
 
 
 @pytest.fixture
