@@ -189,3 +189,109 @@ def test_missing_spawn_fails_before_writing_anything(town, flat_dem, tmp_path, m
     with pytest.raises(RegionError, match="no spawn point"):
         build_region(cfg, no_stops, str(tmp_path / "x"))
     assert not written and not (tmp_path / "x").exists()
+
+
+def test_split_tiny_last_piece_and_two_tiny_first_pieces():
+    pts = _route((-100, -50), (0.01, -50))  # ends 1 cm east of the edge
+    pieces = _split_route(pts, OWNERS)
+    assert len(pieces) == 1 and _owner_id(pieces[0][0]) == (70741, 45398)
+    assert np.array_equal(pieces[0][1][-1], pts[-1]) and pieces[0][2][-1] == 1
+    # Starts 1 cm NW of the shared corner: clips two tiles for ~1 cm each before the third.
+    pts = _route((-0.007, -0.007), (0.007, 0.007), (80, 80))
+    pieces = _split_route(pts, OWNERS)
+    assert len(pieces) == 1 and _owner_id(pieces[0][0]) == (70742, 45399)
+    assert np.array_equal(pieces[0][1][0], pts[0]) and np.array_equal(pieces[0][1][-1], pts[-1])
+
+
+def test_source_location_edge_cases():
+    assert _source("d", "https://h/a.tif;jsessionid=S?x=1", "x")["url"] == "https://h/a.tif"
+    assert _source("d", "/vsicurl?url=https%3A%2F%2Fu%3Ap%40h%2Fa.tif%3Ftoken%3D1&use_head=no", "x")["url"] == \
+        "/vsicurl?url=https://h/a.tif"
+    assert _source("d", "https://h:notaport/a.tif", "x")["url"] == "https://"
+    with pytest.raises(RegionError, match="cannot read"):
+        _source("d", "/nonexistent/x.pbf", "x")
+
+
+def test_tile_cap_is_checked_before_creating_tiles(town):
+    from omniabus_importer.grid import tiles_covering
+    with pytest.raises(ValueError, match="more than the limit"):
+        tiles_covering((9.0, 46.0, 17.0, 49.0), 17, 8, max_tiles=64)
+    routes = find_routes(town, "99")
+    with pytest.raises(RegionError, match="more than the limit"):
+        region_tiles_for_routes(routes, Z, 8, max_tiles=10)
+
+
+def test_spawn_falls_back_to_the_next_route_with_a_stop(town, flat_dem, tmp_path):
+    cfg, routes = _cfg(town, flat_dem)
+    first = routes[0].__class__(**{**routes[0].__dict__, "stops": [], "relation_id": 1})
+    build_region(cfg, [first, *routes], str(tmp_path / "o"))
+    m = json.loads((tmp_path / "o" / "manifest.json").read_text())
+    assert m["spawn"]["tile"] in m["tiles"] and m["lines"][0]["stops"] == []
+
+
+def test_refuses_a_directory_with_a_foreign_manifest(town, flat_dem, tmp_path):
+    cfg, routes = _cfg(town, flat_dem)
+    out = tmp_path / "app"
+    out.mkdir()
+    (out / "manifest.json").write_text('{"name": "my web app"}')
+    (out / "index.html").write_text("<html></html>")
+    with pytest.raises(RegionError, match="not a region directory"):
+        build_region(cfg, routes, str(out))
+    assert (out / "index.html").exists()
+
+
+def test_out_as_dot_and_as_symlink(town, flat_dem, tmp_path, monkeypatch):
+    cfg, routes = _cfg(town, flat_dem)
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    build_region(cfg, routes, ".")
+    assert (here / "manifest.json").is_file()
+    target = tmp_path / "target"
+    link = tmp_path / "link"
+    build_region(cfg, routes, str(target))
+    link.symlink_to(target)
+    build_region(cfg, routes, str(link))
+    assert link.is_symlink() and (target / "manifest.json").is_file()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+
+
+def test_swap_failure_rolls_back_and_stale_dirs_are_removed(town, flat_dem, tmp_path, monkeypatch):
+    import pathlib
+    cfg, routes = _cfg(town, flat_dem)
+    out = tmp_path / "o" / "region"
+    build_region(cfg, routes, str(out))
+    before = (out / "manifest.json").read_bytes()
+    stale = out.parent / ".region.partial-999999999"  # a build that was killed
+    stale.mkdir()
+    real = pathlib.Path.rename
+
+    def flaky(self, target):
+        if self.name.startswith(".region.partial-"):
+            raise OSError("disk on fire")
+        return real(self, target)
+    monkeypatch.setattr(pathlib.Path, "rename", flaky)
+    with pytest.raises(OSError, match="disk on fire"):
+        build_region(cfg, routes, str(out))
+    assert (out / "manifest.json").read_bytes() == before
+    assert sorted(p.name for p in out.parent.iterdir()) == ["region"]
+
+
+def test_cli_reports_input_errors_without_traceback(town, flat_dem, tmp_path, capsys):
+    from omniabus_importer.cli import main
+    base = ["build-region", "--pbf", town, "--ref", "99", "--id", "t", "--zoom", "17", "--buffer-tiles", "0"]
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "x.txt").write_text("x")
+    cases = [
+        ([*base, "--dem", flat_dem, "--geoid-constant", "0", "--out", str(foreign)], "not a region directory"),
+        ([*base, "--dem", str(tmp_path / "missing.tif"), "--geoid-constant", "0", "--out", str(tmp_path / "a")],
+         "elevation model"),
+        ([*base, "--dem", flat_dem, "--geoid", str(tmp_path / "missing.tif"), "--out", str(tmp_path / "b")],
+         "geoid model"),
+        ([*base, "--dem", flat_dem, "--geoid-constant", "nan", "--out", str(tmp_path / "c")], "geoid model"),
+    ]
+    for argv, msg in cases:
+        assert main(argv) == 2, argv
+        err = capsys.readouterr().err
+        assert "error:" in err and msg in err and "Traceback" not in err

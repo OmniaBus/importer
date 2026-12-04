@@ -82,9 +82,11 @@ def tile_xy(lon, lat, z: int) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
-def tiles_covering(bbox: tuple[float, float, float, float], z: int, buffer: int = 0) -> list[TileId]:
+def tiles_covering(bbox: tuple[float, float, float, float], z: int, buffer: int = 0,
+                   max_tiles: int | None = None) -> list[TileId]:
     """All tiles of zoom `z` that intersect the lon/lat box (min_lon, min_lat, max_lon, max_lat),
-    plus `buffer` rings of neighbours, sorted by (x, y)."""
+    plus `buffer` rings of neighbours, sorted by (x, y). Raises ValueError (before creating any)
+    if there would be more than `max_tiles`."""
     min_lon, min_lat, max_lon, max_lat = bbox
     if not (min_lon <= max_lon and min_lat <= max_lat):
         raise ValueError(f"empty bounding box {bbox}")
@@ -95,6 +97,8 @@ def tiles_covering(bbox: tuple[float, float, float, float], z: int, buffer: int 
     n = 1 << z
     xs = range(max(x0 - buffer, 0), min(x1 + buffer, n - 1) + 1)
     ys = range(max(y0 - buffer, 0), min(y1 + buffer, n - 1) + 1)
+    if max_tiles is not None and len(xs) * len(ys) > max_tiles:
+        raise ValueError(f"the region has {len(xs) * len(ys)} tiles, more than the limit of {max_tiles}")
     return [TileId(z, x, y) for x in xs for y in ys]
 
 

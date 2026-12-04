@@ -34,10 +34,11 @@ import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import numpy as np
 import osmium
+import rasterio.errors
 import shapely
 import shapely.ops
 import trimesh
@@ -417,20 +418,35 @@ def _source(source_id: str, path: str, license_: str) -> dict:
     paths (/vsicurl/..., URLs) only scheme, host and path — no user info, query or fragment
     (they may hold credentials) — as hashing would mean downloading the whole file."""
     if path.startswith("/vsi") or "://" in path:
-        prefix, sep, url = path.partition("://")
-        if sep:
-            scheme = prefix.rsplit("/", 1)[-1]
-            prefix = prefix[:len(prefix) - len(scheme)]
-            u = urlsplit(f"{scheme}://{url}")
-            host = u.hostname or ""
-            netloc = f"[{host}]" if ":" in host else host
-            if u.port is not None:
-                netloc += f":{u.port}"
-            clean = prefix + urlunsplit((u.scheme, netloc, u.path, "", ""))
-        else:
-            clean = path.split("?", 1)[0]
-        return {"id": source_id, "url": clean, "license": license_}
-    return {"id": source_id, "file": Path(path).name, "sha256": _sha256_file(path), "license": license_}
+        return {"id": source_id, "url": _clean_location(path), "license": license_}
+    try:
+        digest = _sha256_file(path)
+    except OSError as e:
+        raise RegionError(f"cannot read {path}: {e}") from e
+    return {"id": source_id, "file": Path(path).name, "sha256": digest, "license": license_}
+
+
+def _clean_location(path: str) -> str:
+    """`path` with user info, query, fragment and ;params removed (also nested: /vsicurl?url=...)."""
+    head, q, query = path.partition("?")
+    if q and head.startswith("/vsi") and "://" not in head:
+        # GDAL's option form /vsicurl?url=<encoded url>&...: keep only the (cleaned) url option.
+        url = parse_qs(query).get("url", [""])[0]
+        return head + ("?url=" + _clean_location(url) if url else "")
+    prefix, sep, rest = path.partition("://")
+    if not sep:
+        return path.split("?", 1)[0].split("#", 1)[0].split(";", 1)[0]
+    scheme = prefix.rsplit("/", 1)[-1]
+    prefix = prefix[:len(prefix) - len(scheme)]
+    try:
+        u = urlsplit(f"{scheme}://{rest}")
+        host, port = u.hostname or "", u.port
+    except ValueError:  # malformed (e.g. a bad port): keep nothing but the scheme
+        return f"{prefix}{scheme}://"
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    return prefix + urlunsplit((u.scheme, netloc, u.path.split(";", 1)[0], "", ""))
 
 
 def _osm_timestamp(pbf: str) -> str | None:
@@ -799,7 +815,7 @@ def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.nd
         a, b = pts[i], pts[i + 1]
         while True:
             cur = pieces[-1][0]
-            if int(owners(b[None])[0]) == cur:
+            if int(own[i + 1]) == cur:
                 break
             lo, hi = a, b  # owner(lo) == cur != owner(hi)
             while np.linalg.norm(hi - lo) > OWNER_TOLERANCE:
@@ -855,12 +871,17 @@ def _r(v, nd: int = 3):
     return round(float(v), nd)
 
 
-def region_tiles_for_routes(routes: list[Route], zoom: int = 14, buffer: int = 1) -> list[TileId]:
-    """All tiles touched by the bounding box of the routes, plus `buffer` rings around them."""
+def region_tiles_for_routes(routes: list[Route], zoom: int = 14, buffer: int = 1,
+                            max_tiles: int | None = MAX_TILES) -> list[TileId]:
+    """All tiles touched by the bounding box of the routes, plus `buffer` rings around them.
+    Raises RegionError if that would be more than `max_tiles` (None = no limit)."""
     from .grid import tiles_covering
     b = (min(r.bounds()[0] for r in routes), min(r.bounds()[1] for r in routes),
          max(r.bounds()[2] for r in routes), max(r.bounds()[3] for r in routes))
-    return tiles_covering(b, zoom, buffer)
+    try:
+        return tiles_covering(b, zoom, buffer, max_tiles)
+    except ValueError as e:
+        raise RegionError(str(e)) from e
 
 
 def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: Progress | None = None) -> dict:
@@ -868,19 +889,28 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     say = progress or (lambda _m: None)
     if not routes:
         raise RegionError("a region needs at least one route (for the spawn point)")
-    out = Path(out_dir)
-    if out.exists() and (not out.is_dir() or (any(out.iterdir()) and not (out / "manifest.json").is_file())):
+    out = Path(out_dir).resolve()  # also follows a symlink: the region replaces its target
+    if not out.name:
+        raise RegionError(f"{out_dir} cannot be a region directory")
+    if out.exists() and not _is_region_dir(out):
         raise RegionError(f"{out} exists and is not a region directory; refusing to replace it")
     tiles_ids = sorted(set(cfg.tiles))
-    dem = ElevationModel(cfg.dem)
+    try:
+        dem = ElevationModel(cfg.dem)
+    except (OSError, rasterio.errors.RasterioError) as e:
+        raise RegionError(f"cannot open the elevation model {cfg.dem}: {e}") from e
     try:
         geoid = Geoid(cfg.geoid)
+    except (OSError, rasterio.errors.RasterioError, ValueError) as e:
+        dem.close()
+        raise RegionError(f"cannot use the geoid model {cfg.geoid}: {e}") from e
     except BaseException:
         dem.close()
         raise
     # Build next to the target and swap it in at the end, so a failed or smaller rebuild never
     # leaves a manifest that does not match the parts beside it.
     out.parent.mkdir(parents=True, exist_ok=True)
+    _remove_stale_work_dirs(out)
     tmp = out.parent / f".{out.name}.partial-{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
@@ -889,8 +919,12 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
         if out.exists():
             old = out.parent / f".{out.name}.old-{os.getpid()}"
             out.rename(old)
-            tmp.rename(out)
-            shutil.rmtree(old, ignore_errors=True)
+            try:
+                tmp.rename(out)
+            except BaseException:
+                old.rename(out)  # roll back: the previous region stays in place
+                raise
+            shutil.rmtree(old)
         else:
             tmp.rename(out)
         return stats
@@ -900,8 +934,45 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
         geoid.close()
 
 
+def _is_region_dir(path: Path) -> bool:
+    """An empty directory, or one holding an OmniaBus region manifest."""
+    if not path.is_dir() or path.is_symlink():
+        return False
+    if not any(path.iterdir()):
+        return True
+    try:
+        return json.loads((path / "manifest.json").read_text(encoding="utf-8")).get("format") == "omniabus-tile-manifest"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _remove_stale_work_dirs(out: Path) -> None:
+    """Remove .<name>.partial-<pid> / .<name>.old-<pid> dirs left by builds that were killed."""
+    for d in out.parent.glob(f".{out.name}.*-*"):
+        kind, _, pid = d.name[len(out.name) + 2:].rpartition("-")
+        if kind not in ("partial", "old") or not pid.isdigit():
+            continue
+        try:
+            os.kill(int(pid), 0)
+            continue  # that build is still running
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
            geoid: Geoid, say: Progress) -> dict:
+    sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
+    sources[0]["timestamp"] = _osm_timestamp(cfg.pbf)
+    attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
+    if isinstance(cfg.geoid, str):
+        sources.append(_source("geoid", cfg.geoid, "CC-BY-4.0"))
+        attribution.append(cfg.geoid_attribution)
+    else:
+        sources.append({"id": "geoid", "constant": float(cfg.geoid)})
+
     west = min(t.bounds()[0] for t in tile_ids)
     south = min(t.bounds()[1] for t in tile_ids)
     east = max(t.bounds()[2] for t in tile_ids)
@@ -1132,11 +1203,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         lines_meta.append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name,
                            "stops": [st.osm_id for st in r.stops if stop_w[st.osm_id][2] >= 0],
                            "tiles": tiles_of_line})
-        if ri == 0 and r.stops:
-            # Spawn at the first stop of the first route, facing along the route, in the lane.
+        owned_stops = [st for st in r.stops if stop_w[st.osm_id][2] >= 0]
+        if spawn is None and owned_stops:
+            # Spawn at the first stop (inside the region) of the first route that has one, facing
+            # along the route, in the lane.
             allpts = np.vstack([pw_k if k == 0 else pw_k[1:] for k, (_, pw_k, _) in enumerate(placed)])
             allsrc = [s for k, (_, _, src) in enumerate(placed) for s in (src if k == 0 else src[1:])]
-            start = stop_w[r.stops[0].osm_id][1]
+            start = stop_w[owned_stops[0].osm_id][1]
             i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
             j = min(i + 5, len(allpts) - 1)
             d = allpts[j] - allpts[i]
@@ -1150,16 +1223,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 spawn = {"tile": str(tiles[o].id), "position": _r(p.tolist(), 3), "heading_deg": round(heading, 2)}
 
     if spawn is None:
-        raise RegionError("no spawn point: the first route has no stop inside the region")
-    sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
-    sources[0]["timestamp"] = _osm_timestamp(cfg.pbf)
-    attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
-    if isinstance(cfg.geoid, str):
-        sources.append(_source("geoid", cfg.geoid, "CC-BY-4.0"))
-        attribution.append(cfg.geoid_attribution)
-    else:
-        sources.append({"id": "geoid", "constant": float(cfg.geoid)})
-
+        raise RegionError("no spawn point: no route has a stop inside the region")
     say("meshes and parts")
     buckets = []
     for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),

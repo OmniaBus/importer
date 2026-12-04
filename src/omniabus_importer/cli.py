@@ -57,7 +57,7 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     try:
-        tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles)
+        tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
         geoid = args.geoid if args.geoid is not None else args.geoid_constant
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles)
