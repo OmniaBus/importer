@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -549,14 +550,18 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 def build_tracks(data: RailData, ground, roads: list[RoadRef],
                  carriageway: tuple[np.ndarray, np.ndarray] | None = None,
                  paths: list[tuple[np.ndarray, float]] = (),
-                 structure_levels: dict[int, tuple[np.ndarray, np.ndarray]] | None = None) -> RailPlan:
+                 structure_levels: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+                 deck_surface: Callable[[np.ndarray], np.ndarray] | None = None) -> RailPlan:
     """Tracks with beds and heights, switches and level crossings (no overhead line yet).
 
     `ground(x, z)` -> bare-earth height (working frame). `paths`: footways and pedestrian
     streets (centre line (m, 2), width). Trams in streets (beside a road, on a footway or
     pedestrian street, on a square) get a paved bed instead of ballast. `structure_levels`:
     OSM way id -> (points (n, 2), track level (n,)) of rail bridges and tunnels from the
-    structures module (`structures.structure_profiles`)."""
+    structures module (`structures.structure_profiles`). `deck_surface(points)`: the road deck
+    surface height under each point (nan off road decks): a tram on a road bridge that runs
+    beside the carriageways (between them, on the outline) rides on that deck too (cross-pair
+    rule: trams on road bridges sit on the road deck)."""
     plan = RailPlan()
     beds = BedIndex(roads, paths, data.squares, carriageway)
     levels = {}
@@ -585,6 +590,11 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                     next_key -= 1
             tt = w.tags
             bed, road, rys = beds.classify(tt, pts, ground(pts[:, 0], pts[:, 1]))
+            if tt.bridge and deck_surface is not None and w.osm_id not in levels:
+                dy = deck_surface(pts)
+                on = (road == 0) & np.isfinite(dy)
+                rys = np.where(on, dy, rys)
+                bed = np.where(on, EMBEDDED, bed)
             if (tt.bridge or tt.tunnel) and w.osm_id in levels:
                 # The structures module owns bridge and tunnel profiles (cross-pair rule): the
                 # track lies at its level (formation = level - FORMATION_DEPTH).

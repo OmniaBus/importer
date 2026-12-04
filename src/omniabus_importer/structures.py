@@ -838,6 +838,33 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     return decks
 
 
+def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray], np.ndarray]:
+    """points (n, 2) -> deck top under each point on a road (or mixed) deck, nan elsewhere
+    (the highest deck where several overlap)."""
+    road = [d for d in decks if d.carries in (ROAD, MIXED) and len(d.pts) >= 2]
+    lines = [LineString(d.pts) for d in road]
+    polys = []
+    for d in road:
+        nl = left_normals(d.pts)
+        ring = np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]])
+        polys.append(shapely.make_valid(Polygon(ring)))
+    tree = shapely.STRtree(polys) if polys else None
+    cums = [arclength(d.pts) for d in road]
+
+    def sample(pts: np.ndarray) -> np.ndarray:
+        pts = np.asarray(pts, float)
+        out = np.full(len(pts), np.nan)
+        if tree is None or not len(pts):
+            return out
+        geoms = shapely.points(pts)
+        pi, di = tree.query(geoms, predicate="intersects")
+        for p, k in zip(pi.tolist(), di.tolist()):
+            y = float(np.interp(lines[k].project(geoms[p]), cums[k], road[k].y))
+            out[p] = y if np.isnan(out[p]) else max(out[p], y)
+        return out
+    return sample
+
+
 def _mapped_piers(d: Deck, piers: np.ndarray | None) -> list[float]:
     """Stations of the mapped piers under the deck (within its width), if any."""
     if piers is None or not len(piers):

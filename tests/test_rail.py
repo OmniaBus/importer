@@ -627,6 +627,35 @@ def test_tram_on_a_wide_road_bridge_keeps_its_supports(tmp_path, half):
         assert abs(s.foot[2]) <= half + 2.0 + 1.0 + 1e-6  # on the deck (corridor + 1 m)
 
 
+def test_tram_between_the_carriageways_of_a_road_bridge_rides_on_its_deck(tmp_path):
+    """Nibelungenbruecke: the tram tracks run between the two carriageway decks, off both
+    carriageways. They used to fall back to a straight line between ground-track ends anchored in
+    the terrain gap at the bridgehead, 4 m under the deck. They ride on the outline's deck now."""
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram", gauge="900")
+        b.way(11, [2, 3], railway="tram", gauge="900", bridge="yes")
+        b.way(12, [3, 4], railway="tram", gauge="900")
+    valley = lambda x, z: np.where(np.abs(np.asarray(x)) < 120, 280.0, 300.0)  # noqa: E731
+    from conftest import OsmBuilder
+    b = OsmBuilder()
+    build(b)
+    pbf = b.write(tmp_path / "t.osm.pbf")
+    data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0, -(np.asarray(lat) - 48.3) * 111_200.0),
+                     box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
+    xs = np.linspace(-100, 100, 101)
+    roads = [rail.RoadRef(77 + k, np.column_stack([xs, np.full(101, z)]), np.full(101, 300.1), 3.5, True, 4.0)
+             for k, z in enumerate((-8.0, 8.0))]
+    deck = structures.Deck(900, structures.OSM_WAY, structures.BEAM, structures.CONCRETE, structures.MIXED, 1,
+                           np.column_stack([xs, np.full(101, 8.0)]), np.full(101, 300.1), np.full(101, 8.0),
+                           np.full(101, 4.5), np.full(101, 2.0), structures.P_NONE, structures.P_RAILING)
+    plan = rail.build_tracks(data, valley, roads, deck_surface=structures.deck_surface([deck]))
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert (t.bed[5:-5] == rail.EMBEDDED).all()
+    assert np.abs(t.y[5:-5] - 300.1).max() < 0.05, "the rail top is flush with the deck surface"
+
+
 def test_tunnels_below_do_not_block_surface_poles(tmp_path):
     plan = _plan(tmp_path, _tunnel_line)
     clear = rail._Clearance(plan.tracks, [], [])

@@ -1707,7 +1707,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     say("rail: tracks")
     rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
-                                  _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other))
+                                  _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other),
+                                  structures.deck_surface(decks))
     rail_lines = rail_plan.carve_lines()
     # Footways near the tracks keep their ground (they are draped on it, not carved).
     rail_zone = rail_plan.footprint(margin=8.0)
