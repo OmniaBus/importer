@@ -1,0 +1,55 @@
+"""CLI for the line catalogue (ADR 0017 §1): `catalogue-scan` and `catalogue`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from .catalogue import CatalogueError, build_catalogue, write_catalogue
+from .catalogue_scan import DEFAULT_MODES, ScanError, read_scan, scan_extract, write_scan
+
+
+def _progress(m: str) -> None:
+    print(m, file=sys.stderr)
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    scan = scan_extract(args.pbf, modes=args.modes, progress=_progress)
+    write_scan(scan, args.out)
+    print(f"wrote {args.out}: {len(scan['routes'])} routes, {len(scan['masters'])} route masters, "
+          f"{len(scan['places'])} stops, {len(scan['regions'])} admin regions")
+    return 0
+
+
+def _cmd_catalogue(args: argparse.Namespace) -> int:
+    try:
+        scans = [read_scan(p) for p in args.scan or []]
+        scans += [scan_extract(p, modes=args.modes, progress=_progress) for p in args.pbf or []]
+        cat = build_catalogue(scans, snapshot=args.snapshot, fallback_cc=args.country)
+    except (CatalogueError, ScanError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    write_catalogue(cat, args.out)
+    print(f"catalogue {cat.snapshot} -> {args.out}: {cat.line_count} lines")
+    for c in cat.countries:
+        print(f"  {c['cc']} {c['name'] or '?'}: {c['lines']} lines, {c['size']} bytes zstd "
+              f"({c['raw_size']} raw) {c['file']}")
+    return 0
+
+
+def register(sub) -> None:
+    p = sub.add_parser("catalogue-scan", help="scan one OSM extract for the line catalogue (first pass)")
+    p.add_argument("--pbf", required=True, help="OpenStreetMap extract (.osm.pbf)")
+    p.add_argument("--out", required=True, help="scan file to write (.scan.json.zst)")
+    p.add_argument("--modes", nargs="+", default=list(DEFAULT_MODES), help="route modes (default: bus trolleybus)")
+    p.set_defaults(func=_cmd_scan)
+
+    p = sub.add_parser("catalogue", help="build the line catalogue from extracts and/or scans (ADR 0017)")
+    p.add_argument("--pbf", nargs="+", help="OSM extracts of one snapshot (scanned in-process)")
+    p.add_argument("--scan", nargs="+", help="scan files written by catalogue-scan")
+    p.add_argument("--out", required=True, help="output directory (= CDN prefix catalogue/<major>/)")
+    p.add_argument("--snapshot", help="OSM snapshot id; default: replication timestamp of the extracts")
+    p.add_argument("--country", default="ZZ",
+                   help="country code for stops outside every complete country boundary (default ZZ = unknown)")
+    p.add_argument("--modes", nargs="+", default=list(DEFAULT_MODES), help="route modes for --pbf")
+    p.set_defaults(func=_cmd_catalogue)
