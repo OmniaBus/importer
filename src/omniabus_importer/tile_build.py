@@ -61,7 +61,7 @@ from shapely.geometry import LineString, Polygon, box
 from . import __version__, heightfield, objects, rail
 from . import structures
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_passage,
-                        is_shop_poi, passage_for_way, shopfront_faces)
+                        is_shop_poi, passage_for_way, passage_wall_faces, shopfront_faces)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
@@ -674,7 +674,7 @@ class _Building:
     base: float  # y of the base in the working frame
     height: float
     levels: int
-    parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4)), working frame
+    parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4), blind (n,) bool), working frame
 
 
 def _passage(w, to_w, region_box, bus: bool):
@@ -781,8 +781,11 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 fronts = shopfront_faces(part, roads, poly.boundary if through else None)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
+            blind = np.zeros(len(part.vertices), bool)
+            if through and not is_roof:
+                blind[part.faces[passage_wall_faces(part, poly.boundary)].ravel()] = True
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
-                          (vc * 255).astype(np.uint8)))
+                          (vc * 255).astype(np.uint8), blind))
         out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts))
         polys.append(poly)
     return out, polys, n_shopfronts
@@ -801,10 +804,10 @@ def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,
         anchor = apply(tile.from_w, np.array([[b.centroid[0], b.base, b.centroid[1]]]))[0]
         dy = base_t - anchor[1]
         parts = []
-        for v, f, rgba in b.parts:
+        for v, f, rgba, blind in b.parts:
             vt = apply(tile.from_w, v)
             vt[:, 1] += dy
-            parts.append((vt, f, rgba))
+            parts.append((vt, f, rgba, blind))
         key = (int(np.floor(anchor[0] / size)), int(np.floor(anchor[2] / size)))
         per_chunk.setdefault(key, []).append((base_t, b, parts))
     for (i, j), items in per_chunk.items():
@@ -812,11 +815,11 @@ def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,
         centre = np.array([(i + 0.5) * size, ref, (j + 0.5) * size])
         verts, faces, rgba, uv, off = [], [], [], [], 0
         for base_t, b, parts in items:
-            for v, f, c in parts:
+            for v, f, c, blind in parts:
                 verts.append(v - centre)
                 faces.append(f + off)
                 rgba.append(c)
-                uv.append(facade_uv(len(v), base_t - ref, b.levels, base_t + b.height - ref))
+                uv.append(facade_uv(len(v), base_t - ref, b.levels, base_t + b.height - ref, blind))
                 off += len(v)
         m = trimesh.Trimesh(np.vstack(verts), np.vstack(faces), process=False)
         m.visual = trimesh.visual.TextureVisuals(

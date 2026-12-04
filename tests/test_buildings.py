@@ -4,7 +4,8 @@ from shapely.geometry import Polygon
 from shapely.geometry import LineString
 
 from omniabus_importer.buildings import (Passage, building_mesh, building_spec, colours, facade_uv, is_passage,
-                                        is_shop_poi, passage_clearance, passage_for_way, shopfront_faces)
+                                        is_shop_poi, passage_clearance, passage_for_way, passage_wall_faces,
+                                        shopfront_faces)
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -50,6 +51,10 @@ def test_levels_and_facade_uv():
     assert np.allclose(uv[0], [5762.5, 277.5])
     levels, rest = divmod(uv[0, 0], 1000.0)
     assert levels == 5 and np.isclose(rest - 500.0, 262.5)
+    # Blind walls (passage sides): eave at the ground height, so the shader draws no window row.
+    uv = facade_uv(3, 262.5, 5, 277.5, blind=np.array([False, True, False]))
+    assert np.allclose(uv[:, 1], [277.5, 262.5, 277.5])
+    assert np.allclose(uv[:, 0], 5762.5)
 
 
 def test_shop_fronts_only_on_the_road_side():
@@ -229,3 +234,18 @@ def test_passage_ending_on_a_wall_vertex_leaves_no_sliver_of_wall():
     walls, _ = building_mesh(spec, base=0.0, passages=[Passage(1, line, 1.75, 3.5, 0.0)])
     d = np.array([8.39, 6.22]) / np.hypot(8.39, 6.22)
     assert _hits(walls, [-12.05 - 8 * d[0], 1.5, -10.12 - 8 * d[1]], [d[0], 0, d[1]]) == [], "open at both ends"
+
+
+def test_passage_side_walls_are_blind_and_the_facades_are_not():
+    walls = _block([_passage()])
+    blind = passage_wall_faces(walls, BLOCK.boundary)
+    centres = walls.triangles_center
+    assert blind.any()
+    # Side walls at z = 6 +- 1.5 inside the building; the outer walls (incl. above the opening) keep windows.
+    assert np.allclose(np.abs(centres[blind][:, 2] - 6.0), 1.5)
+    assert np.all((centres[blind][:, 0] > 0) & (centres[blind][:, 0] < 20))
+    facade = (np.abs(walls.face_normals[:, 1]) < 0.3) & ~blind
+    on_outline = (np.isclose(centres[:, 0], 0) | np.isclose(centres[:, 0], 20)
+                  | np.isclose(centres[:, 2], 0) | np.isclose(centres[:, 2], 12))
+    assert np.all(on_outline[facade])
+    assert not passage_wall_faces(_block(), BLOCK.boundary).any(), "no passage, no blind walls"

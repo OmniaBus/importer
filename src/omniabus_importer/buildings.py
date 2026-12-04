@@ -94,12 +94,18 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
     return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))))
 
 
-def facade_uv(n_vertices: int, base: float, levels: int, eave: float) -> np.ndarray:
+def facade_uv(n_vertices: int, base: float, levels: int, eave: float,
+              blind: np.ndarray | None = None) -> np.ndarray:
     """Per-vertex facade data for the game's building shader, stored as UV:
     u = levels * 1000 + (base + 500), v = eave height (absolute metres).
     The shader derives storey height = (eave - base) / levels and lays out window rows
-    from the ground floor up; nothing above the eave (gables) gets windows."""
-    return np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
+    from the ground floor up; nothing above the eave (gables) gets windows.
+    `blind` (per-vertex mask): plain walls without windows or cornice, e.g. inside a passage.
+    Their eave is put at the ground height, so no storey row lies below it."""
+    uv = np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
+    if blind is not None:
+        uv[blind, 1] = base
+    return uv
 
 
 def _gable_rise(rect: Polygon) -> float:
@@ -300,6 +306,17 @@ def is_shop_poi(tags) -> bool:
     return "shop" in tags or tags.get("amenity") in SHOP_AMENITIES
 
 
+def _on_outline(walls: trimesh.Trimesh, outline) -> np.ndarray:
+    """Boolean mask of faces lying on `outline` (the footprint's boundary, tile frame (x, z))."""
+    return shapely.distance(shapely.points(walls.triangles_center[:, [0, 2]]), outline) < 1e-3
+
+
+def passage_wall_faces(walls: trimesh.Trimesh, outline) -> np.ndarray:
+    """Boolean mask of the side walls of passages: vertical faces off the footprint's boundary
+    (outer ring and courtyards). They get no windows (facade_uv `blind`)."""
+    return (np.abs(walls.face_normals[:, 1]) < 0.3) & ~_on_outline(walls, outline)
+
+
 def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     """Boolean mask of wall faces that face a road (shop fronts).
 
@@ -323,5 +340,5 @@ def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     toward = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d / np.maximum(dist[:, None], 1e-9))
     mask[idx] = (dist < SHOPFRONT_ROAD_DISTANCE) & (toward > 0.4)
     if outline is not None:
-        mask &= shapely.distance(shapely.points(centres[:, [0, 2]]), outline) < 1e-3
+        mask &= _on_outline(walls, outline)
     return mask
