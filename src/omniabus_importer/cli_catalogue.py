@@ -18,7 +18,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     scan = scan_extract(args.pbf, modes=args.modes, progress=_progress)
     write_scan(scan, args.out)
     print(f"wrote {args.out}: {len(scan['routes'])} routes, {len(scan['masters'])} route masters, "
-          f"{len(scan['places'])} stops, {len(scan['regions'])} admin regions")
+          f"{len(scan['places'])} stops, {len(scan['regions'])} admin regions "
+          f"({len(scan['skipped_regions'])} boundaries not closed, skipped)")
     return 0
 
 

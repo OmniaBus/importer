@@ -148,7 +148,11 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
             lines[obj.id] = [(n.lon, n.lat) for n in nodes]
 
     say(f"{pbf_path}: admin regions for {len(places)} stops")
-    regions, stop_regions = _locate(places, boundaries, lines)
+    regions, stop_regions, skipped = _locate(places, boundaries, lines)
+    if skipped:
+        top = [f"{name or '?'} (r{rid}, level {level})" for rid, level, name in skipped if level <= 4]
+        say(f"{pbf_path}: {len(skipped)} admin boundaries are not closed in this extract and were skipped"
+            + (f"; country/state level: {', '.join(top)}" if top else ""))
     return {
         "format": SCAN_FORMAT, "version": SCAN_VERSION, "modes": sorted(modes),
         "snapshot": snapshot_of(pbf_path),
@@ -158,6 +162,7 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
         "places": dict(sorted(places.items())),
         "regions": {str(k): v for k, v in sorted(regions.items())},
         "place_regions": dict(sorted(stop_regions.items())),
+        "skipped_regions": skipped,
     }
 
 
@@ -184,13 +189,16 @@ def _polygon(b: dict, lines: dict[int, list]) -> shapely.Geometry | None:
 
 
 def _locate(places: dict[str, dict], boundaries: dict[int, dict], lines: dict[int, list]):
-    """Admin regions (relation ids) containing each stop place."""
-    rids, polys = [], []
+    """Admin regions (relation ids) containing each stop place, and the boundaries that could
+    not be assembled ([relation id, level, name], e.g. cut by the extract)."""
+    rids, polys, skipped = [], [], []
     for rid, b in sorted(boundaries.items()):
         poly = _polygon(b, lines)
         if poly is not None:
             rids.append(rid)
             polys.append(poly)
+        else:
+            skipped.append([rid, b["level"], b["names"].get("name", "")])
     regions = {rid: {"level": boundaries[rid]["level"], "cc": boundaries[rid]["cc"],
                      "names": boundaries[rid]["names"]} for rid in rids}
     keys = sorted(places)
@@ -203,7 +211,8 @@ def _locate(places: dict[str, dict], boundaries: dict[int, dict], lines: dict[in
             found[keys[p]].append(rids[t])
     used = {r for v in found.values() for r in v}
     return ({r: regions[r] for r in used},
-            {k: sorted(v, key=lambda r: (regions[r]["level"], r)) for k, v in found.items() if v})
+            {k: sorted(v, key=lambda r: (regions[r]["level"], r)) for k, v in found.items() if v},
+            skipped)
 
 
 _SCAN_KEYS = ("routes", "masters", "ways", "places", "regions", "place_regions")

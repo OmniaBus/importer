@@ -457,6 +457,10 @@ def test_boundary_with_dangling_way_is_rejected(tmp_path):
     line_osm(b)
     scan = scan_extract(b.write(tmp_path / "d.osm.pbf"))
     assert "9800" not in scan["regions"] and "9000" in scan["regions"]
+    assert scan["skipped_regions"] == [[9800, 4, "Broken"]]
+    messages = []
+    scan_extract(str(tmp_path / "d.osm.pbf"), progress=messages.append)
+    assert any("1 admin boundaries are not closed" in m and "Broken (r9800, level 4)" in m for m in messages)
 
 
 def test_lone_route_clustering_is_transitive():

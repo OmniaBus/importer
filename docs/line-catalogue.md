@@ -35,7 +35,8 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
 1. **Scan** (per extract): `type=route` relations of the wanted modes with their full member
    lists, `type=route_master` relations, the member ways (node ids + positions) and stop /
    platform members that exist in the extract, and the admin boundaries (levels 2–8) that
-   contain each stop. Boundaries whose rings are not closed in this extract are skipped.
+   contain each stop. Boundaries whose rings are not closed in this extract are skipped;
+   the scan lists them (`skipped_regions`) and reports them, naming country and state levels.
 2. **Union** of all scans by relation, way and node id. A country extract keeps only the parts
    of a cross-border relation that lie inside it; after the union the line is whole again. A
    stop present in two extracts keeps the more detailed region path. If two extracts carry
