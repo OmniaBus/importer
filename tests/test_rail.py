@@ -458,16 +458,39 @@ def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
         assert t.y[len(t.y) // 2] < portal - 5
 
 
-def test_path_crossing_rails_are_flush_with_the_path(tmp_path):
+def test_path_crossing_pins_only_flat_beds(tmp_path):
+    """Grass/paved tracks are flush with a crossing footway; ballasted lines keep their profile."""
     def build(b):
         b.node(1, -100, 0)
         b.node(2, 0, 0, railway="crossing")
         b.node(3, 100, 0)
-        b.way(10, [1, 2, 3], railway="rail")
+        b.way(10, [1, 2, 3], railway="tram", surface="grass")
+        b.node(4, -100, 50)
+        b.node(5, 0, 50, railway="crossing")
+        b.node(6, 100, 50)
+        b.way(11, [4, 5, 6], railway="rail")
     plan = _plan(tmp_path, build)
-    t = plan.tracks[0]
-    i = int(np.nonzero(t.keys == 2)[0][0])
-    assert t.y[i] == pytest.approx(300.0 + rail.PATH_SURFACE_LIFT)
+    grass = next(t for t in plan.tracks if t.way.osm_id == 10)
+    assert grass.y[int(np.nonzero(grass.keys == 2)[0][0])] == pytest.approx(300.0 + rail.PATH_SURFACE_LIFT)
+    ballast = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert ballast.y == pytest.approx(300.0 + rail.LIFT[rail.BALLAST])
+
+
+def test_parallel_ways_join_copy_by_copy(tmp_path):
+    """tracks=2 on all three ways: the copies continue into the tunnel without a step."""
+    def build(b):
+        for i, x in enumerate((-300, -200, 200, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram", gauge="900", tracks="2")
+        b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", tracks="2")
+        b.way(12, [4, 3], railway="tram", gauge="900", tracks="2")  # reversed: copies swap sides
+    plan = _plan(tmp_path, build)
+    portal = 300.0 + rail.LIFT[rail.BALLAST]
+    for t in (t for t in plan.tracks if t.way.osm_id == 11):
+        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
+        assert t.y[len(t.y) // 2] < portal - 5
+    for t in (t for t in plan.tracks if t.way.osm_id in (10, 12)):
+        assert t.y == pytest.approx(portal, abs=0.2)
 
 
 def test_bridge_masts_stand_on_the_deck(tmp_path):
@@ -486,6 +509,36 @@ def test_bridge_masts_stand_on_the_deck(tmp_path):
         assert s.attach[1] - s.foot[1] == pytest.approx(rail.CONTACT_HEIGHT["rail"] + rail.FORMATION_DEPTH, abs=0.01)
     for s in plan.supports:
         assert s.foot[1] < s.attach[1] - 1.0  # never a foot above the wire
+
+
+def test_bridge_masts_keep_clear_of_the_other_track(tmp_path):
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="rail", electrified="contact_line", tracks="2")
+        b.way(11, [2, 3], railway="rail", electrified="contact_line", bridge="yes", tracks="2")
+        b.way(12, [3, 4], railway="rail", electrified="contact_line", tracks="2")
+    valley = lambda x, z: np.where(np.abs(np.asarray(x)) < 90, 280.0, 300.0)  # noqa: E731
+    plan = _plan(tmp_path, build, valley)
+    rail.place_overhead(plan, [], [], valley)
+    lines = [t.pts for t in plan.tracks]
+    from shapely.geometry import LineString, Point
+    on_deck = [s for s in plan.supports if s.on_deck]
+    assert on_deck
+    for s in on_deck:
+        d = min(LineString(p).distance(Point(s.foot[[0, 2]])) for p in lines)
+        assert d >= rail.TRACK_CLEARANCE["rail"] - 1e-6
+
+
+def test_carve_agrees_across_a_tile_seam():
+    """Two tiles sharing the column x = 0 carve it identically, whichever holds the track."""
+    a = Terrain(np.full((41, 41), 30.0, np.float32), 1.0, -40.0, -20.0)  # x -40..0
+    b = Terrain(np.full((41, 41), 30.0, np.float32), 1.0, 0.0, -20.0)  # x 0..40
+    pts = np.column_stack([np.full(41, -8.0), np.linspace(-20, 20, 41)])  # track 8 m west of the seam
+    for t in (a, b):
+        rail.carve(t, [(pts, np.full(41, 20.0), 2.0)])
+    assert a.h[:, -1] == pytest.approx(b.h[:, 0])
+    assert a.h[20, -1] < 30.0  # the seam lies on the slope
 
 
 def test_carve_blend_is_capped():

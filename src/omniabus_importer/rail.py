@@ -46,8 +46,8 @@ GRASS_SURFACES = {"grass", "grass_paver"}
 DEFAULT_GAUGE = 1435
 MIN_GAUGE, MAX_GAUGE = 300, 2000
 
-DENSIFY = 2.0
-MAX_BLEND = 12.0  # m, longest slope of a carved bed (tile_build widens its search by this)  # m between track points
+DENSIFY = 2.0  # m between track points
+MAX_BLEND = 12.0  # m, longest slope of a carved bed (tile_build widens its search by this)
 SMOOTH_ITERATIONS = 100  # Laplacian steps over the track graph (~20 m smoothing at 2 m spacing)
 LIFT = {BALLAST: 0.35, GRASS: 0.05, PAVED: 0.05}  # m, rail top above the bare-earth model
 FORMATION_DEPTH = 0.65  # m, ballast formation below the rail top (contract)
@@ -78,6 +78,7 @@ TRACK_CLEARANCE = {"rail": 2.2, "tram": 1.6}  # m, pole to any track centreline
 MAX_SPAN_REACH = 25.0  # m, span poles stand at most this far from their track
 WALL_REACH = 12.0  # m, trams hang their wire from house walls this close (style rule)
 POLE_TOP = {"rail": 2.0, "tram": 0.8}  # m, pole top above the contact wire
+DECK_REACH = 12.0  # m, farthest pole position from the track on a bridge deck
 WALL_ANCHOR_ABOVE = 0.5  # m, wall rosette above the contact wire
 END_GAP = 5.0  # m, no support closer than this to the end of a wire
 
@@ -543,6 +544,7 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
             if n_tr > 1:  # parallel copies hang on the OSM end nodes (heights, tunnel portals)
                 t.links = [(0, int(osm_keys[0])), (len(pts) - 1, int(osm_keys[-1]))]
             plan.tracks.append(t)
+    _link_parallel_ends(plan.tracks)
     _pin_path_crossings(plan.tracks, data, ground)
     _solve_heights(plan.tracks, ground)
     for t in plan.tracks:
@@ -582,14 +584,44 @@ def _pieces(t: Track) -> list[Piece]:
 PATH_SURFACE_LIFT = 0.08  # m, footways are draped this far above the ground (tile_build: ROAD_LIFT - 0.02)
 
 
+def _link_parallel_ends(tracks: list[Track]) -> None:
+    """Consecutive tracks=N ways meet copy by copy: at each OSM end node, copy ends on the
+    same side of the line at the same lateral offset (0.5 m buckets, signed against one
+    reference direction through the node) get an edge between them."""
+    ends: dict[int, list[tuple[Track, int]]] = {}
+    for t in tracks:
+        if t.way.tags.tracks > 1:
+            for i, k in t.links:
+                ends.setdefault(k, []).append((t, i))
+    for node, group in sorted(ends.items()):
+        if len(group) < 2:
+            continue
+        centre = np.mean([t.pts[i] for t, i in group], axis=0)
+        t0, i0 = group[0]
+        ref = t0.pts[1] - t0.pts[0] if i0 == 0 else t0.pts[-1] - t0.pts[-2]
+        ref = ref / max(float(np.hypot(*ref)), 1e-9)
+        buckets: dict[int, tuple[Track, int]] = {}
+        for t, i in group:
+            v = t.pts[i] - centre
+            side = int(round((ref[0] * v[1] - ref[1] * v[0]) / 0.5))
+            if side in buckets:
+                bt, bi = buckets[side]
+                t.links.append((i, int(bt.keys[bi])))
+                bt.links.append((bi, int(t.keys[i])))  # both ways: either side may be the tunnel
+            else:
+                buckets[side] = (t, i)
+
+
 def _pin_path_crossings(tracks: list[Track], data: RailData, ground) -> None:
-    """Rails at a footway crossing (railway=crossing|tram_crossing) lie flush with the path,
-    which is draped on the (uncarved) ground: pin their height there."""
+    """Rails on a grass/paved bed at a footway crossing (railway=crossing|tram_crossing) lie
+    flush with the path, which is draped on the (uncarved) ground: pin their height there.
+    Ballasted lines keep their smooth profile (the footway ramps up to the rail top; pinning
+    would sag the line by ~0.3 m over +-25 m)."""
     nodes = {k for k, nd in data.nodes.items() if CROSSING_KINDS.get(nd.railway) == 1}
     if not nodes:
         return
     for t in tracks:
-        for i in np.nonzero(np.isin(t.keys, list(nodes)) & np.isnan(t.y))[0].tolist():
+        for i in np.nonzero(np.isin(t.keys, list(nodes)) & np.isnan(t.y) & np.isin(t.bed, [GRASS, PAVED]))[0].tolist():
             t.y[i] = float(ground(t.pts[i:i + 1, 0], t.pts[i:i + 1, 1])[0]) + PATH_SURFACE_LIFT
 
 
@@ -959,14 +991,20 @@ def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_
     sides = (-lv, lv)  # right of the track first
     top = POLE_TOP[sys_]
     lo, hi = POLE_OFFSET[sys_]
-    if deck is not None:
-        f = c2 - lv * max(bed_half + 0.3, lo)
-        foot = np.array([f[0], centre[1] - deck, f[1]])
-        plan.supports.append(Support(MAST, foot, attach, top, on_deck=True))
-        return len(plan.supports) - 1
-
     def gy(p) -> float:
         return float(ground(np.array([p[0]]), np.array([p[1]]))[0])
+
+    if deck is not None:
+        # On the deck: the same clearance rules (other tracks, carriageways), no ground check;
+        # nothing farther out than DECK_REACH (beyond that the pole would hang off the deck).
+        for o in np.arange(max(lo, bed_half + 0.3), DECK_REACH + 1e-9, 0.25):
+            for side in sides:
+                f = c2 + side * o
+                if clear.free(f, sys_):
+                    plan.supports.append(Support(MAST if o <= hi else SPAN_POLE, np.array([f[0], centre[1] - deck, f[1]]),
+                                                 attach, top, on_deck=True))
+                    return len(plan.supports) - 1
+        return -1
 
     def ok(p) -> bool:
         return clear.free(p, sys_) and gy(p) < attach[1] - 1.0
@@ -1185,13 +1223,9 @@ def carve(terrain, lines: list[tuple[np.ndarray, np.ndarray, float]], protect: n
     target = np.full(h.shape, np.nan)
     weight = np.zeros(h.shape)
     for pts, ys, half in lines:
-        max_dh = 0.0
-        for (x, z), y in zip(pts, ys):
-            c = int(round((x - terrain.min_x) / s))
-            r = int(round((z - terrain.min_z) / s))
-            if 0 <= r < h.shape[0] and 0 <= c < h.shape[1]:
-                max_dh = max(max_dh, abs(float(orig[r, c]) - float(y)))
-        reach = half + min(max(2 * s, 1.5 * max_dh), MAX_BLEND) + s
+        # The same reach in every tile (the per-cell blend limits the slope), so neighbours
+        # shape their shared overlap samples identically.
+        reach = half + max(MAX_BLEND, 2 * s) + s
         for (x, z), y in zip(pts, ys):
             c0 = max(int(np.floor((x - reach - terrain.min_x) / s)), 0)
             c1 = min(int(np.ceil((x + reach - terrain.min_x) / s)), h.shape[1] - 1)
