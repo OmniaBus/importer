@@ -290,3 +290,25 @@ def test_closed_highway_ways_only_paint_with_area_yes(osm, tmp_path, flat_dem):
     _, view, _ = _build(osm, tmp_path, flat_dem, extra)
     assert view.surface(120, -170) == "paving"  # z = -north
     assert view.surface(120, -230) == "grass"
+
+
+def test_footway_crossing_is_not_meshed_over_the_carriageway(osm, tmp_path, flat_dem):
+    def extra(b):
+        # Zebra footway across the main road (way 101, 6.5 m wide) at x = 150 and a plain path at x = 220.
+        b.node(60, 150, 30)
+        b.node(61, 150, -30)
+        b.way(140, [60, 4, 61], highway="footway", footway="crossing", crossing="zebra")
+        b.node(66, 220, 30)
+        b.node(67, 220, -30)
+        b.way(142, [66, 67], highway="footway")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walk = view.vertices("sidewalks_")
+    for x0 in (150.0, 220.0):
+        col = walk[np.abs(walk[:, 0] - x0) < 1.5]
+        assert len(col) > 0, "the path ends beside the road are still meshed"
+        assert np.all(np.abs(col[:, 2]) >= 3.2), "no path ribbon on the carriageway"
+        assert np.any(col[:, 2] > 3.2) and np.any(col[:, 2] < -3.2)
+    paint = view.vertices("markings_")
+    zebra = paint[(np.abs(paint[:, 0] - 150) <= 1.6) & (np.abs(paint[:, 2]) < 3.3)]
+    assert len(np.unique(np.round(zebra[:, 2], 2))) >= 10, "the zebra paint stays"

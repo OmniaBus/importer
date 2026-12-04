@@ -68,6 +68,7 @@ from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
 from .lighting import bake as bake_light
 from .osm_routes import Route
+from .path_clip import clip_path, drivable_surface, overlap_area
 from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
@@ -1482,7 +1483,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         f"{len(layout.stop_lines)} stop lines")
     _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings)
     _add_junction_caps(profiles, layout.joins, carriageway)
-    for xz, pw, raised, _ in path_ways:
+    # Paths never lie on the carriageway: cut them where they cross a road or a junction.
+    on_road = drivable_surface([(LineString(nw.xz), prof.width) for nw, prof in drivable
+                                if not (nw.bridge or nw.tunnel)], [j.polygon for j in layout.junctions])
+    before = overlap_area(ground_paths, on_road)
+    clipped_ways = [(piece, pw, raised) for xz, pw, raised, _ in path_ways for piece in clip_path(xz, on_road)]
+    after = overlap_area([(xz, pw) for xz, pw, _ in clipped_ways], on_road)
+    say(f"paths: cut at carriageways, {before:.0f} m2 -> {after:.0f} m2 of path ribbon on drivable surface")
+    for xz, pw, raised in clipped_ways:
         # Separately mapped sidewalks are raised like a kerb; other paths sit on the ground.
         lift = ROAD_LIFT - 0.02 + (KERB_HEIGHT if raised else 0.0)
         c = _centreline(xz, pw / 2, surf, ROAD_LIFT - 0.02)
