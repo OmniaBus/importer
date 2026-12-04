@@ -62,7 +62,7 @@ from . import __version__, heightfield, objects, rail
 from . import structures
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_passage,
                         is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
-                        passage_zone, shopfront_faces)
+                        passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
@@ -736,31 +736,52 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
     passage_tree = shapely.STRtree([p.line for p in passages]) if passages else None
     out: list[_Building] = []
     polys: list[Polygon] = []
-    zones: list[tuple[int, Polygon]] = []  # (index in `out`, passage zone) for neighbour walls
     n_shopfronts = 0
-    for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
-        if not w.is_way() or "building" not in w.tags or not w.is_closed():
-            continue
-        coords = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
-        if len(coords) < 4:
-            continue
-        lo, la = np.array(coords).T
-        x, z = to_w(lo, la)
-        poly = Polygon(np.column_stack([x, z]))
-        if not poly.is_valid or not region_box.contains(poly.centroid):
-            continue
+
+    def footprints(cut_only: bool = False):
+        """(way, x, z, polygon, owner, spec, base, passages through it) of every building that is
+        built; `cut_only`: only those a passage runs through."""
+        for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
+            if not w.is_way() or "building" not in w.tags or not w.is_closed():
+                continue
+            coords = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
+            if len(coords) < 4:
+                continue
+            lo, la = np.array(coords).T
+            x, z = to_w(lo, la)
+            poly = Polygon(np.column_stack([x, z]))
+            if not poly.is_valid or not region_box.contains(poly.centroid):
+                continue
+            through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
+                if passage_tree is not None else []
+            if cut_only and not through:
+                continue
+            c = np.array([poly.centroid.x, poly.centroid.y])
+            cy = float(surf.sample(c[0], c[1]))
+            owner = int(owners(np.array([[c[0], cy, c[1]]]))[0])
+            if owner < 0:
+                continue
+            spec = building_spec(w.id, w.tags, poly)
+            if spec is None:
+                continue
+            base = float(np.min(surf.sample(x, z)))
+            through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
+            yield w, x, z, poly, owner, spec, base, through
+
+    # Passage zones first (a pass of their own): a neighbour the passage runs along needs its wall
+    # split at the zone and kept blind there, whichever building comes first in the file.
+    zones: list[tuple[int, tuple[Polygon, LineString]]] = []  # (building way id, (zone, passage line))
+    if passages:
+        for w, _, _, poly, _, spec, base, through in footprints(cut_only=True):
+            zones += [(w.id, zone) for zone in passage_zones(poly, through, base + spec.height)]
+    zone_tree = shapely.STRtree([zone for _, (zone, _) in zones]) if zones else None
+
+    for w, x, z, poly, owner, spec, base, through in footprints():
         c = np.array([poly.centroid.x, poly.centroid.y])
-        cy = float(surf.sample(c[0], c[1]))
-        owner = int(owners(np.array([[c[0], cy, c[1]]]))[0])
-        if owner < 0:
-            continue
-        spec = building_spec(w.id, w.tags, poly)
-        if spec is None:
-            continue
-        base = float(np.min(surf.sample(x, z)))
-        through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
-            if passage_tree is not None else []
-        through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
+        near = [zones[i][1] for i in sorted(zone_tree.query(poly, predicate="intersects"))
+                if zones[i][0] != w.id] if zone_tree is not None else []
+        if near:
+            spec = replace(spec, footprint=split_footprint(spec.footprint, near))
         walls, roof = building_mesh(spec, base, through)
         # Flat shading: no shared vertices between faces, so exported normals are face normals
         # (the game's facade shader lays windows out along them).
@@ -786,36 +807,14 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             blind = np.zeros(len(part.vertices), bool)
             if through and not is_roof:
                 blind[part.faces[passage_wall_faces(part, poly.boundary)].ravel()] = True
+            if near:
+                blind[part.faces[neighbour_passage_faces(part, near)].ravel()] = True
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
                           (vc * 255).astype(np.uint8), blind))
-        for p in through:
-            zone = passage_zone(poly, p)
-            if zone is not None and not zone.is_empty:
-                zones.append((len(out), zone))
         out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts))
         polys.append(poly)
-    _blind_neighbour_walls(out, polys, zones)
     return out, polys, n_shopfronts
 
-
-def _blind_neighbour_walls(out: list[_Building], polys: list[Polygon], zones) -> None:
-    """A passage running along a neighbouring building has that building's wall as a side wall:
-    mark its faces inside the passage blind as well (the cut building's own sides already are)."""
-    if not zones:
-        return
-    tree = shapely.STRtree([z for _, z in zones])
-    for k, (b, poly) in enumerate(zip(out, polys)):
-        near = [zones[i][1] for i in tree.query(poly, predicate="intersects") if zones[i][0] != k]
-        if not near:
-            continue
-        parts = []
-        for v, f, rgba, blind in b.parts:
-            faces = neighbour_passage_faces(trimesh.Trimesh(v, f, process=False), near)
-            if faces.any():
-                blind = blind.copy()
-                blind[f[faces].ravel()] = True
-            parts.append((v, f, rgba, blind))
-        b.parts = parts
 
 
 def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,

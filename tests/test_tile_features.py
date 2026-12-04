@@ -387,10 +387,11 @@ def _blind_wall_centres(view):
 
 
 def test_neighbour_wall_along_a_passage_is_blind(osm, tmp_path, flat_dem):
-    def along(b):  # the passage runs at x = 49 through the house (x 20..50), 1 m from the neighbour (x 50..60)
-        for nid, (dx, dy) in zip((92, 93), ((60, 15), (60, 35))):
+    def along(b):  # the passage runs at x = 49 through the house (x 20..50, north 15..35), 1 m from the
+        # neighbour (x 50..60, north 15..55): its west wall is one segment, longer than the passage
+        for nid, (dx, dy) in zip((92, 93, 94, 95), ((50, 15), (60, 15), (60, 55), (50, 55))):
             b.node(nid, dx, dy)
-        b.way(111, [31, 92, 93, 32, 31], building="yes", **{"building:levels": "3"})
+        b.way(111, [92, 93, 94, 95, 92], building="yes", **{"building:levels": "3"})
         b.node(90, 49, 5)
         b.node(91, 49, 45)
         b.way(130, [90, 91], highway="service", tunnel="building_passage")
@@ -400,8 +401,11 @@ def test_neighbour_wall_along_a_passage_is_blind(osm, tmp_path, flat_dem):
     centres = _blind_wall_centres(view)
     neighbour = centres[np.abs(centres[:, 0] - 50.0) < 0.2]
     assert len(neighbour) > 0, "the neighbour's wall facing into the passage is blind"
-    assert np.all((-neighbour[:, 2] > 15) & (-neighbour[:, 2] < 35))
+    assert np.all((-neighbour[:, 2] > 15) & (-neighbour[:, 2] < 36.1)), "only along the passage (split at the zone)"
     assert not np.any(centres[:, 0] > 50.5), "its other walls keep their windows"
+    walls = _building_mesh_in_town_frame(view)
+    west = walls.triangles_center[(np.abs(walls.triangles_center[:, 0] - 50.0) < 0.2) & (walls.face_normals[:, 0] < -0.9)]
+    assert np.any(-west[:, 2] > 40), "the rest of that wall stays a facade (with windows)"
 
 
 def test_passage_floor_is_taken_inside_the_building_only():

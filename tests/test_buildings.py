@@ -5,7 +5,7 @@ from shapely.geometry import LineString
 
 from omniabus_importer.buildings import (Passage, building_mesh, building_spec, colours, facade_uv, is_passage,
                                         is_shop_poi, passage_clearance, passage_for_way, passage_wall_faces,
-                                        shopfront_faces)
+                                        passage_zones, shopfront_faces, split_footprint)
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -249,3 +249,22 @@ def test_passage_side_walls_are_blind_and_the_facades_are_not():
                   | np.isclose(centres[:, 2], 0) | np.isclose(centres[:, 2], 12))
     assert np.all(on_outline[facade])
     assert not passage_wall_faces(_block(), BLOCK.boundary).any(), "no passage, no blind walls"
+
+
+def test_passage_zones_follow_the_cut():
+    zones = passage_zones(BLOCK, [_passage()], 115.0)
+    assert len(zones) == 1
+    zone, line = zones[0]
+    assert zone.bounds == (-1.0, 4.5, 21.0, 7.5), "the corridor, 1 m past the walls"
+    assert line.equals(_passage().line)
+    assert passage_zones(BLOCK, [_passage()], 102.4) == [], "too low to be cut: no zone"
+    assert passage_zones(BLOCK, [_passage(line=((-3, 30), (23, 30)))], 115.0) == []
+
+
+def test_split_footprint_adds_vertices_at_zone_edges_only():
+    zone = Polygon([(-1, 4), (21, 4), (21, 7), (-1, 7)])
+    split = split_footprint(BLOCK, [(zone, None)])
+    assert np.isclose(split.area, BLOCK.area) and split.equals(BLOCK)
+    added = {tuple(np.round(c, 6)) for c in split.exterior.coords} - {tuple(c) for c in BLOCK.exterior.coords}
+    assert added == {(0.0, 4.0), (0.0, 7.0), (20.0, 4.0), (20.0, 7.0)}
+    assert split_footprint(BLOCK, [(Polygon([(30, 30), (31, 30), (31, 31)]), None)]).equals(BLOCK)
