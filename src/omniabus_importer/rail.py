@@ -590,11 +590,6 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                     next_key -= 1
             tt = w.tags
             bed, road, rys = beds.classify(tt, pts, ground(pts[:, 0], pts[:, 1]))
-            if tt.bridge and deck_surface is not None and w.osm_id not in levels:
-                dy = deck_surface(pts)
-                on = (road == 0) & np.isfinite(dy)
-                rys = np.where(on, dy, rys)
-                bed = np.where(on, EMBEDDED, bed)
             if (tt.bridge or tt.tunnel) and w.osm_id in levels:
                 # The structures module owns bridge and tunnel profiles (cross-pair rule): the
                 # track lies at its level (formation = level - FORMATION_DEPTH).
@@ -602,6 +597,12 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                 d = shapely.line_locate_point(lp, shapely.points(pts))
                 own = road == 0
                 rys = np.where(own, np.interp(d, lcum, ly), rys)
+            if tt.bridge and tt.kind in (TRAM, LIGHT_RAIL) and deck_surface is not None:
+                # A tram beside the carriageways of a road bridge rides on the road deck, flush.
+                dy = deck_surface(pts)
+                on = (road == 0) & np.isfinite(dy)
+                rys = np.where(on, dy, rys)
+                bed = np.where(on, EMBEDDED, bed)
             t = Track(w, c, pts, keys, orig if n_tr == 1 else np.zeros(len(pts), bool), bed, road)
             t.y = rys  # embedded heights now (pinned), the rest after solving
             if n_tr > 1:  # parallel copies hang on the OSM end nodes (heights, tunnel portals)

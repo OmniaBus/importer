@@ -650,10 +650,14 @@ def test_tram_between_the_carriageways_of_a_road_bridge_rides_on_its_deck(tmp_pa
     deck = structures.Deck(900, structures.OSM_WAY, structures.BEAM, structures.CONCRETE, structures.MIXED, 1,
                            np.column_stack([xs, np.full(101, 8.0)]), np.full(101, 300.1), np.full(101, 8.0),
                            np.full(101, 4.5), np.full(101, 2.0), structures.P_NONE, structures.P_RAILING)
-    plan = rail.build_tracks(data, valley, roads, deck_surface=structures.deck_surface([deck]))
-    t = next(t for t in plan.tracks if t.way.osm_id == 11)
-    assert (t.bed[5:-5] == rail.EMBEDDED).all()
-    assert np.abs(t.y[5:-5] - 300.1).max() < 0.05, "the rail top is flush with the deck surface"
+    # With and without a structures profile of its own (a rider on the outline keeps one).
+    straight = {11: (np.array([[-100.0, 0.0], [100.0, 0.0]]), np.array([280.65, 280.65]))}
+    for levels in (None, straight):
+        plan = rail.build_tracks(data, valley, roads, structure_levels=levels,
+                                 deck_surface=structures.deck_surface([deck]))
+        t = next(t for t in plan.tracks if t.way.osm_id == 11)
+        assert (t.bed[5:-5] == rail.EMBEDDED).all()
+        assert np.abs(t.y[5:-5] - 300.1).max() < 0.05, "the rail top is flush with the deck surface"
 
 
 def test_tunnels_below_do_not_block_surface_poles(tmp_path):
