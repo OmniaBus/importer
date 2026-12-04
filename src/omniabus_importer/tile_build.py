@@ -1049,10 +1049,11 @@ def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tu
         q = apply(t.from_w, pc.pts)
         flags = (structures.START_OPEN if pc.open_start or (pc.s[0] < 1e-6 and d.open_start) else 0) | \
                 (structures.END_OPEN if pc.open_end or (pc.s[-1] > d.length - 1e-6 and d.open_end) else 0)
-        sups = []
+        sups, sup_stations = [], []
         for u in d.supports:
             if not (pc.s[0] <= u.station < pc.s[-1] or (u.station == pc.s[-1] and not pc.open_end)):
                 continue
+            sup_stations.append(u.station)
             c = apply(t.from_w, np.array([[u.x, u.y_top, u.z]]))[0]
             heading = float(_heading_in(t.from_w, np.array([u.heading]))[0])
             fp = structures._footprint(c[0], c[2], heading, u.length, u.width)
@@ -1060,8 +1061,15 @@ def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tu
             bottom = min(g - 0.5, c[1] - 0.2)
             sups.append((u.kind, u.material, c[0], c[1], c[2], bottom, heading, u.length, u.width))
         pts = np.column_stack([q, np.clip(pc.attrs[:, 0:2], 0.1, 100.0), np.clip(pc.attrs[:, 2], 0.2, 30.0)])
-        decks.append((d.structure, d.material, d.carries, flags, d.parapet_left, d.parapet_right, d.osm_type,
-                      d.osm_id, 0.0, 0.0, d.super_height, pts, sups))
+        ranges = structures.split_points(len(pts))
+        for k, (a, b) in enumerate(ranges):  # contract v0.3: at most MAX_ITEM_POINTS per deck
+            fl = flags & ~(structures.START_OPEN | structures.END_OPEN)
+            fl |= (flags & structures.START_OPEN) if k == 0 else structures.START_OPEN
+            fl |= (flags & structures.END_OPEN) if k == len(ranges) - 1 else structures.END_OPEN
+            sa, sb = pc.s[a], pc.s[b]
+            own = [u for u, st in zip(sups, sup_stations) if sa <= st < sb or (k == len(ranges) - 1 and st == sb)]
+            decks.append((d.structure, d.material, d.carries, fl, d.parapet_left, d.parapet_right, d.osm_type,
+                          d.osm_id, 0.0, 0.0, d.super_height, pts[a:b + 1], own))
     for o, tb, pc in tube_pieces:
         if o != ti:
             continue
@@ -1069,8 +1077,14 @@ def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tu
         flags = tb.flags | (structures.START_OPEN if pc.open_start or not tb.portal_start else 0) | \
             (structures.END_OPEN if pc.open_end or not tb.portal_end else 0)
         lo_w, lo_h = (0.3, 0.3) if tb.carries == structures.WATER else (3.0, 2.5)
-        tunnels.append((tb.shape, tb.carries, flags, structures.OSM_WAY, tb.osm_id, float(np.clip(tb.width, lo_w, 60.0)),
-                        float(np.clip(tb.height, lo_h, 15.0)), q))
+        ranges = structures.split_points(len(q))
+        for k, (a, b) in enumerate(ranges):  # contract v0.3: at most MAX_ITEM_POINTS per tunnel
+            fl = flags if len(ranges) == 1 else (
+                (flags & ~(structures.START_OPEN | structures.END_OPEN))
+                | ((flags & structures.START_OPEN) if k == 0 else structures.START_OPEN)
+                | ((flags & structures.END_OPEN) if k == len(ranges) - 1 else structures.END_OPEN))
+            tunnels.append((tb.shape, tb.carries, fl, structures.OSM_WAY, tb.osm_id,
+                            float(np.clip(tb.width, lo_w, 60.0)), float(np.clip(tb.height, lo_h, 15.0)), q[a:b + 1]))
     g = t.half_extent
     for hw in holes_w:
         q = apply(t.from_w, hw)[:, [0, 2]]

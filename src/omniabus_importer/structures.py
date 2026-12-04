@@ -903,7 +903,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
         if w0.carries == WATER:
             width = max(min(max(w.half for w, _ in ch) * 2, 6.0), 0.3)
             height = max(min(width, 2.0), 0.3)
-            tubes.append(Tube(w0.osm_id, PIPE if width <= 2.5 else BOX, WATER, 0, p, y, width, height,
+            tubes.append(Tube(w0.osm_id, PIPE, WATER, 0, p, y, width, height,  # contract v0.3: water <=> pipe
                               not inner[0], not inner[1]))
             continue
         floor = y - TRACK_HEIGHT if w0.carries == RAIL else y
@@ -1102,7 +1102,11 @@ def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> b
 
 
 MAX_RECORDS = 65535  # decks, tunnels, holes per tile (contract limits)
-MAX_TOTAL = 1_000_000  # deck points, supports, tunnel points, hole vertices per tile
+MAX_TOTAL = 1_000_000  # deck points, supports, tunnel points per tile
+MAX_ITEM_POINTS = 16384  # points per deck or tunnel (contract v0.3; longer ones are split, see split_points)
+MAX_DECK_SUPPORTS = 1024  # per deck (v0.3)
+MAX_HOLE_VERTICES = 4096  # per hole (v0.3)
+MAX_TILE_HOLE_VERTICES = 65536  # per tile (v0.3)
 MAX_COORD = 50_000.0  # m from the tile origin; heights within +-10 km
 
 
@@ -1113,8 +1117,27 @@ def _check_limits(decks, tunnels, holes) -> None:
         raise ValueError(f"structures.bin: more than {MAX_RECORDS} decks, tunnels or holes in one tile")
     totals = (sum(len(d[11]) for d in decks), sum(len(d[12]) for d in decks), sum(len(t[7]) for t in tunnels),
               sum(len(h) for h in holes))
-    if max(totals) > MAX_TOTAL:
-        raise ValueError(f"structures.bin: more than {MAX_TOTAL} points/supports/vertices in one tile")
+    if max(totals[:3]) > MAX_TOTAL:
+        raise ValueError(f"structures.bin: more than {MAX_TOTAL} points/supports in one tile")
+    if totals[3] > MAX_TILE_HOLE_VERTICES:
+        raise ValueError(f"structures.bin: more than {MAX_TILE_HOLE_VERTICES} hole vertices in one tile")
+    for d in decks:
+        structure, material, carries, flags, pl, pr, osm_type = d[:7]
+        if len(d[11]) > MAX_ITEM_POINTS or len(d[12]) > MAX_DECK_SUPPORTS:
+            raise ValueError("structures.bin: deck with too many points or supports")
+        if structure > TIED_ARCH or material > WOOD or carries > MIXED or flags & ~7 or max(pl, pr) > P_WOOD \
+                or osm_type > OSM_RELATION:
+            raise ValueError("structures.bin: deck enum out of range")
+        if any(int(u[0]) > PYLON or int(u[1]) > WOOD for u in d[12]):
+            raise ValueError("structures.bin: support enum out of range")
+    for t in tunnels:
+        shape, carries, flags, osm_type = t[:4]
+        if len(t[7]) > MAX_ITEM_POINTS:
+            raise ValueError("structures.bin: tunnel with too many points")
+        if shape > PIPE or carries > WATER or flags & ~15 or osm_type > OSM_RELATION or (shape == PIPE) != (carries == WATER):
+            raise ValueError("structures.bin: tunnel enum out of range (pipe <=> water)")
+    if any(len(h) > MAX_HOLE_VERTICES for h in holes):
+        raise ValueError(f"structures.bin: a hole with more than {MAX_HOLE_VERTICES} vertices")
     arrays = [np.asarray(d[11], float) for d in decks] + [np.asarray(d[12], float).reshape(-1, 9) for d in decks] + \
         [np.asarray(t[7], float) for t in tunnels] + [np.asarray(h, float) for h in holes]
     arrays += [np.array([d[8], d[9], d[10]], float) for d in decks] + [np.array([t[5], t[6]], float) for t in tunnels]
@@ -1418,4 +1441,17 @@ def structure_profiles(ways: list[StructureWay]) -> dict[int, tuple[np.ndarray, 
     for w in ways:
         for wid in (w.way_ids or [w.osm_id]):
             out[wid] = (w.pts, w.y)
+    return out
+
+
+def split_points(n: int, limit: int = MAX_ITEM_POINTS) -> list[tuple[int, int]]:
+    """Index ranges [a, b] (inclusive) splitting n points into pieces of at most `limit` points;
+    consecutive pieces share their cut point (it ends one and starts the next, both OPEN there)."""
+    if n <= limit:
+        return [(0, n - 1)]
+    out, a = [], 0
+    while a < n - 1:
+        b = min(a + limit - 1, n - 1)
+        out.append((a, b))
+        a = b
     return out

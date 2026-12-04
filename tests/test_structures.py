@@ -476,3 +476,46 @@ def test_pack_refuses_non_finite_and_out_of_range_values():
         st.pack([(*deck, np.where(good == 1, 50.0, good), [])], [], [])  # depth > 30
     with pytest.raises(ValueError):
         st.pack([], [(st.BOX, st.ROAD, 0, st.OSM_WAY, 1, 2.0, 4.0, np.zeros((2, 3)))], [])  # width < 3
+
+
+def test_split_points_shares_cut_points_and_respects_the_limit():
+    assert st.split_points(10, 16) == [(0, 9)]
+    r = st.split_points(40000)
+    assert r[0][0] == 0 and r[-1][1] == 39999
+    assert all(b - a + 1 <= st.MAX_ITEM_POINTS for a, b in r)
+    assert all(r[i][1] == r[i + 1][0] for i in range(len(r) - 1))
+
+
+def test_pack_enforces_the_v03_limits_and_enums():
+    pts = np.array([[0, 0, 0, 2, 2, 1], [5, 0, 0, 2, 2, 1]], float)
+    deck = [st.BEAM, st.CONCRETE, st.ROAD, 0, 1, 1, st.OSM_WAY, 1, 0.0, 0.0, 0.0]
+    tun = [st.BOX, st.ROAD, 0, st.OSM_WAY, 1, 8.0, 5.0, np.zeros((2, 3))]
+
+    def deck_with(i, v):
+        d = list(deck)
+        d[i] = v
+        return (*d, pts, [])
+
+    for i, v in ((0, 6), (1, 5), (2, 4), (3, 8), (4, 6), (6, 3)):
+        with pytest.raises(ValueError):
+            st.pack([deck_with(i, v)], [], [])
+    with pytest.raises(ValueError):  # pipe only for water, water only as pipe
+        st.pack([], [(st.PIPE, st.ROAD, *tun[2:])], [])
+    with pytest.raises(ValueError):
+        st.pack([], [(st.BOX, st.WATER, 0, st.OSM_WAY, 1, 1.0, 1.0, np.zeros((2, 3)))], [])
+    st.pack([], [(st.PIPE, st.WATER, 0, st.OSM_WAY, 1, 1.0, 1.0, np.zeros((2, 3)))], [])
+    with pytest.raises(ValueError):
+        st.pack([(*deck, pts, [(st.COLUMN, st.CONCRETE, 0, 1, 0, 0, 0, 1, 1)] * (st.MAX_DECK_SUPPORTS + 1))], [], [])
+    with pytest.raises(ValueError):
+        st.pack([(*deck, np.tile(pts[:1], (st.MAX_ITEM_POINTS + 1, 1)), [])], [], [])
+    ring = np.column_stack([np.cos(np.arange(st.MAX_HOLE_VERTICES + 1)), np.sin(np.arange(st.MAX_HOLE_VERTICES + 1))])
+    with pytest.raises(ValueError):
+        st.pack([], [], [ring])
+    with pytest.raises(ValueError):
+        st.pack([], [], [ring[:4000]] * 17)  # 68000 hole vertices in one tile
+
+
+def test_wide_culverts_are_pipes_too():
+    w = _way(8, [1, 2], [[0, 0], [12, 0]], 1.0, carries=st.WATER, half=2.5, bridge=False, tunnel="culvert", layer=-1)
+    tubes, _, _ = st.build_tubes([w], _flat(3.0), lambda w: 0.0)
+    assert tubes[0].shape == st.PIPE and tubes[0].width == pytest.approx(5.0)
