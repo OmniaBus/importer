@@ -27,7 +27,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import random
+import shutil
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -67,12 +69,20 @@ ZSTD_LEVEL = 19
 SURFACE_ITERATIONS = 3  # fixed-point steps to meet the ground along a frame's vertical
 LAMP_RECORD = 13  # floats per lamp in lamps.bin
 OWNER_TOLERANCE = 1e-3  # m, precision of route split points
+MIN_PIECE_LENGTH = 0.05  # m, shorter route pieces (a line clipping a tile corner) merge into the previous one
+MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
+MAX_TILES = 64  # default cap: every tile keeps ~10 MB of terrain in memory during the build
 ATTRIBUTION_OSM = "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
 
 Progress = Callable[[str], None]
 
 
-class DemCoverageError(ValueError):
+class RegionError(ValueError):
+    """The region cannot be built from these inputs (bad configuration or data); the message
+    says why. Other exceptions are internal errors."""
+
+
+class DemCoverageError(RegionError):
     """The elevation model (or the geoid model) does not cover enough of a tile."""
 
 
@@ -91,18 +101,23 @@ class RegionConfig:
     # valid height. A tile with no coverage at all is always rejected.
     min_dem_coverage: float = 1.0
     samples: int = HEIGHTFIELD_SAMPLES  # heightfield samples per tile edge (odd)
+    max_tiles: int = MAX_TILES
     dem_attribution: str = "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0"
     geoid_attribution: str = "Geoid: BEV – Bundesamt für Eich- und Vermessungswesen, GEOID_GRS80_Oesterreich, CC BY 4.0"
 
     def __post_init__(self):
         if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
-            raise ValueError(f"min_dem_coverage must be within 0..1, got {self.min_dem_coverage}")
+            raise RegionError(f"min_dem_coverage must be within 0..1, got {self.min_dem_coverage}")
         if not self.tiles:
-            raise ValueError("a region needs at least one tile")
+            raise RegionError("a region needs at least one tile")
         if len({t.z for t in self.tiles}) != 1:
-            raise ValueError("all tiles of a region must have the same zoom level")
+            raise RegionError("all tiles of a region must have the same zoom level")
+        if not MIN_ZOOM <= self.tiles[0].z <= MAX_ZOOM:
+            raise RegionError(f"zoom must be within {MIN_ZOOM}..{MAX_ZOOM}, got {self.tiles[0].z}")
+        if len(set(self.tiles)) > self.max_tiles:
+            raise RegionError(f"the region has {len(set(self.tiles))} tiles, more than the limit of {self.max_tiles}")
         if self.samples < 5 or self.samples % 2 == 0:
-            raise ValueError(f"samples must be odd and >= 5, got {self.samples}")
+            raise RegionError(f"samples must be odd and >= 5, got {self.samples}")
 
 
 class Terrain:
@@ -396,6 +411,15 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _source(source_id: str, path: str, license_: str) -> dict:
+    """Provenance of an input: file name + sha256 for local files; for remote or GDAL virtual
+    paths (/vsicurl/..., URLs) only the location without its query string (which may hold
+    credentials), as hashing would mean downloading the whole file."""
+    if path.startswith("/vsi") or "://" in path:
+        return {"id": source_id, "url": path.split("?", 1)[0], "license": license_}
+    return {"id": source_id, "file": Path(path).name, "sha256": _sha256_file(path), "license": license_}
+
+
 def _osm_timestamp(pbf: str) -> str | None:
     """Data timestamp from the PBF header (replication timestamp), if the file has one."""
     header = osmium.io.Reader(pbf, osmium.osm.NOTHING).header()
@@ -427,6 +451,7 @@ class _Tile:
     from_w: np.ndarray  # 4x4: working frame -> tile frame (Godot coordinates)
     to_w: np.ndarray  # 4x4: tile frame -> working frame
     corners: np.ndarray  # (4, 2) x, z of the geodetic corners NW, NE, SE, SW
+    bbox: np.ndarray  # (4,) min_x, max_x, min_z, max_z of the whole tile (edges included)
     spacing: float
     terrain: Terrain | None = None
     offset: float = 0.0
@@ -749,10 +774,13 @@ def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.nd
 
     Returns pieces (owner, points, source index per point for attributes such as the lane
     offset); the split point (found by bisection to OWNER_TOLERANCE) ends one piece and starts
-    the next. Raises ValueError if the route leaves the region."""
+    the next. A piece shorter than MIN_PIECE_LENGTH (the line clips a tile corner) is merged
+    into the previous one. Raises RegionError if the route leaves the region."""
+    if len(pts) < 2:
+        raise RegionError("a route needs at least two points")
     own = owners(pts)
     if (own < 0).any():
-        raise ValueError("the route leaves the region; build a region that covers the whole line")
+        raise RegionError("the route leaves the region; build a region that covers the whole line")
     pieces = [(int(own[0]), [pts[0]], [0])]
     for i in range(len(pts) - 1):
         a, b = pts[i], pts[i + 1]
@@ -770,14 +798,32 @@ def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.nd
             p = (lo + hi) / 2
             nxt = int(owners(hi[None])[0])
             if nxt < 0:
-                raise ValueError("the route leaves the region; build a region that covers the whole line")
+                raise RegionError("the route leaves the region; build a region that covers the whole line")
             pieces[-1][1].append(p)
             pieces[-1][2].append(i)
             pieces.append((nxt, [p], [i]))
             a = hi
         pieces[-1][1].append(b)
         pieces[-1][2].append(i + 1)
-    return [(o, p, s) for o, p, s in pieces if len(p) >= 2]
+    merged: list[tuple[int, list[np.ndarray], list[int]]] = []
+    for o, p, src in pieces:
+        if len(p) < 2:
+            continue
+        length = float(sum(np.linalg.norm(p[k + 1] - p[k]) for k in range(len(p) - 1)))
+        if merged and (length < MIN_PIECE_LENGTH or o == merged[-1][0]):
+            # Drop the shared split point and continue the previous piece.
+            merged[-1][1].extend(p[1:])
+            merged[-1][2].extend(src[1:])
+        else:
+            merged.append((o, list(p), list(src)))
+    # A tiny first piece: let the second piece start at the route's first point instead.
+    if len(merged) > 1:
+        o, p, src = merged[0]
+        if float(sum(np.linalg.norm(p[k + 1] - p[k]) for k in range(len(p) - 1))) < MIN_PIECE_LENGTH:
+            o2, p2, s2 = merged[1]
+            merged[1] = (o2, [p[0], *p2[1:]], [src[0], *s2[1:]])
+            merged.pop(0)
+    return merged
 
 
 def _part(out_dir: Path, tile: TileId, name: str, raw: bytes) -> dict:
@@ -808,8 +854,10 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     """Build every tile of the region into `out_dir` (`manifest.json` + `<z>/<x>/<y>/<part>.zst`)."""
     say = progress or (lambda _m: None)
     if not routes:
-        raise ValueError("a region needs at least one route (for the spawn point)")
+        raise RegionError("a region needs at least one route (for the spawn point)")
     out = Path(out_dir)
+    if out.exists() and (not out.is_dir() or (any(out.iterdir()) and not (out / "manifest.json").is_file())):
+        raise RegionError(f"{out} exists and is not a region directory; refusing to replace it")
     tiles_ids = sorted(set(cfg.tiles))
     dem = ElevationModel(cfg.dem)
     try:
@@ -817,9 +865,24 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     except BaseException:
         dem.close()
         raise
+    # Build next to the target and swap it in at the end, so a failed or smaller rebuild never
+    # leaves a manifest that does not match the parts beside it.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.parent / f".{out.name}.partial-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
     try:
-        return _build(cfg, tiles_ids, routes, out, dem, geoid, say)
+        stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
+        if out.exists():
+            old = out.parent / f".{out.name}.old-{os.getpid()}"
+            out.rename(old)
+            tmp.rename(out)
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            tmp.rename(out)
+        return stats
     finally:
+        shutil.rmtree(tmp, ignore_errors=True)
         dem.close()
         geoid.close()
 
@@ -855,9 +918,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     for tid in tile_ids:
         f = tid.frame()
         corners = f.to_godot(*np.array(tid.corners()).T)[:, [0, 2]]
-        e = float(np.abs(corners).max())
+        # Edges of constant latitude bulge between the corners: sample them all.
+        ring = np.array(tid.corners() + tid.corners()[:1])
+        edge = np.vstack([np.linspace(ring[k], ring[k + 1], 33) for k in range(4)])
+        exz = f.to_godot(edge[:, 0], edge[:, 1])[:, [0, 2]]
+        bbox = np.array([exz[:, 0].min(), exz[:, 0].max(), exz[:, 1].min(), exz[:, 1].max()])
+        e = float(np.abs(bbox).max())
         s = math.ceil(e / (half - 1) * 1e4) / 1e4  # covers the tile plus >= 1 sample on every side
-        t = _Tile(tid, f, godot_transform(work, f), godot_transform(f, work), corners, s)
+        t = _Tile(tid, f, godot_transform(work, f), godot_transform(f, work), corners, bbox, s)
         tiles.append(t)
         g = half * s
         extent.append(apply(t.to_w, np.array([[-g, h_ref, -g], [g, h_ref, -g], [g, h_ref, g], [-g, h_ref, g]])))
@@ -1068,6 +1136,17 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 heading = float(np.degrees(_heading_in(m, np.array([math.atan2(-d[0], -d[2])]))[0]))
                 spawn = {"tile": str(tiles[o].id), "position": _r(p.tolist(), 3), "heading_deg": round(heading, 2)}
 
+    if spawn is None:
+        raise RegionError("no spawn point: the first route has no stop inside the region")
+    sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
+    sources[0]["timestamp"] = _osm_timestamp(cfg.pbf)
+    attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
+    if isinstance(cfg.geoid, str):
+        sources.append(_source("geoid", cfg.geoid, "CC-BY-4.0"))
+        attribution.append(cfg.geoid_attribution)
+    else:
+        sources.append({"id": "geoid", "constant": float(cfg.geoid)})
+
     say("meshes and parts")
     buckets = []
     for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
@@ -1156,8 +1235,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "name": cfg.name or cfg.region_id,
             "frame": "enu-v1",
             "origin": {"lon": o_lon, "lat": o_lat, "h": 0.0, "ecef": [float(v) for v in ecef]},
-            "bounds": {"min_x": round(float(t.corners[:, 0].min()), 3), "max_x": round(float(t.corners[:, 0].max()), 3),
-                       "min_z": round(float(t.corners[:, 1].min()), 3), "max_z": round(float(t.corners[:, 1].max()), 3)},
+            "bounds": {"min_x": math.floor(t.bbox[0] * 1e3) / 1e3, "max_x": math.ceil(t.bbox[1] * 1e3) / 1e3,
+                       "min_z": math.floor(t.bbox[2] * 1e3) / 1e3, "max_z": math.ceil(t.bbox[3] * 1e3) / 1e3},
             "corners": _r(t.corners.tolist(), 3),
             "terrain": {"encoding": "int16-le-pred2d", "width": cfg.samples, "depth": cfg.samples,
                         "spacing": t.spacing, "min_x": -g, "min_z": -g, "offset": t.offset, "step": t.step},
@@ -1191,19 +1270,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         totals["stops"] += len(stops)
         totals["bytes"] += sum(p["size"] for p in parts.values())
         say(f"tile {t.id}: {tri} triangles, {n_buildings} buildings, {len(tree_bin)} trees, {len(lamp_bin)} lamps")
+        t.terrain = None  # written; frees ~10 MB per tile
 
-    if spawn is None:
-        raise ValueError("no spawn point: the first route has no stop inside the region")
-    sources = [{"id": "osm", "file": Path(cfg.pbf).name, "sha256": _sha256_file(cfg.pbf),
-                "timestamp": _osm_timestamp(cfg.pbf), "license": "ODbL-1.0"},
-               {"id": "dem", "file": Path(cfg.dem).name, "sha256": _sha256_file(cfg.dem), "license": "CC-BY-4.0"}]
-    attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
-    if isinstance(cfg.geoid, str):
-        sources.append({"id": "geoid", "file": Path(cfg.geoid).name, "sha256": _sha256_file(cfg.geoid),
-                        "license": "CC-BY-4.0"})
-        attribution.append(cfg.geoid_attribution)
-    else:
-        sources.append({"id": "geoid", "constant": float(cfg.geoid)})
     manifest = {
         "format": "omniabus-tile-manifest",
         "format_version": FORMAT_VERSION,

@@ -50,7 +50,12 @@ omniabus-import build-region --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif 
 `build-region` covers every z14 Web-Mercator tile the lines touch plus `--buffer-tiles` rings
 (default 1) around them. The DEM must hold orthometric heights; `--geoid` (an undulation raster N,
 e.g. the BEV geoid for Austria) or `--geoid-constant METRES` turns them into ellipsoidal heights
-(ADR 0007; `--geoid-constant 0` if the DEM is already ellipsoidal).
+(ADR 0007; `--geoid-constant 0` if the DEM is already ellipsoidal). The region is built next to
+`--out` and swapped in only when complete, so a failed or smaller rebuild never leaves stale or
+mismatched parts; `--out` must be missing, empty or an earlier region. `--max-tiles` (default 64)
+guards against accidentally huge regions (each tile holds ~10 MB of terrain during the build).
+Inputs are recorded in the manifest with their sha256; remote or GDAL virtual paths
+(`/vsicurl/…`) only with their location, without the query string.
 
 **DEM coverage.** `build-region` fails (exit code 2) unless the DEM and geoid cover every tile with
 real data: samples outside the raster extent or on nodata/NaN cells count as uncovered. With

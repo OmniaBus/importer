@@ -9,7 +9,8 @@ from . import __version__
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
 from .heightfield import HeightRangeError
-from .tile_build import DemCoverageError, RegionConfig, build_region, region_tiles_for_routes
+from .tile_build import (MAX_TILES, MAX_ZOOM, MIN_ZOOM, DemCoverageError, RegionConfig, RegionError, build_region,
+                         region_tiles_for_routes)
 from .osm_routes import RouteNotFound, find_routes
 
 
@@ -59,16 +60,28 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles)
         geoid = args.geoid if args.geoid is not None else args.geoid_constant
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
-                           tiles=tiles, min_dem_coverage=args.min_dem_coverage)
+                           tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
         return 2
-    except (HeightRangeError, ValueError) as e:
+    except (HeightRangeError, RegionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")
     return 0
+
+
+def _int_range(lo: int, hi: int):
+    def parse(text: str) -> int:
+        try:
+            v = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"must be within {lo}..{hi}, got {v}")
+        return v
+    return parse
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,9 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--id", required=True, help="region id, e.g. linz38")
     p.add_argument("--name", help="region name for the place search, e.g. 'Linz'")
     p.add_argument("--out", required=True, help="output directory (manifest.json + <z>/<x>/<y>/<part>.zst)")
-    p.add_argument("--zoom", type=int, default=14, help="tile zoom level (default 14)")
-    p.add_argument("--buffer-tiles", type=int, default=1, metavar="N",
-                   help="rings of tiles around the tiles the lines touch (default 1)")
+    p.add_argument("--zoom", type=_int_range(MIN_ZOOM, MAX_ZOOM), default=14,
+                   help=f"tile zoom level, {MIN_ZOOM}-{MAX_ZOOM} (default 14)")
+    p.add_argument("--buffer-tiles", type=_int_range(0, 8), default=1, metavar="N",
+                   help="rings of tiles around the tiles the lines touch, 0-8 (default 1)")
+    p.add_argument("--max-tiles", type=_int_range(1, 4096), default=MAX_TILES, metavar="N",
+                   help=f"fail if the region would have more tiles (default {MAX_TILES}; ~10 MB of memory per tile)")
     p.add_argument("--min-dem-coverage", type=float, default=1.0, metavar="FRACTION",
                    help="required fraction (0-1) of every tile covered by real DEM data; default 1 = fail if any "
                         "part is outside the raster or nodata; lower values fill the gap with the nearest valid "

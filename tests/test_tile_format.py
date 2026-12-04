@@ -121,9 +121,16 @@ def test_tile_json_frame_and_bounds(built):
             assert (x, z) == pytest.approx((e, -n), abs=1e-3)
         (nw, ne, se, sw) = meta["corners"]
         assert nw[0] < ne[0] and nw[1] < sw[1]  # west is -x, north is -z
+        # Bounds enclose the whole tile: corners and the (bulging) edges between them, tightly.
         b = meta["bounds"]
-        xs, zs = [c[0] for c in meta["corners"]], [c[1] for c in meta["corners"]]
-        assert (b["min_x"], b["max_x"], b["min_z"], b["max_z"]) == pytest.approx((min(xs), max(xs), min(zs), max(zs)))
+        w, s_, e_, n_ = t.bounds()
+        edge = np.array([(lon, lat) for lon in np.linspace(w, e_, 101) for lat in (s_, n_)] +
+                        [(lon, lat) for lat in np.linspace(s_, n_, 101) for lon in (w, e_)])
+        ex, en, _ = f.to_enu(edge[:, 0], edge[:, 1]).T
+        assert b["min_x"] <= ex.min() + 1e-6 and b["max_x"] >= ex.max() - 1e-6
+        assert b["min_z"] <= (-en).min() + 1e-6 and b["max_z"] >= (-en).max() - 1e-6
+        assert (b["min_x"], b["max_x"], b["min_z"], b["max_z"]) == pytest.approx(
+            (ex.min(), ex.max(), (-en).min(), (-en).max()), abs=2e-3)
         for k in ("file", "sha256"):
             assert k not in meta["terrain"] and k not in meta["groundcover"]
         assert "spawn" not in meta

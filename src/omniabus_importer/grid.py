@@ -29,8 +29,7 @@ class TileId:
     y: int
 
     def __post_init__(self):
-        n = 1 << self.z
-        if not (0 <= self.z <= 29 and 0 <= self.x < n and 0 <= self.y < n):
+        if not (0 <= self.z <= 29 and 0 <= self.x < (1 << self.z) and 0 <= self.y < (1 << self.z)):
             raise ValueError(f"invalid tile {self.z}/{self.x}/{self.y}")
 
     def __str__(self) -> str:

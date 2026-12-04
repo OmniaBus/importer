@@ -24,7 +24,12 @@ def test_subcommand_is_required():
     ["route-info", "--pbf", "x.pbf"],  # --ref missing
     ["extract", "--pbf", "x", "--out", "y"],  # --bbox missing
     ["extract", "--pbf", "x", "--out", "y", "--bbox", "1", "2", "3"],  # needs four numbers
-    ["build-tile", "--pbf", "x", "--ref", "1", "--id", "t", "--out", "o"],  # --dem missing
+    ["build-region", "--pbf", "x", "--geoid-constant", "0", "--ref", "1", "--id", "t", "--out", "o"],  # --dem missing
+    ["build-region", "--pbf", "x", "--dem", "d", "--ref", "1", "--id", "t", "--out", "o"],  # geoid missing
+    ["build-region", "--pbf", "x", "--dem", "d", "--geoid-constant", "0", "--ref", "1", "--id", "t", "--out", "o",
+     "--zoom", "20"],  # zoom out of range
+    ["build-region", "--pbf", "x", "--dem", "d", "--geoid-constant", "0", "--ref", "1", "--id", "t", "--out", "o",
+     "--buffer-tiles", "-1"],
 ])
 def test_bad_arguments_exit_2(argv):
     with pytest.raises(SystemExit) as e:
