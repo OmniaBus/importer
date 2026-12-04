@@ -24,10 +24,10 @@ import zstandard
 
 from omniabus_importer import ground_mesh as gm
 from omniabus_importer import heightfield
+from omniabus_importer.ground_tile import LAYER0
 from omniabus_importer.tile_build import Terrain
 
 
-LAYER0 = 1.0  # m, as ground_tile.LAYER0
 
 
 def part(region: Path, key: str, name: str) -> bytes:

@@ -345,3 +345,12 @@ def test_not_ground_takes_elevated_parts_and_faces_off_the_terrain():
 def test_decode_rejects_a_truncated_header():
     with pytest.raises(ValueError, match="truncated"):
         gm.GroundPart.decode(b"OBGD\x01\x00")
+
+
+def test_seam_faces_counts_faces_reaching_past_the_quad():
+    from types import SimpleNamespace
+    tile = SimpleNamespace(from_w=np.eye(4), corners=QUAD)
+    v = np.array([[0, 0, 0], [5, 0, 0], [0, 0, 5], [48, 0, 0], [55, 0, 0], [48, 0, 5]], float)
+    f = np.arange(6).reshape(2, 3)
+    assert ground_tile.seam_faces(tile, v, f) == 1
+    assert ground_tile.seam_faces(tile, v, f[:0]) == 0

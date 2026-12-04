@@ -76,6 +76,19 @@ def _near(verts_w: np.ndarray, faces: np.ndarray, quad_w: Polygon) -> np.ndarray
     return (hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 2] >= z0) & (lo[:, 2] <= z1)
 
 
+def seam_faces(tile, verts_w: np.ndarray, faces: np.ndarray) -> int:
+    """How many of these faces (working frame) reach past the tile quad. Next to a tile without
+    the part, the ground stops at the quad and these overhangs are not drawn (pilot limitation)."""
+    if not len(faces):
+        return 0
+    q = Polygon(tile.corners).buffer(0.01)
+    p = apply(tile.from_w, verts_w[np.unique(faces.ravel())])
+    outside = ~shapely.contains_xy(q, p[:, 0], p[:, 2])
+    bad = np.zeros(len(verts_w), bool)
+    bad[np.unique(faces.ravel())[outside]] = True
+    return int(bad[faces].any(axis=1).sum())
+
+
 def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarray, quad_w: Polygon) -> np.ndarray:
     """Faces (of a road/sidewalk/kerb bucket, working frame) that are not layer-0 ground near the
     tile: the bridge/tunnel parts (`elevated`), and near the tile everything farther than LAYER0

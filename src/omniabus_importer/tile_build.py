@@ -1918,6 +1918,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             surfaces, *rest = ground_inputs
             surfaces = {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in surfaces.items()}
             ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest)
+            # Pilot limitation (docs/ground.md): owned road faces reaching past the quad.
+            ground.stats["seam_faces"] = sum(
+                int(ground_tile.seam_faces(t, v, f[(own == ti) & ~not_ground.get(name, np.zeros(len(f), bool))]))
+                for name, _, v, f, _, own in buckets if name in ("roads", "sidewalks"))
             say(f"tile {t.id}: ground {ground.stats}")
         for name, rgba, v, f, alpha, own in buckets:
             sel = own == ti

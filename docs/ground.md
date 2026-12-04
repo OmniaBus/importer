@@ -28,6 +28,12 @@ Every face has a class:
   surface areas (later paint wins, as in surface.bin; a grass paint makes ground again) > ground.
 - Only layer-0 ground enters: road/sidewalk parts on bridges and in tunnels are left out (decks
   and tubes stay with STRUCTURES).
+- **Pilot limitation (one ground tile among regular ones):** road/sidewalk triangles go to the
+  tile that holds their centre, so a few reach past the quad. Next to a tile without the part
+  the ground stops at the quad: the pilot tile's overhangs are not drawn (a strip of the
+  neighbour's carved terrain shows) and the neighbour's overhangs into the pilot quad lie on the
+  ground road (same plane, z-fighting). The importer reports them as `seam_faces`. Once every
+  tile carries the part (stage 3), tile edges are shared breaklines and this goes away.
 - **Chunks:** faces never cross the lines x, z = k · 256 m of the tile frame, so the game can
   mesh chunk by chunk; chunk and tile edges are breaklines whose vertices both sides share.
 - **Simplification:** decided outlines are simplified to 2 cm and re-split to ≤ 5 m edges (their
