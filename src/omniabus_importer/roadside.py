@@ -1,0 +1,178 @@
+"""Positions beside a road, from its centre line and cross-section (shared by the object placers).
+
+Coordinates are the region's working frame x, z (Godot: z points south). The left of a
+direction (dx, dz) is (dz, -dx), as in junctions.py; a `side` of +1 is the left of the line
+direction, -1 its right. Right-hand traffic: on a two-way road the traffic on the left side of
+the line drives against it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .junctions import RoadLine
+from .objects import GROUND, ROAD, SIDEWALK
+from .road_profile import SIDEWALK_WIDTH
+
+POLE_INSET = 0.6  # m from the carriageway edge to a pole beside it
+
+
+@dataclass
+class Spot:
+    xz: np.ndarray  # position
+    travel: np.ndarray  # unit direction of the traffic on that side of the road
+    surface: int  # GROUND / ROAD / SIDEWALK
+
+
+def travel_sign(line: RoadLine, side: int) -> int:
+    """+1 if the traffic on `side` of the line drives along it, -1 if against it."""
+    pr = line.prof
+    if pr.oneway:
+        return -1 if pr.oneway_reverse else 1
+    return -1 if side > 0 else 1
+
+
+def right_side(line: RoadLine, travel: int) -> int:
+    """The side of the line on the right of traffic driving along (+1) or against (-1) it."""
+    return -travel
+
+
+def tangent(line: RoadLine, d: float) -> np.ndarray:
+    _, _, left = line.at(d)
+    return np.array([-left[1], left[0]])
+
+
+def kerb_surface(line: RoadLine, side: int, beyond: float) -> int:
+    """What stands `beyond` metres outside the carriageway edge on `side`: the attached sidewalk
+    (raised), the road verge level, or plain ground further out."""
+    has_walk = line.prof.sidewalk_left if side > 0 else line.prof.sidewalk_right
+    if has_walk and beyond <= SIDEWALK_WIDTH:
+        return SIDEWALK
+    return ROAD if beyond <= 3.0 else GROUND
+
+
+def roadside(line: RoadLine, d: float, side: int, inset: float = POLE_INSET) -> Spot:
+    """The spot `inset` metres outside the carriageway edge on `side` at distance `d`."""
+    p, _, left = line.at(d)
+    xz = p + left * side * (line.prof.width / 2 + inset)
+    return Spot(xz, tangent(line, d) * travel_sign(line, side), kerb_surface(line, side, inset))
+
+
+def project(line: RoadLine, xz: np.ndarray) -> tuple[float, float]:
+    """Distance along the centre line of the point nearest to `xz`, and the signed lateral
+    offset of `xz` (left positive)."""
+    a, b = line.pts[:-1], line.pts[1:]
+    ab = b - a
+    t = np.clip(np.einsum("ij,ij->i", xz - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
+    q = a + ab * t[:, None]
+    k = int(np.argmin(np.einsum("ij,ij->i", xz - q, xz - q)))
+    d = float(line.dist[k] + t[k] * np.linalg.norm(ab[k]))
+    left = np.array([ab[k][1], -ab[k][0]]) / max(float(np.linalg.norm(ab[k])), 1e-12)
+    return d, float((xz - q[k]) @ left)
+
+
+class LineIndex:
+    """Nearest non-bridge road line to a point (an STRtree over the centre lines)."""
+
+    def __init__(self, lines: list[RoadLine]):
+        import shapely
+        from shapely.geometry import LineString
+        self.ids = [i for i, ln in enumerate(lines) if not ln.bridge and len(ln.pts) >= 2]
+        self.lines = lines
+        self.geoms = [LineString(lines[i].pts) for i in self.ids]
+        self.tree = shapely.STRtree(self.geoms) if self.geoms else None
+
+    def nearest(self, xz, max_dist: float) -> tuple[int, float, float] | None:
+        """(line index, distance along it, signed offset) of the nearest road within `max_dist`."""
+        if self.tree is None:
+            return None
+        from shapely.geometry import Point
+        p = Point(float(xz[0]), float(xz[1]))
+        hits = self.tree.query(p, predicate="dwithin", distance=max_dist)
+        if len(hits) == 0:
+            return None
+        best = min(hits, key=lambda h: (self.geoms[h].distance(p), self.ids[h]))
+        li = self.ids[best]
+        d, off = project(self.lines[li], np.asarray(xz, float))
+        return li, d, off
+
+
+KERB_CLEARANCE = 0.5  # m: placed objects stay at least this far outside every carriageway
+MESH_SLACK = 0.15  # m: the road meshes are mitred at bends, a little wider than a plain buffer
+UNCLAMPED = ("bollard",)  # classes that may stand on the road edge (mapped bollards block lanes on purpose)
+
+
+class Carriageways:
+    """All carriageway areas (road ribbons, junction polygons and the round caps where ways join;
+    bridges left out), to keep roadside objects off the road: a pole placed beside one road can
+    land on another one (junction corners, parallel carriageways, links)."""
+
+    def __init__(self, lines: list[RoadLine], junctions=()):
+        import shapely
+        from shapely.geometry import LineString
+        # Round ends cover the join caps (discs of the road's half width, tile_build._add_junction_caps).
+        polys = [LineString(ln.pts).buffer(ln.prof.width / 2 + MESH_SLACK, join_style="mitre", mitre_limit=3.0)
+                 for ln in lines if not ln.bridge and len(ln.pts) >= 2]
+        polys += [j.polygon.buffer(MESH_SLACK, join_style="mitre") for j in junctions
+                  if not j.bridge and j.polygon is not None and not j.polygon.is_empty]
+        self.polys = [p for p in polys if p.is_valid and not p.is_empty]
+        self.tree = shapely.STRtree(self.polys) if self.polys else None
+
+    def near(self, xz, reach: float):
+        """Union of the carriageway areas within `reach` of `xz` (None if there are none)."""
+        import shapely
+        from shapely.geometry import Point
+        if self.tree is None:
+            return None
+        hits = self.tree.query(Point(float(xz[0]), float(xz[1])), predicate="dwithin", distance=reach)
+        if len(hits) == 0:
+            return None
+        return shapely.union_all([self.polys[i] for i in sorted(hits)])
+
+    def clear(self, xz, clearance: float = KERB_CLEARANCE, steps: int = 4) -> np.ndarray | None:
+        """`xz` moved the shortest way out until it is `clearance` metres outside every carriageway;
+        None if no such spot is found within `steps` moves (an object boxed in by roads)."""
+        import shapely.ops
+        from shapely.geometry import Point
+        p = np.asarray(xz, float).copy()
+        for _ in range(steps):
+            area = self.near(p, clearance + 30.0)
+            if area is None:
+                return p
+            pt = Point(float(p[0]), float(p[1]))
+            inside = area.contains(pt)
+            d = area.distance(pt)
+            if not inside and d >= clearance - 1e-6:
+                return p
+            q = shapely.ops.nearest_points(area.boundary, pt)[0]
+            q = np.array([q.x, q.y])
+            out = q - p if inside else p - q
+            if float(np.linalg.norm(out)) < 1e-9:  # exactly on the edge: away from the area's centroid
+                c = area.centroid
+                out = p - np.array([c.x, c.y])
+            n = float(np.linalg.norm(out))
+            if n < 1e-9:
+                return None
+            p = q + out / n * (clearance + 1e-3)
+        return None
+
+
+def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE) -> list:
+    """The placed objects, each (but UNCLAMPED classes) moved at least `clearance` outside the
+    carriageways. An object that cannot be cleared (boxed in by roads) is dropped, except a stop
+    pole linked to a route stop, which stays where it is (tile.json stops need their pole)."""
+    out = []
+    for o in placed:
+        if o.cls in UNCLAMPED:
+            out.append(o)
+            continue
+        p = carriageways.clear((o.x, o.z), clearance)
+        if p is None:
+            if "stop" in o.params:
+                out.append(o)
+            continue
+        o.x, o.z = float(p[0]), float(p[1])
+        out.append(o)
+    return out

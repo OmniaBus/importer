@@ -82,6 +82,11 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `groundcover.bin` | Land-use class per 4 m point sample (`uint8`, row 0 = north), indexing `groundcover.palette` in `tile.json` (`0` = `default`, no land-use area); the game owns the colours |
 | `meshes.glb` | Roads, sidewalks, kerbs, markings (street light baked into the vertex alpha) and buildings |
 | `lamps.bin`, `trees.bin` | As in 0.4; the game computes the street-light glow on the terrain from `lamps.bin` |
+| `objects.bin` *(optional, `part_version` 1)* | Generic placed objects (ADR 0014): traffic lights + signal controllers, traffic signs, bus/tram stop poles and furniture, benches, bins, bollards, … — see [docs/objects.md](docs/objects.md). Tiles without objects omit it |
+
+`tile.json` also carries `region_keys` (country / state / city, e.g. `["at", "at.ooe", "at.ooe.linz"]`;
+the game picks regional styles with them) and, when the tile has `objects.bin`, an `objects`
+header (`encoding`, `count`, `controllers`).
 
 Every tile has its own frame `enu-v1`: true East-North-Up at the Mercator tile centre, ellipsoidal
 height 0, Godot `x = E, y = U, z = −N`. The importer decides everything region-wide once (roads,
