@@ -255,7 +255,7 @@ def test_passage_zones_follow_the_cut():
     zones = passage_zones(BLOCK, [_passage()], 115.0)
     assert len(zones) == 1
     zone, line = zones[0]
-    assert zone.bounds == (-1.0, 4.5, 21.0, 7.5), "the corridor, 1 m past the walls"
+    assert zone.bounds == (0.0, 4.5, 20.0, 7.5), "the corridor inside the building, not past its walls"
     assert line.equals(_passage().line)
     assert passage_zones(BLOCK, [_passage()], 102.4) == [], "too low to be cut: no zone"
     assert passage_zones(BLOCK, [_passage(line=((-3, 30), (23, 30)))], 115.0) == []

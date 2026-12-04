@@ -401,7 +401,7 @@ def test_neighbour_wall_along_a_passage_is_blind(osm, tmp_path, flat_dem):
     centres = _blind_wall_centres(view)
     neighbour = centres[np.abs(centres[:, 0] - 50.0) < 0.2]
     assert len(neighbour) > 0, "the neighbour's wall facing into the passage is blind"
-    assert np.all((-neighbour[:, 2] > 15) & (-neighbour[:, 2] < 36.1)), "only along the passage (split at the zone)"
+    assert np.all((-neighbour[:, 2] > 15) & (-neighbour[:, 2] < 35.1)), "only along the passage (split at the zone)"
     assert not np.any(centres[:, 0] > 50.5), "its other walls keep their windows"
     walls = _building_mesh_in_town_frame(view)
     west = walls.triangles_center[(np.abs(walls.triangles_center[:, 0] - 50.0) < 0.2) & (walls.face_normals[:, 0] < -0.9)]

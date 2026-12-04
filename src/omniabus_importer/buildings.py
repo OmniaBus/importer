@@ -326,14 +326,19 @@ PASSAGE_NEIGHBOUR_REACH = 1.0  # m: a neighbour's wall this close to a cut build
 
 def passage_zones(poly: Polygon, passages, top: float) -> list[tuple[Polygon, LineString]]:
     """(zone, passage line) where passages are cut through the building `poly` (as building_mesh
-    cuts them, `top` = absolute roof deck height). A zone is the corridor widened by
-    PASSAGE_NEIGHBOUR_REACH past the building, so it reaches the wall of a neighbour the passage
+    cuts them, `top` = absolute roof deck height). A zone is the corridor inside the building,
+    widened sideways by PASSAGE_NEIGHBOUR_REACH, so it reaches the wall of a neighbour the passage
     runs along."""
     reach = poly.buffer(PASSAGE_NEIGHBOUR_REACH)
     out = []
     for p in passages:  # one at a time, to keep each zone's line (crossing passages share a cut)
+        # Widened across the passage only: along the way it ends at the building's walls.
+        inside = p.line.intersection(poly)
+        if inside.is_empty:
+            continue
+        across = inside.buffer(p.half_width + PASSAGE_NEIGHBOUR_REACH, cap_style="flat")
         for _, _, corridor in _openings(poly, [p], top):
-            zone = corridor.intersection(reach)
+            zone = corridor.intersection(reach).intersection(across)
             if not zone.is_empty:
                 out.append((zone, p.line))
     return out
