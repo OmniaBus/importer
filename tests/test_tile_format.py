@@ -21,7 +21,7 @@ from conftest import (LAT0, LON0, OsmBuilder, RegionView, bilinear, build_town_r
                       read_meta, read_part, read_terrain)
 
 PARTS = ["groundcover.bin", "lamps.bin", "meshes.glb", "terrain.bin", "tile.json", "trees.bin"]
-OPTIONAL_PARTS = {"objects.bin": 1}  # optional part -> part_version (contract tile-parts)
+OPTIONAL_PARTS = {"objects.bin": 1, "water.bin": 1}  # optional part -> part_version (contract tile-parts)
 
 
 def _parts(manifest, key):
@@ -81,7 +81,7 @@ def test_region_tiles_cover_the_line(built):
 def test_manifest_top_level(built):
     _, m, *_ = built
     assert m["format"] == "omniabus-tile-manifest"
-    assert m["format_version"] == FORMAT_VERSION == "0.7"
+    assert m["format_version"] == FORMAT_VERSION == "0.8"
     assert (m["id"], m["name"]) == ("town", "Testville")
     assert m["importer"]["name"] == "omniabus-importer" and m["importer"]["version"]
     assert m["grid"] == {"scheme": "web-mercator-xyz", "z": ZOOM}
@@ -97,7 +97,7 @@ def test_manifest_top_level(built):
 def test_manifest_parts_match_files(built):
     out, m, *_ = built
     for key, entry in m["tiles"].items():
-        assert entry["format_version"] == "0.7" and entry["min_mesher"] == MIN_MESHER == 1
+        assert entry["format_version"] == "0.8" and entry["min_mesher"] == MIN_MESHER == 1
         assert sorted(entry["parts"]) == _parts(m, key)
         for part, p in entry["parts"].items():
             assert p.get("part_version") == OPTIONAL_PARTS.get(part)
@@ -116,7 +116,7 @@ def test_tile_json_frame_and_bounds(built):
     out, m, *_ = built
     for key in m["tiles"]:
         meta = read_meta(out, key)
-        assert meta["format"] == "omniabus-tile" and meta["format_version"] == "0.7"
+        assert meta["format"] == "omniabus-tile" and meta["format_version"] == "0.8"
         assert meta["id"] == key and meta["name"] == "Testville" and meta["frame"] == "enu-v1"
         t = TileId.parse(key)
         o = meta["origin"]

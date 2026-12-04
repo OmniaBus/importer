@@ -62,7 +62,7 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         keys = [k.strip() for k in args.region_keys.split(",") if k.strip()] if args.region_keys is not None else None
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
-                           region_keys=keys)
+                           region_keys=keys, water_polygons=args.water_polygons)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"))
     p.set_defaults(func=_cmd_extract)
 
-    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.7) around one or more transit lines")
+    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.8) around one or more transit lines")
     p.add_argument("--pbf", required=True)
     p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the region")
     g = p.add_mutually_exclusive_group(required=True)
@@ -132,6 +132,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--region-keys", metavar="KEYS",
                    help="comma-separated region keys for the game's regional styles, most general first "
                         "(e.g. at,at.ooe,at.ooe.linz); default: derived from the region centre")
+    p.add_argument("--water-polygons", metavar="SHP",
+                   help="sea: water-polygons-split-4326/water_polygons.shp from osmdata.openstreetmap.de (ODbL); "
+                        "without it the region has no sea (lakes and rivers come from --pbf)")
     p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)
