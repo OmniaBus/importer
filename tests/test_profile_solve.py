@@ -20,13 +20,13 @@ def _terrain(f, size=200.0, spacing=1.0):
 
 def _network(t, roads, junctions=True):
     """roads: (way id, nodes, xz, profile). Returns (net, ways, lines) solved like tile_build."""
-    ways = [NetWay(i, nodes, np.array(xz, float), p.total_half_width, False, p.rank) for i, nodes, xz, p in roads]
+    ways = [NetWay(i, nodes, np.array(xz, float), p.total_half_width, False, rank=p.rank) for i, nodes, xz, p in roads]
     profs = [p for *_, p in roads]
     specs = []
     if junctions:
         flat = [RoadLine(w.nodes, w.xz, w.xz, np.zeros(len(w.xz)), p) for w, p in zip(ways, profs)]
         specs = junction_specs(build_junctions(flat))
-    net = RoadNetwork(ways, t, 0.1, specs)
+    net = RoadNetwork(ways, t, 0.1, junctions=specs)
     lines = [RoadLine(w.nodes, w.xz, *net.profile(w), p) for w, p in zip(ways, profs)]
     return net, ways, lines
 
