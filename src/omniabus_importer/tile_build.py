@@ -44,7 +44,7 @@ import shutil
 import tempfile
 import struct
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
@@ -677,19 +677,29 @@ class _Building:
     parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4)), working frame
 
 
-def _passage(w, surf: Surface, to_w, region_box, bus: bool):
-    """The Passage of a tunnel=building_passage way (floor = the highest ground along it), if it
-    touches the region."""
+def _passage(w, to_w, region_box, bus: bool):
+    """The Passage of a tunnel=building_passage way, if it touches the region. Its floor is set
+    per building (_passage_floor)."""
     pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
     if len(pts) < 2:
         return None
     x, z = to_w(*np.array(pts).T)
     xz = np.column_stack([x, z])
-    line = LineString(xz)
-    if not line.intersects(region_box):
+    if not LineString(xz).intersects(region_box):
         return None
-    along = np.array([line.interpolate(d).coords[0] for d in np.linspace(0, line.length, max(2, int(line.length) + 1))])
-    return passage_for_way(w.id, w.tags, xz, float(np.max(surf.sample(along[:, 0], along[:, 1]))), bus)
+    return passage_for_way(w.id, w.tags, xz, 0.0, bus)
+
+
+PASSAGE_FLOOR_MARGIN = 1.5  # m around the footprint over which the ground counts for a passage floor
+
+
+def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
+    """Highest ground along the part of the passage inside (or at) the building."""
+    part = p.line.intersection(poly.buffer(PASSAGE_FLOOR_MARGIN))
+    line = p.line if part.is_empty or part.geom_type != "LineString" else part
+    n = max(2, int(line.length) + 1)
+    pts = np.array([line.interpolate(d).coords[0] for d in np.linspace(0, line.length, n)])
+    return float(np.max(surf.sample(pts[:, 0], pts[:, 1])))
 
 
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
@@ -705,7 +715,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
     passages = []
     for o in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if o.is_way() and is_passage(o.tags):
-            p = _passage(o, surf, to_w, region_box, o.id in bus_ways)
+            p = _passage(o, to_w, region_box, o.id in bus_ways)
             if p is not None:
                 passages.append(p)
             continue
@@ -744,6 +754,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
         base = float(np.min(surf.sample(x, z)))
         through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
             if passage_tree is not None else []
+        through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
         walls, roof = building_mesh(spec, base, through)
         # Flat shading: no shared vertices between faces, so exported normals are face normals
         # (the game's facade shader lays windows out along them).
@@ -763,7 +774,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 top = part.vertex_normals[:, 1] > 0.9
                 vc[top, :3] = roof_rgb
             if has_shop and not is_roof:
-                fronts = shopfront_faces(part, roads)
+                fronts = shopfront_faces(part, roads, poly.boundary if through else None)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),

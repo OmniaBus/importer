@@ -173,14 +173,14 @@ def _opening(poly: Polygon, passage: Passage):
         d = pts[end] - pts[nxt]
         n = np.linalg.norm(d)
         end_pt = shapely.Point(pts[end])
-        at_wall = not poly.contains(end_pt) or poly.exterior.distance(end_pt) < PASSAGE_END_OVERSHOOT
+        at_wall = not poly.contains(end_pt) or poly.boundary.distance(end_pt) < PASSAGE_END_OVERSHOOT
         # A way that ends inside the building (not at a wall) stays a dead end.
         return [pts[end] + d / n * PASSAGE_END_OVERSHOOT] if n > 0 and at_wall else []
 
     pts = beyond(0, 1) + pts + beyond(-1, -2)
     corridor = LineString(pts).buffer(passage.half_width, cap_style="flat", join_style="mitre")
     region = corridor.intersection(poly)
-    if region.is_empty or region.area < 1.0 or poly.exterior.intersection(region).length < 0.5:
+    if region.is_empty or region.area < 1.0 or poly.boundary.intersection(region).length < 0.5:
         return None
     return region, corridor
 
@@ -191,35 +191,42 @@ def _polygons(g) -> list[Polygon]:
 
 
 def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float, Polygon]]:
-    """(region, ceiling y, corridor) per passage that cuts through the building. Where passages
-    cross, the first one's ceiling wins."""
-    out: list[tuple[Polygon, float, Polygon]] = []
-    taken = None
+    """(region, ceiling y, corridor) per passage that cuts through the building. Passages whose
+    regions overlap share one ceiling (the lowest), so there is no step in it."""
+    found = []
     for p in passages:
-        found = _opening(poly, p)
-        if found is None:
+        opening = _opening(poly, p)
+        if opening is None:
             continue
-        region, corridor = found
         ceiling = min(p.floor + p.clearance, top - PASSAGE_LINTEL)
         if ceiling - p.floor < PASSAGE_MIN_CLEARANCE:
             continue  # the building is too low to be driven through
-        if taken is not None:
-            region = region.difference(taken)
-        taken = region if taken is None else unary_union([taken, region])
-        if region.area > 0.05:
-            out.append((region, ceiling, corridor))
-    return out
+        found.append([opening[0], ceiling, opening[1]])
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(found)):
+            for j in range(i + 1, len(found)):
+                if found[i][0].intersection(found[j][0]).area > 0.05:
+                    found[i] = [unary_union([found[i][0], found[j][0]]), min(found[i][1], found[j][1]),
+                                unary_union([found[i][2], found[j][2]])]
+                    del found[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [(region, ceiling, corridor) for region, ceiling, corridor in found if region.area > 0.05]
 
 
 def _lintel(poly: Polygon, region, ceiling: float, top: float) -> trimesh.Trimesh:
     """The wall mass above an opening: its underside is the ceiling, its top continues the roof
-    deck. Only the faces on the building's outer wall are kept (the sides above the opening are
+    deck. Only the faces on the building's walls (outer ring and courtyards) are kept (the sides above the opening are
     inside the neighbouring walls)."""
     pieces = [_to_world(trimesh.creation.extrude_polygon(g, top - ceiling), ceiling) for g in _polygons(region)]
     m = trimesh.util.concatenate(pieces)
     vertical = np.abs(m.face_normals[:, 1]) < 0.3
     centres = m.triangles_center
-    on_wall = shapely.distance(shapely.points(centres[:, [0, 2]]), poly.exterior) < 1e-3
+    on_wall = shapely.distance(shapely.points(centres[:, [0, 2]]), poly.boundary) < 1e-3
     return trimesh.Trimesh(m.vertices, m.faces[~vertical | on_wall], process=False)
 
 
@@ -292,12 +299,13 @@ def is_shop_poi(tags) -> bool:
     return "shop" in tags or tags.get("amenity") in SHOP_AMENITIES
 
 
-def shopfront_faces(walls: trimesh.Trimesh, roads) -> np.ndarray:
+def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     """Boolean mask of wall faces that face a road (shop fronts).
 
     A vertical face counts when the nearest road is within SHOPFRONT_ROAD_DISTANCE and lies
     in front of it (outward normal pointing towards the road). `roads`: shapely geometry of
-    road centre lines in the tile frame (x, z).
+    road centre lines in the tile frame (x, z). `outline` (the footprint's boundary): when given,
+    only faces on it count, so the side walls of a passage are no shop fronts.
     """
     normals = walls.face_normals
     vertical = np.abs(normals[:, 1]) < 0.3
@@ -313,4 +321,6 @@ def shopfront_faces(walls: trimesh.Trimesh, roads) -> np.ndarray:
     dist = np.linalg.norm(d, axis=1)
     toward = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d / np.maximum(dist[:, None], 1e-9))
     mask[idx] = (dist < SHOPFRONT_ROAD_DISTANCE) & (toward > 0.4)
+    if outline is not None:
+        mask &= shapely.distance(shapely.points(centres[:, [0, 2]]), outline) < 1e-3
     return mask

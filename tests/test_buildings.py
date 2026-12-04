@@ -135,7 +135,6 @@ def test_passage_ceiling_follows_floor_and_height_limit():
 
 
 def test_passage_not_reaching_the_outside_or_missing_the_building_is_ignored():
-    inside = _passage(line=((5, 4), (15, 4)))
     inside = Passage(1, LineString([(8, 4), (12, 4)]), 1.5, 3.5, 100.0)
     away = _passage(line=((-3, 30), (23, 30)))
     for p in (inside, away):
@@ -157,11 +156,35 @@ def test_crossing_passages_and_determinism():
     assert len(_hits(w1, [-5, 101.5, 6], [1, 0, 0])) == 0
 
 
-def test_passage_with_courtyard_polygon_and_gabled_roof():
-    spec = building_spec(9, {"building": "house"}, BLOCK)
-    walls, roof = building_mesh(spec, base=100.0, passages=[_passage(floor=100.0)])
+def test_passage_in_a_building_with_a_courtyard_and_a_gabled_roof():
+    # Ring block with a courtyard (hole x 6..14, z 4..8); the passage crosses the south wing from
+    # outside into the courtyard: the courtyard wall above the opening is kept as well.
+    ring = Polygon([(0, 0), (20, 0), (20, 12), (0, 12)], [[(6, 4), (14, 4), (14, 8), (6, 8)]])
+    spec = building_spec(9, {"building": "house"}, ring)
+    line = LineString([(10, -3), (10, 5)])
+    walls, roof = building_mesh(spec, base=100.0, passages=[Passage(1, line, 1.5, 3.5, 100.0)])
     assert roof is not None
-    assert len(_hits(walls, [-5, 101.5, 6], [1, 0, 0])) == 0
+    assert _hits(walls, [10, 101.5, -5], [0, 0, 1])[0] == 13.0, "open through the south wing, first wall is the north wing"
+    assert len(_hits(walls, [10, 104.0, -5], [0, 0, 1])) >= 2, "wall above the 3.5 m opening"
+    assert _hits(walls, [10, 104.0, 3.0], [0, 0, 1])[0] == 1.0, "courtyard wall (z = 4) above the opening is kept"
+    assert len(_hits(walls, [4, 101.5, -5], [0, 0, 1])) >= 2, "wall beside the opening"
+
+
+def test_crossing_passages_with_different_ceilings_share_one_ceiling():
+    low = Passage(1, LineString([(-3, 6), (23, 6)]), 1.5, 2.6, 100.0)
+    high = Passage(2, LineString([(10, -3), (10, 15)]), 1.5, 4.5, 100.0)
+    walls = _block([low, high])
+    for origin, direction in (([10, 100.2, 2], [0, 1, 0]), ([10, 100.2, 6], [0, 1, 0]), ([10, 100.2, 10], [0, 1, 0])):
+        assert np.isclose(100.2 + _hits(walls, origin, direction)[0], 102.6), "one ceiling, no step"
+    assert np.isclose(walls.volume, _block([high, low]).volume), "order does not matter"
+
+
+def test_shop_fronts_skip_the_side_walls_of_a_passage():
+    spec = building_spec(9, {"building": "apartments", "building:levels": "5", "roof:shape": "flat"}, BLOCK)
+    walls, _ = building_mesh(spec, base=100.0, passages=[_passage()])
+    roads = LineString([(-20, 6), (40, 6)])  # runs along the passage axis, beside its side walls
+    assert shopfront_faces(walls, roads).any(), "without the outline the side walls count"
+    assert not shopfront_faces(walls, roads, outline=spec.footprint.boundary).any()
 
 
 def test_clearance_rules():

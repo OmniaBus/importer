@@ -363,3 +363,18 @@ def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
     assert abs(ceiling - (g + 3.0)) < 0.2, "ceiling at the maxheight above the ground"
     closed = _building_mesh_in_town_frame(closed_view)
     assert len(_hits(closed, [35, g + 1.5, 0], [0, 0, -1])) == 2
+
+
+def test_passage_floor_is_taken_inside_the_building_only():
+    from shapely.geometry import LineString, Polygon
+    from omniabus_importer.buildings import Passage
+    from omniabus_importer.tile_build import _passage_floor
+
+    class Slope:  # ground rises 1 m per metre of x
+        def sample(self, x, z):
+            return np.asarray(x, float)
+
+    long_way = Passage(1, LineString([(0, 0), (100, 0)]), 1.5, 3.5, 0.0)
+    house = Polygon([(10, -5), (20, -5), (20, 5), (10, 5)])
+    floor = _passage_floor(long_way, house, Slope())
+    assert 20.0 <= floor <= 21.6, "highest ground at the building (+ margin), not at the far end of the way"
