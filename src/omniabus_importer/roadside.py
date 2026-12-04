@@ -101,20 +101,32 @@ class LineIndex:
 
 KERB_CLEARANCE = 0.5  # m: placed objects stay at least this far outside every carriageway
 MESH_SLACK = 0.15  # m: the road meshes are mitred at bends, a little wider than a plain buffer
+BRIDGE_END = 25.0  # m at each end of a bridge where its deck is still (near) ground level
 UNCLAMPED = ("bollard",)  # classes that may stand on the road edge (mapped bollards block lanes on purpose)
 
 
 class Carriageways:
     """All carriageway areas (road ribbons, junction polygons and the round caps where ways join;
-    bridges left out), to keep roadside objects off the road: a pole placed beside one road can
-    land on another one (junction corners, parallel carriageways, links)."""
+    of bridges only their ends, BRIDGE_END metres, where the deck meets the ground — under the
+    deck objects may stand), to keep roadside objects off the road: a pole placed beside one road
+    can land on another one (junction corners, parallel carriageways, links)."""
 
     def __init__(self, lines: list[RoadLine], junctions=()):
         import shapely
         from shapely.geometry import LineString
         # Round ends cover the join caps (discs of the road's half width, tile_build._add_junction_caps).
-        polys = [LineString(ln.pts).buffer(ln.prof.width / 2 + MESH_SLACK, join_style="mitre", mitre_limit=3.0)
-                 for ln in lines if not ln.bridge and len(ln.pts) >= 2]
+        import shapely.ops
+        polys = []
+        for ln in lines:
+            if len(ln.pts) < 2:
+                continue
+            geom = LineString(ln.pts)
+            parts = [geom]
+            if ln.bridge:
+                n = min(BRIDGE_END, geom.length / 2)
+                parts = [shapely.ops.substring(geom, 0.0, n), shapely.ops.substring(geom, geom.length - n, geom.length)]
+            polys += [g.buffer(ln.prof.width / 2 + MESH_SLACK, join_style="mitre", mitre_limit=3.0)
+                      for g in parts if g.length > 0]
         polys += [j.polygon.buffer(MESH_SLACK, join_style="mitre") for j in junctions
                   if not j.bridge and j.polygon is not None and not j.polygon.is_empty]
         self.polys = [p for p in polys if p.is_valid and not p.is_empty]

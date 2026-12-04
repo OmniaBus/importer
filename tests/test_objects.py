@@ -580,3 +580,13 @@ def test_params_entries_never_overlap():
         for _ in range(cnt):
             pos += 3 + sizes[blob[pos + 2]]
     assert pos == pb
+
+
+def test_bridge_ends_count_as_carriageway_but_not_the_span():
+    from shapely.geometry import Point
+    from omniabus_importer.roadside import Carriageways
+    bridge = line([1, 2], [[0, 0], [200, 0]], "secondary", bridge="yes")
+    bridge.bridge = True
+    cw = Carriageways([bridge])
+    assert cw.clear((5.0, 0.0)) is not None and abs(cw.clear((5.0, 0.0))[1]) > bridge.prof.width / 2  # pushed off the ramp
+    assert tuple(cw.clear((100.0, 0.0))) == (100.0, 0.0)  # under the deck: stays
