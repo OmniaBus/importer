@@ -412,9 +412,16 @@ def mesh(part: GroundPart, terrain: Callable[[np.ndarray, np.ndarray], np.ndarra
 
 def _heights(part: GroundPart, t: np.ndarray, f: np.ndarray, decided: np.ndarray, terrain, stats: dict) -> np.ndarray:
     """Height of every triangle corner: the face's own ring height; else linear along the face
-    edge it lies on (if both ends have one); else the heightfield (terrain faces)."""
+    edge it lies on, if that edge belongs to a decided face (a terrain edge elsewhere, e.g. a
+    chunk line between two roads, follows the terrain even with pinned ends); else the heightfield."""
     ring: dict[tuple[int, int], float] = {}
     ea, eb, eha, ehb, ef = [], [], [], [], []
+    decided_edges = set()
+    for k, face in enumerate(part.faces):
+        if decided[k]:
+            for r in face.rings:
+                pa, pb = _pack(part.xz[r]), _pack(part.xz[np.roll(r, -1)])
+                decided_edges.update(zip(np.minimum(pa, pb).tolist(), np.maximum(pa, pb).tolist()))
     for k, face in enumerate(part.faces):
         for r, hh in zip(face.rings, face.heights):
             hm = np.where(hh == HEIGHTFIELD, np.nan, hh * QUANT)
@@ -449,6 +456,9 @@ def _heights(part: GroundPart, t: np.ndarray, f: np.ndarray, decided: np.ndarray
         d = eb_[ei] - ea_[ei]
         tt = np.clip(np.einsum("ij,ij->i", pts[qi] - ea_[ei], d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-18), 0, 1)
         val = eha_[ei] + tt * (ehb_[ei] - eha_[ei])
+        ka, kb = _pack(ea_[ei].astype(np.int64)), _pack(eb_[ei].astype(np.int64))
+        linear = np.array([(min(x, y), max(x, y)) in decided_edges for x, y in zip(ka.tolist(), kb.tolist())], bool)
+        val = np.where(linear, val, np.nan)  # NaN: the heightfield
         matched = np.zeros(len(rest), bool)
         order = np.argsort(qi, kind="stable")[::-1]  # the first edge found wins
         hu[rest[qi[order]]] = val[order]

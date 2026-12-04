@@ -295,3 +295,28 @@ def test_part_faces_marks_the_faces_of_elevated_parts():
     b.add(strip(0, 1, 0, 10, 0.0, n=2))  # 2 faces
     assert _part_faces(b, {1}).tolist() == [False] * 4 + [True] * 2
     assert _part_faces(_MeshBucket(), set()).tolist() == []
+
+
+def test_terrain_edges_between_two_roads_follow_the_terrain():
+    def wavy(x, z):
+        return 300.0 + 10.0 * np.sin(np.asarray(x) / 40.0) + 0.0 * np.asarray(z)
+
+    def road(x0, x1):
+        v, f = [], []
+        for z in np.linspace(-256, 256, 41):
+            v += [[x0, wavy(x0, z) + 0.1, z], [x1, wavy(x1, z) + 0.1, z]]
+        for k in range(40):
+            i = 2 * k
+            f += [[i, i + 1, i + 2], [i + 1, i + 3, i + 2]]
+        return np.array(v), np.array(f)
+
+    quad = np.array([[-256, -256], [256, -256], [256, 256], [-256, 256]], float)
+    v1, f1 = road(40, 46)
+    v2, f2 = road(200, 206)
+    part = gm.build(quad, {"road": gm.Soup(np.vstack([v1, v2]), np.vstack([f1, f2 + len(v1)]))}, [], [], chunk=256.0)
+    axis = np.arange(-256, 256.01, 4.8)
+    m = gm.mesh(part, wavy, axis, axis)
+    assert m.stats["cracks"] == 0
+    # On the chunk line z = 0 between the roads, the ground follows the wave (no 160 m chord).
+    for x in (80.0, 120.0, 160.0):
+        assert height_at(m, x, 1.0, "ground") == pytest.approx(wavy(x, 0.0), abs=0.25)
