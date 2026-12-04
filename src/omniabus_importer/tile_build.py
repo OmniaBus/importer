@@ -1577,7 +1577,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         layer = structures.layer_of(tags, 1 if is_bridge else (-1 if is_tunnel else 0))
         if prof is not None:
             drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
-                                    prof.rank), prof))
+                                    prof.rank, structures.road_clearance(tags)), prof))
             if is_bridge or is_tunnel:
                 structure_tags[w.id] = dict(tags)
             lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
