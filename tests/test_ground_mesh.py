@@ -1,0 +1,243 @@
+"""The constrained ground pilot (ADR 0018 stage 2): arrangement, ground.bin codec, reference mesher."""
+
+import json
+
+import numpy as np
+import pytest
+from shapely.geometry import Point, Polygon, box
+
+from omniabus_importer import ground_mesh as gm
+from omniabus_importer import ground_tile
+from omniabus_importer.grid import TileId
+from conftest import build_town_region, read_meta, read_part
+
+
+def plane(x, z):
+    return 300.0 + 0.02 * np.asarray(x) + 0.01 * np.asarray(z)
+
+
+def strip(x0, x1, z0, z1, lift, n=21):
+    """A ribbon like tile_build._strip: vertex pairs across, rising with the plane + lift."""
+    v, f = [], []
+    for z in np.linspace(z0, z1, n):
+        v += [[x0, plane(x0, z) + lift, z], [x1, plane(x1, z) + lift, z]]
+    for k in range(n - 1):
+        i = 2 * k
+        f += [[i, i + 1, i + 2], [i + 1, i + 3, i + 2]]
+    return np.array(v, float), np.array(f)
+
+
+QUAD = np.array([[-50, -50], [50, -50], [50, 50], [-50, 50]], float)
+AXIS = np.arange(-50, 50.01, 4.8)
+
+
+def scene(chunk=64.0):
+    soups = {"road": gm.Soup(*strip(-3.3, 3.3, -50, 50, 0.10)),
+             "sidewalk": gm.Soup(*strip(3.3, 5.3, -50, 50, 0.22))}
+    areas = [("paved", box(10, 10, 30, 30)), ("ground", box(15, 15, 20, 20))]
+    holes = [box(-40, -40, -30, -30)]
+    return gm.build(QUAD, soups, areas, holes, chunk=chunk), soups
+
+
+def height_at(m: gm.GroundMesh, x: float, z: float, cls=None) -> float:
+    """Height of the (non-wall) mesh triangle over (x, z), the highest if several."""
+    best = -np.inf
+    for t, c in zip(m.tris, m.cls):
+        if c == gm.WALL or (cls is not None and gm.CLASSES[c] != cls):
+            continue
+        p = m.verts[t]
+        if Polygon(p[:, [0, 2]]).buffer(1e-9).contains(Point(x, z)):
+            best = max(best, float(gm._plane_at(p[None], np.array([[x, z]]))[0]))
+    return best
+
+
+def test_arrangement_classes_priority_and_chunks():
+    part, _ = scene()
+    names = [gm.CLASSES[f.cls] for f in part.faces]
+    assert {"ground", "road", "sidewalk", "paved", "hole"} <= set(names)
+
+    for f in part.faces:
+        poly = part.polygon(f)
+        assert poly.is_valid
+        x0, z0, x1, z1 = poly.bounds
+        # No face crosses a chunk line (x or z = 0, +-64 ...).
+        assert np.floor(x0 / 64 + 1e-9) == np.floor(x1 / 64 - 1e-9)
+        assert np.floor(z0 / 64 + 1e-9) == np.floor(z1 / 64 - 1e-9)
+    # Faces cover the quad exactly once.
+    assert sum(part.polygon(f).area for f in part.faces) == pytest.approx(100 * 100, abs=1e-3)
+    # The later "ground" area wins inside the paved one.
+    inner = [f for f in part.faces if part.polygon(f).contains(Point(17, 17))]
+    assert [gm.CLASSES[f.cls] for f in inner] == ["ground"]
+
+
+def test_heights_decided_pinned_and_heightfield():
+    part, soups = scene()
+    for f in part.faces:
+        name = gm.CLASSES[f.cls]
+        for r, h in zip(f.rings, f.heights):
+            p = part.xz[r] * gm.QUANT
+            if name in gm.DECIDED:
+                assert np.all(h != gm.HEIGHTFIELD)
+                assert np.allclose(h * gm.QUANT, soups[name].heights(p), atol=1e-3)
+            elif name == "ground":
+                on_road = np.abs(np.abs(p[:, 0]) - 3.3) < 1e-6
+                # The ground meets the road edge (left) and the sidewalk edge (right) exactly.
+                left = (p[:, 0] < 0) & on_road
+                assert np.all(h[left] != gm.HEIGHTFIELD)
+                assert np.allclose(h[left] * gm.QUANT, plane(-3.3, p[left, 1]) + 0.10, atol=2e-3)
+                far = np.abs(p[:, 0]) > 6
+                assert np.all(h[far] == gm.HEIGHTFIELD)
+
+
+def test_codec_roundtrip_canonical_and_errors():
+    part, _ = scene()
+    blob = part.encode()
+    again, _ = scene()
+    assert again.encode() == blob  # deterministic
+    back = gm.GroundPart.decode(blob)
+    assert back.encode() == blob
+    assert np.array_equal(back.xz, part.xz)
+    assert np.all(np.diff(part.xz[:, 0]) >= 0)  # vertices sorted by x, then z
+    for f in part.faces:
+        assert gm._ring_area(part.xz[f.rings[0]]) > 0  # outer counter-clockwise
+        assert all(gm._ring_area(part.xz[r]) < 0 for r in f.rings[1:])
+        assert all(int(r[0]) == int(r.min()) for r in f.rings)
+    with pytest.raises(ValueError, match="not a ground part"):
+        gm.GroundPart.decode(b"XXXX" + blob[4:])
+    with pytest.raises(ValueError, match="version"):
+        gm.GroundPart.decode(blob[:4] + (2).to_bytes(4, "little") + blob[8:])
+    with pytest.raises(ValueError, match="trailing"):
+        gm.GroundPart.decode(blob + b"\0")
+
+
+def test_mesh_is_closed_with_kerb_walls_and_follows_the_surfaces():
+    part, soups = scene()
+    m = gm.mesh(gm.GroundPart.decode(part.encode()), plane, AXIS, AXIS)
+    assert m.stats["cracks"] == 0
+    assert m.stats["nonmanifold_edges"] == 0
+    assert m.stats["unmatched_vertices"] == 0
+    assert m.stats["walls"] > 0
+    walls = m.tris[m.cls == gm.WALL]
+    # The walls stand on the kerb line x = 3.3 and are 12 cm high.
+    wv = m.verts[np.unique(walls)]
+    assert np.allclose(wv[:, 0], 3.3, atol=1e-3)
+    # ... and face the road (the lower side, -x).
+    w = m.verts[walls]
+    n = np.cross(w[:, 1] - w[:, 0], w[:, 2] - w[:, 0])
+    assert np.all(n[:, 0] < 0)
+    for x, z in [(0.0, 7.0), (-2.0, -33.3), (2.9, 41.0)]:
+        assert height_at(m, x, z, "road") == pytest.approx(plane(x, z) + 0.10, abs=2e-3)
+    assert height_at(m, 4.0, 3.0, "sidewalk") == pytest.approx(plane(4.0, 3.0) + 0.22, abs=2e-3)
+    # Free ground away from the road follows the heightfield; nothing inside the hole.
+    assert height_at(m, -20.0, 20.0, "ground") == pytest.approx(plane(-20.0, 20.0), abs=2e-3)
+    assert height_at(m, -35.0, -35.0) == -np.inf
+    assert height_at(m, 25.0, 25.0, "paved") == pytest.approx(plane(25.0, 25.0), abs=2e-3)
+    # Every triangle faces up (walls excluded).
+    t = m.verts[m.tris[m.cls != gm.WALL]]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    assert np.all(n[:, 1] > 0)
+
+
+def test_mesh_without_surfaces_is_the_heightfield():
+    part = gm.build(QUAD, {}, [], [])
+    assert [gm.CLASSES[f.cls] for f in part.faces] == ["ground"] * len(part.faces)
+    m = gm.mesh(part, plane, AXIS, AXIS)
+    assert m.stats["cracks"] == 0 and m.stats["walls"] == 0
+    assert np.allclose(m.verts[:, 1], plane(m.verts[:, 0], m.verts[:, 2]))
+
+
+def test_soup_heights_topmost_and_nearest():
+    lo = strip(-1, 1, -5, 5, 0.0, n=3)
+    hi = strip(-1, 1, -5, 5, 0.5, n=3)
+    s = gm.Soup(np.vstack([lo[0], hi[0]]), np.vstack([lo[1], hi[1] + len(lo[0])]))
+    h = s.heights(np.array([[0.0, 0.0], [1.0005, 0.0]]))
+    assert h[0] == pytest.approx(plane(0, 0) + 0.5)
+    assert h[1] == pytest.approx(plane(1.0005, 0) + 0.5, abs=1e-3)  # just outside: nearest plane
+    assert gm.Soup(np.zeros((0, 3)), np.zeros((0, 3), int)).heights(np.zeros((1, 2))).tolist() == [pytest.approx(np.nan, nan_ok=True)]
+
+
+def test_t_junction_is_repaired():
+    t = np.array([[[0, 0], [2000, 0], [0, 2000]],
+                  [[2000, 0], [1000, 0], [1000, -1000]],
+                  [[1000, 0], [0, 0], [1000, -1000]]], np.int64)
+    h = np.array([[0.0, 2.0, 0.0], [2.0, 5.0, 0.0], [5.0, 0.0, 0.0]])
+    part = gm.GroundPart(np.array([[-5000, -5000], [5000, -5000], [5000, 5000], [-5000, 5000]]), [])
+    stats = {"repaired_t_junctions": 0}
+    t2, h2, c2 = gm._repair_t_junctions(t, h, np.zeros(3, np.int64), gm._Boundary(part), stats)
+    assert stats["repaired_t_junctions"] == 1
+    assert len(t2) == 4 and len(c2) == 4
+    split = [hh[[tuple(v) for v in tt].index((1000, 0))] for tt, hh in zip(t2, h2) if (0, 2000) in map(tuple, tt)]
+    assert split == [pytest.approx(1.0)] * 2  # interpolated on the big triangle's edge
+
+
+def test_region_pilot_tile_gets_ground_part_and_preview(town, flat_dem, tmp_path):
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import region_tiles_for_routes
+    pilot = region_tiles_for_routes(find_routes(town, "99"), 16, 0)[0]  # holds the main road
+    out = tmp_path / "g"
+    build_town_region(town, flat_dem, out, ground_tiles=[pilot], ground_preview=True)
+    man = json.loads((out / "manifest.json").read_text())
+    key = str(pilot)
+    entry = man["tiles"][key]["parts"]["ground.bin"]
+    assert entry["part_version"] == gm.PART_VERSION
+    others = [k for k in man["tiles"] if k != key]
+    assert all("ground.bin" not in man["tiles"][k]["parts"] for k in others)
+    meta = read_meta(out, key)
+    assert meta["ground"]["encoding"] == gm.ENCODING and meta["ground"]["classes"] == list(gm.CLASSES)
+    part = gm.GroundPart.decode(read_part(out, key, "ground.bin"))
+    assert len(part.faces) == meta["ground"]["faces"]
+    assert {"road", "ground"} <= {gm.CLASSES[f.cls] for f in part.faces}
+    import trimesh
+    names = set(trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry)
+    assert any(n.startswith("roads_ground_") for n in names)
+    assert any(n.startswith("terrain_ground_") for n in names)
+    assert not any(n.startswith("roads_") and not n.startswith("roads_ground_") for n in names)
+
+
+def test_region_default_has_no_ground_part(town, flat_dem, tmp_path):
+    build_town_region(town, flat_dem, tmp_path / "d")
+    man = json.loads((tmp_path / "d" / "manifest.json").read_text())
+    assert all("ground.bin" not in t["parts"] for t in man["tiles"].values())
+    assert all("ground" not in read_meta(tmp_path / "d", k) for k in man["tiles"])
+
+
+def test_region_config_checks_the_ground_tiles(town, flat_dem):
+    from omniabus_importer.tile_build import RegionConfig, RegionError
+    t = [TileId(16, 1, 1)]
+    with pytest.raises(RegionError, match="ground_tiles"):
+        RegionConfig("t", town, flat_dem, t, ground_tiles=[TileId(16, 2, 2)])
+    with pytest.raises(RegionError, match="ground_preview"):
+        RegionConfig("t", town, flat_dem, t, ground_preview=True)
+
+
+def test_preview_names_cover_every_class():
+    names = {ground_tile.PREVIEW_NAME.get(c, "terrain_ground") for c in gm.CLASSES} | {"kerbs_ground"}
+    assert names <= set(ground_tile.PREVIEW_RGBA)
+
+
+def test_build_tile_ground_gathers_paths_areas_and_holes():
+    from types import SimpleNamespace
+
+    from shapely.geometry import MultiPolygon
+
+    from omniabus_importer.tile_build import Terrain
+    axis = np.arange(-60, 60.01, 1.6)
+    gx, gz = np.meshgrid(axis, axis)
+    terrain = Terrain(plane(gx, gz), 1.6, -60.0, -60.0)
+    tile = SimpleNamespace(from_w=np.eye(4), corners=QUAD, terrain=terrain)
+    road = strip(-3.3, 3.3, -60, 60, 0.10)
+    path_v, path_f = strip(20, 22, -60, 60, 0.0)  # draped onto the terrain here (+ lift)
+    lift = np.full(len(path_v), 0.08)
+    far = (np.array([[500, 0, 500], [501, 0, 500], [500, 0, 501]], float), np.array([[0, 1, 2]]))
+    areas = [("paved", MultiPolygon([box(30, 30, 40, 40), box(42, 30, 45, 33)])), ("gravel", box(900, 900, 901, 901)),
+             ("sand", Polygon([(30, -40), (40, -30), (30, -30), (40, -40)]))]  # self-intersecting: made valid
+    holes = [np.array([[-40, -40], [-30, -40], [-30, -30], [-40, -30]], float), np.array([[900, 900], [901, 900], [901, 901]])]
+    g = ground_tile.build_tile_ground(tile, Polygon(QUAD), 0.0, {"road": road, "sidewalk": far}, (path_v, path_f, lift),
+                                      areas, holes)
+    names = {gm.CLASSES[f.cls] for f in g.part.faces}
+    assert {"road", "path", "paved", "hole", "ground"} <= names
+    assert "sidewalk" not in names and "gravel" not in names
+    assert g.mesh.stats["cracks"] == 0 and g.stats["triangles"] == len(g.mesh.tris)
+    assert height_at(g.mesh, 21.0, 0.0, "path") == pytest.approx(plane(22.0, 0.0) + 0.08, abs=0.02)
+    nodes = ground_tile.preview_nodes(g.mesh, 256.0, lambda name, v, f, rgba, a, size, out: out.__setitem__(name, len(f)))
+    assert {"roads_ground", "sidewalks_ground", "terrain_ground"} <= set(nodes)

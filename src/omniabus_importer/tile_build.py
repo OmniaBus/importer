@@ -84,6 +84,7 @@ from .surface import SurfacePaints, cell_centres, rasterize_surface, surface_pai
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
                          tree_kind, tree_row)
 from . import water as water_mod
+from . import ground_mesh, ground_tile
 
 FORMAT_VERSION = "0.8"
 MIN_MESHER = 1  # game mesher version the tiles need
@@ -136,6 +137,11 @@ class RegionConfig:
     region_keys: list[str] | None = None
     # Sea: an ESRI shapefile of water polygons in WGS84 (osmdata.openstreetmap.de, ODbL); None = no sea.
     water_polygons: str | None = None
+    # ADR 0018 stage 2 pilot: these tiles also get the constrained ground part `ground.bin`.
+    ground_tiles: list[TileId] = field(default_factory=list)
+    # Debug only: on those tiles, draw the reference ground mesh instead of the road/sidewalk/kerb
+    # meshes and sink the heightfield under it (ground_tile.PREVIEW_DROP), so today's game shows it.
+    ground_preview: bool = False
 
     def __post_init__(self):
         if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
@@ -153,6 +159,10 @@ class RegionConfig:
         if extent > 4 * self.max_tiles:
             raise RegionError(f"the tiles span {extent} grid cells; a region must be compact (at most "
                               f"{4 * self.max_tiles} for max_tiles {self.max_tiles})")
+        if not set(self.ground_tiles) <= set(self.tiles):
+            raise RegionError("ground_tiles must be tiles of the region")
+        if self.ground_preview and not self.ground_tiles:
+            raise RegionError("ground_preview needs ground_tiles")
         if not 5 <= self.samples <= MAX_SAMPLES or self.samples % 2 == 0:
             raise RegionError(f"samples must be odd and within 5..{MAX_SAMPLES}, got {self.samples}")
 
@@ -1436,6 +1446,22 @@ def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tu
                                             "holes": len(holes)}
 
 
+def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _MeshBucket, elevated: dict,
+                   paths, surface_paints: SurfacePaints, water_polys, rail_bed, holes) -> tuple:
+    """The ground pilot's inputs (working frame), shared by every pilot tile (ground_tile)."""
+    if not cfg.ground_tiles:
+        return ()
+    surfaces = {}
+    for name, bucket in (("road", carriageway), ("sidewalk", sidewalks)):
+        kept = _MeshBucket()
+        kept.parts = [p for k, p in enumerate(bucket.parts) if k not in elevated[name + "s"]]
+        surfaces[name] = _bucket_arrays(kept)
+    # Grass paints count too: a park painted over a paved landuse is ground again.
+    areas = [("ground" if c == 0 else SURFACE_PALETTE[c], p) for c, p in zip(surface_paints.classes, surface_paints.polys)]
+    areas = [("rail", rail_bed)] * (rail_bed is not None) + [("water", p) for p in water_polys] + areas
+    return surfaces, paths, areas, [np.asarray(h, float) for h in holes]
+
+
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
            geoid: Geoid, say: Progress) -> dict:
     sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
@@ -1630,16 +1656,21 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
         f"{len(holes)} portal holes")
+    elevated = {"roads": set(), "sidewalks": set()}  # bucket parts on bridges / in tunnels (not ground)
     for li, ln in enumerate(lines):
         c = _centreline_from(ln.pts, ln.ys, bank(li, ln.dist))
         if c is None:
             continue
+        marks = (len(carriageway.parts), len(sidewalks.parts))
         pieces = []
         for p in split_line(ln, layout.cuts.get(li, [])):
             dd = p.d0 + np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p.pts, axis=0), axis=1))])
             pieces.append(_centreline_from(p.pts, p.ys, bank(li, dd)))
         _add_road(ln.prof, c, [p for p in pieces if p is not None], layout.mark_gaps.get(li, []),
                   layout.edge_gaps.get(li, []), carriageway, sidewalks, kerbs, markings)
+        if ln.bridge:  # bridges and tunnels
+            elevated["roads"].update(range(marks[0], len(carriageway.parts)))
+            elevated["sidewalks"].update(range(marks[1], len(sidewalks.parts)))
     say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
         f"stripes, {len(layout.stop_lines)} stop lines")
     _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank)
@@ -1665,6 +1696,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if sw.carries == structures.PATH:
             c = _centreline_from(sw.pts, sw.y)
             if c is not None:
+                elevated["sidewalks"].add(len(sidewalks.parts))
                 sidewalks.add(_strip(c, -sw.half, sw.half))
 
     say("rail: tracks")
@@ -1857,6 +1889,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     p_alpha = light(pv) if len(pv) else np.zeros(0)
     p_owner = owners(pv[pf].mean(axis=1)) if len(pf) else np.zeros(0, int)
     deck_pieces, tube_pieces, holes_w = _structure_pieces(decks, tubes, holes, owners, surf)
+    ground_inputs = _ground_inputs(cfg, carriageway, sidewalks, elevated, (pv, pf, p_lift), surface_paints,
+                                   water_polys, rail_bed, holes)
     b_by_owner: dict[int, list[_Building]] = {}
     for b in buildings:
         b_by_owner.setdefault(b.owner, []).append(b)
@@ -1885,6 +1919,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             used, nf, _ = _select(v, f, sel)
             _chunk(name, apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
         n_buildings = _building_chunks(b_by_owner.get(ti, []), t, cfg.chunk_size, nodes)
+        ground = None
+        if t.id in cfg.ground_tiles:
+            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, *ground_inputs)
+            say(f"tile {t.id}: ground {ground.stats}")
+            if cfg.ground_preview:
+                for key in [k for k in nodes if k.startswith(("roads_", "sidewalks_", "kerbs_"))]:
+                    del nodes[key]
+                nodes.update(ground_tile.preview_nodes(ground.mesh, cfg.chunk_size, _chunk))
+                q, t.offset, t.step = heightfield.encode(t.terrain.h - ground_tile.PREVIEW_DROP)
+                t.stats["terrain"] = heightfield.residual_bytes(q)
         if nodes:
             scene = trimesh.Scene()
             for key in sorted(nodes):
@@ -1971,6 +2015,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             meta["water"] = {"encoding": water_mod.ENCODING, "areas": tile_water.areas, "lines": tile_water.lines}
         if structures_bin is not None:
             meta["structures"] = structures_meta
+        if ground is not None:
+            ground_raw = ground.part.encode()
+            if len(ground_raw) > ground_mesh.MAX_RAW_SIZE:
+                raise RegionError(f"tile {t.id} part ground.bin is {len(ground_raw)} bytes, more than the "
+                                  f"{ground_mesh.MAX_RAW_SIZE} the game accepts")
+            meta["ground"] = {"encoding": ground_mesh.ENCODING, "classes": list(ground_mesh.CLASSES),
+                              "chunk": ground_mesh.CHUNK, "faces": len(ground.part.faces),
+                              "vertices": len(ground.part.xz)}
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
             "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),
@@ -1987,6 +2039,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             parts["water.bin"] = {**_part(out, t.id, "water.bin", tile_water.data), "part_version": water_mod.VERSION}
             totals["water_areas"] += tile_water.areas
             totals["water_lines"] += tile_water.lines
+        if ground is not None:
+            parts["ground.bin"] = {**_part(out, t.id, "ground.bin", ground_raw), "part_version": ground_mesh.PART_VERSION}
         if structures_bin is not None:
             parts["structures.bin"] = {**_part(out, t.id, "structures.bin", structures_bin),
                                        "part_version": structures.PART_VERSION}

@@ -74,6 +74,24 @@ def test_build_region_end_to_end(town, flat_dem, tmp_path, capsys):
     assert "region unit-test" in capsys.readouterr().out
 
 
+def test_build_region_ground_pilot_options(town, flat_dem, tmp_path, capsys):
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import region_tiles_for_routes
+    pilot = str(region_tiles_for_routes(find_routes(town, "99"), 17, 0)[0])
+    out = tmp_path / "region"
+    rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
+               "--out", str(out), "--zoom", "17", "--buffer-tiles", "0", "--ground-tile", pilot, "--ground-preview"])
+    assert rc == 0
+    assert "ground.bin" in json.loads((out / "manifest.json").read_text())["tiles"][pilot]["parts"]
+    rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
+               "--out", str(out), "--zoom", "17", "--buffer-tiles", "0", "--ground-tile", "17/1/1"])
+    assert rc == 2 and "ground_tiles must be tiles of the region" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as e:
+        main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
+              "--out", str(out), "--ground-tile", "17/x"])
+    assert e.value.code == 2 and "z/x/y" in capsys.readouterr().err
+
+
 def test_build_region_needs_a_geoid(town, flat_dem, tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         main(["build-region", "--pbf", town, "--dem", flat_dem, "--ref", "99", "--id", "x", "--out", str(tmp_path)])
