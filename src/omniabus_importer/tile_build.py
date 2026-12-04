@@ -66,9 +66,9 @@ from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
-from .path_clip import clip_path, drivable_surface, overlap_area
 from .lighting import bake as bake_light
 from .osm_routes import Route
+from .path_clip import clip_path, drivable_surface, overlap_area
 from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways

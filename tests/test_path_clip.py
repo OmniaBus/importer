@@ -44,3 +44,23 @@ def test_overlap_area_before_and_after():
 def test_no_drivable_surface_keeps_everything():
     path = np.array([[0.0, 0.0], [5.0, 0.0]])
     assert clip_path(path, None)[0].shape == (2, 2)
+
+
+def test_path_along_the_carriageway_edge_is_kept():
+    drivable = drivable_surface([(LineString([(-50, 0), (50, 0)]), 7.0)], [])
+    path = np.array([[0.0, 3.5], [20.0, 3.5]])
+    assert len(clip_path(path, drivable)) == 1
+
+
+def test_short_uncut_path_is_kept_but_short_leftovers_are_dropped():
+    drivable = drivable_surface([(LineString([(-50, 0), (50, 0)]), 7.0)], [])
+    stub = np.array([[0.0, 5.0], [0.5, 5.0]])
+    assert len(clip_path(stub, drivable)) == 1
+    pieces = clip_path(np.array([[0.0, 3.0], [0.0, 10.0]]), drivable)
+    assert len(pieces) == 1 and pieces[0][:, 1].min() >= 3.5 - 1e-6
+
+
+def test_path_crossing_two_roads_gives_ordered_pieces():
+    roads = [(LineString([(-50, 0), (50, 0)]), 7.0), (LineString([(-50, 30), (50, 30)]), 7.0)]
+    pieces = clip_path(np.array([[0.0, -20.0], [0.0, 50.0]]), drivable_surface(roads, []))
+    assert [round(float(p[0, 1])) for p in pieces] == [-20, 4, 34]

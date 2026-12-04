@@ -8,6 +8,7 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString
 
+EDGE_TOLERANCE = 1e-3  # m, a path that only grazes the surface edge is not cut
 MIN_PIECE = 1.0  # shorter leftovers (between two roads, at a kerb) are not worth a ribbon
 
 
@@ -33,12 +34,16 @@ def drivable_surface(roads: list[tuple[LineString, float]], junction_polys: list
 
 
 def clip_path(xz: np.ndarray, drivable: Drivable | None) -> list[np.ndarray]:
-    """The parts of the polyline `xz` (n, 2) outside the drivable surface, in path order."""
+    """The parts of the polyline `xz` (n, 2) outside the drivable surface, in path order.
+
+    Only the path's centre line is cut: a path running alongside a road keeps its full ribbon
+    (it overlaps the road edge by up to half its width, flush with the road)."""
     if drivable is None:
         return [xz]
     line = LineString(xz)
     surface = drivable.near(line)
-    if surface is None:
+    # A path along a carriageway edge only touches it: that is not a crossing.
+    if surface is None or not line.intersects(surface.buffer(-EDGE_TOLERANCE)):
         return [xz]
     out = []
     rest = line.difference(surface)
