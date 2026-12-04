@@ -66,12 +66,14 @@ def _valid(p: Polygon) -> list[Polygon]:
 
 
 def _near(verts_w: np.ndarray, faces: np.ndarray, quad_w: Polygon) -> np.ndarray:
-    """Faces with their centre within NEAR of the tile quad (working frame)."""
+    """Faces whose bounds reach within NEAR of the tile quad's bounds (working frame); a big
+    triangle (junction plane, cap) with its centre outside can still cover part of the tile."""
     if not len(faces):
         return np.zeros(0, bool)
-    c = verts_w[faces].mean(axis=1)
+    tri = verts_w[faces]
+    lo, hi = tri.min(axis=1), tri.max(axis=1)
     x0, z0, x1, z1 = quad_w.buffer(NEAR).bounds
-    return (c[:, 0] >= x0) & (c[:, 0] <= x1) & (c[:, 2] >= z0) & (c[:, 2] <= z1)
+    return (hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 2] >= z0) & (lo[:, 2] <= z1)
 
 
 def build_tile_ground(tile, quad_w: Polygon, h_ref: float, surfaces: dict[str, tuple[np.ndarray, np.ndarray]],

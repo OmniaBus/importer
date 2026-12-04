@@ -320,3 +320,9 @@ def test_terrain_edges_between_two_roads_follow_the_terrain():
     # On the chunk line z = 0 between the roads, the ground follows the wave (no 160 m chord).
     for x in (80.0, 120.0, 160.0):
         assert height_at(m, x, 1.0, "ground") == pytest.approx(wavy(x, 0.0), abs=0.25)
+
+
+def test_near_keeps_big_triangles_reaching_into_the_tile():
+    v = np.array([[-20, 0, -20], [-20, 0, 20], [2, 0, 0], [500, 0, 500], [501, 0, 500], [500, 0, 501]], float)
+    f = np.array([[0, 1, 2], [3, 4, 5]])
+    assert ground_tile._near(v, f, box(0, 0, 100, 100)).tolist() == [True, False]
