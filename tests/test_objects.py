@@ -590,3 +590,12 @@ def test_bridge_ends_count_as_carriageway_but_not_the_span():
     cw = Carriageways([bridge])
     assert cw.clear((5.0, 0.0)) is not None and abs(cw.clear((5.0, 0.0))[1]) > bridge.prof.width / 2  # pushed off the ramp
     assert tuple(cw.clear((100.0, 0.0))) == (100.0, 0.0)  # under the deck: stays
+
+
+def test_mapped_give_way_beside_the_road_suppresses_the_generated_one():
+    lines = [line([10, 1, 11], [[-80, 0], [0, 0], [80, 0]], "primary"),
+             line([20, 1], [[0, -60], [0, 0]], "residential")]
+    layout = build_junctions(lines, set(), set())
+    signs = place_signs(lines, layout, ["", ""], [(5, np.array([-4.0, -12.0]), {"highway": "give_way"})])
+    gw = [s for s in signs if s.cls == "sign.priority.give_way"]
+    assert len(gw) == 1 and "generated" not in gw[0].params

@@ -826,6 +826,12 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
                 p = carriageways.clear((l.x, l.z))
                 if p is None:
                     continue
+                if roads_union is not None and np.hypot(p[0] - l.x, p[1] - l.z) > 1e-3:
+                    # Moved off a road: point the arm at the nearest road again from the new spot.
+                    q = shapely.ops.nearest_points(shapely.Point(float(p[0]), float(p[1])), roads_union)[1]
+                    dv = np.array([q.x - p[0], q.y - p[1]])
+                    if np.linalg.norm(dv) > 0.1:
+                        l.heading = float(np.arctan2(-dv[0], -dv[1]))
                 l.x, l.z = float(p[0]), float(p[1])
             kept.append(l)
         lamps = kept
@@ -966,6 +972,8 @@ def _tile_objects(t: _Tile, ti: int, placed, pos_w, owner, controllers, c_pos_w,
         return objects.encode(records, ctrl), len(records), len(ctrl)
     except ValueError as e:  # beyond the game's limits: it would refuse the part
         raise RegionError(f"tile {t.id}: objects part: {e}") from e
+
+
 class _SeaLevel:
     """Stands in for the DEM where the ground is orthometric height 0 (the sea surface)."""
 

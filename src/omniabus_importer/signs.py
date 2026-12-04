@@ -193,9 +193,9 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
         direction = tags.get("traffic_sign:direction") or tags.get("direction")
         on = [(li, k) for li, k in occ.get(nid, []) if not lines[li].bridge]
         spots = []  # (xz, facing, surface)
+        priority = any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs)
         if on:
             li, k = min(on)
-            priority = any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs)
             if priority and direction not in ("forward", "backward", "both"):
                 # No direction tagged: the sign applies towards the nearest junction, seen along every
                 # way through the node (a way may be split right at the sign).
@@ -219,6 +219,8 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
                 continue
             li, d, off = near
             ln = lines[li]
+            if priority:  # a mapped priority sign beside the road covers that approach too
+                priority_on.setdefault(li, []).append(d)
             side = 1 if off >= 0 else -1
             travel = travel_sign(ln, side)
             if travel > 0 and direction == "backward" or travel < 0 and direction == "forward":
