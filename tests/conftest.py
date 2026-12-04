@@ -210,6 +210,17 @@ class RegionView:
                     n += len(sc.geometry[sc.graph[node][1]].faces)
         return n
 
+    def surface(self, x: float, z: float) -> str:
+        """Hard-ground class (surface.bin) of the cell under (x, z); "grass" where the tile has no part."""
+        key = self.owner(x, z)
+        m, meta = self.from_view[key], self.metas[key]
+        p = np.array([x, self.height(x, z), z]) @ m[:3, :3].T + m[:3, 3]
+        raster = read_surface(self.dir, key, meta)
+        if raster is None:
+            return "grass"
+        s = meta["surface"]
+        return s["palette"][raster[int((p[2] - s["min_z"]) // s["spacing"]), int((p[0] - s["min_x"]) // s["spacing"])]]
+
     def cover(self, x: float, z: float) -> str:
         key = self.owner(x, z)
         m, meta = self.from_view[key], self.metas[key]
@@ -217,6 +228,14 @@ class RegionView:
         g = meta["groundcover"]
         cover = read_groundcover(self.dir, key, meta)
         return g["palette"][cover[int(round((p[2] - g["min_z"]) / g["spacing"])), int(round((p[0] - g["min_x"]) / g["spacing"]))]]
+
+
+def read_surface(region_dir, key: str, meta: dict) -> np.ndarray | None:
+    """Cell raster of the optional surface.bin (rows = z), None if the tile has no such part."""
+    s = meta.get("surface")
+    if s is None:
+        return None
+    return np.frombuffer(read_part(region_dir, key, "surface.bin"), np.uint8).reshape(s["depth"], s["width"])
 
 
 def build_town_region(pbf: str, dem: str, out, zoom: int = 16, buffer: int = 1, samples: int = 65, geoid=48.0,

@@ -65,6 +65,8 @@ from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
 from .styles import DEFAULT as STYLE
+from .surface import PART_VERSION as SURFACE_PART_VERSION, SURFACE_PALETTE, SURFACE_SPACING
+from .surface import SurfacePaints, cell_centres, rasterize_surface, surface_paint
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
                          tree_kind, tree_row)
 from . import water as water_mod
@@ -715,6 +717,7 @@ def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
     """Trees (single, rows, woods) and land-use polygons for the ground-cover classes."""
     trees = []
     ground: list[tuple[str, Polygon]] = []
+    paints: list[tuple[str, int, Polygon]] = []  # hard-ground surface classes (surface.py)
 
     def to_poly(ring_lonlat):
         lo, la = np.array(ring_lonlat).T
@@ -724,7 +727,8 @@ def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
     # Areas (closed ways and multipolygons) for land use and woods.
     for a in osmium.FileProcessor(cfg.pbf).with_areas().with_filter(osmium.filter.EntityFilter(osmium.osm.AREA)):
         cls = ground_class(a.tags)
-        if cls is None:
+        paint = surface_paint(a.tags, a.from_way())
+        if cls is None and paint is None:
             continue
         for outer in a.outer_rings():
             coords = [(n.lon, n.lat) for n in outer if n.location.valid()]
@@ -739,6 +743,10 @@ def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
             if poly.is_empty or not poly.intersects(region_box):
                 continue
             poly = poly.intersection(region_box)
+            if paint:
+                paints.append((paint[0], paint[1], poly))
+            if cls is None:
+                continue
             ground.append((cls, poly))
             if cls in ("forest", "wood"):
                 trees += fill_wood(a.orig_id(), poly, a.tags, blocked)
@@ -758,7 +766,7 @@ def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
                 line = to_poly(coords)
                 mapped += [t for t in tree_row(obj.id, line, obj.tags)
                            if region_box.contains(shapely.Point(t.x, t.z))]
-    return trees + clear_of(mapped, blocked), ground
+    return trees + clear_of(mapped, blocked), ground, paints
 
 
 def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles, lit_by_way, buildings):
@@ -1382,7 +1390,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     water_polys = water.cover_polygons()
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable if not nw.tunnel] +
                                 building_polys + water_polys)
-    trees, ground_areas = _vegetation(cfg, to_w, region_box, blocked)
+    trees, ground_areas, surface_paints = _vegetation(cfg, to_w, region_box, blocked)
+    surface_paints = SurfacePaints(surface_paints)
     ground_areas += [("water", p) for p in water_polys]
     tree_arr = np.array([[tr.x, tr.z, tr.height, tr.kind] for tr in trees], float).reshape(-1, 4)
     tree_pos = np.column_stack([tree_arr[:, 0], surf.sample(tree_arr[:, 0], tree_arr[:, 1]), tree_arr[:, 1]]) \
@@ -1539,13 +1548,18 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         gw = apply(t.to_w, np.stack([gx, t.terrain.sample(gx, gz), gz], axis=-1).reshape(-1, 3))
         cover = rasterize_ground(ground_areas, gw[:, 0].reshape(gx.shape), gw[:, 2].reshape(gx.shape))
 
+        g = half * t.spacing
+        bmax_x, bmax_z = math.ceil(t.bbox[1] * 1e3) / 1e3, math.ceil(t.bbox[3] * 1e3) / 1e3
+        sc_x, sc_z = cell_centres(-g, bmax_x), cell_centres(-g, bmax_z)
+        sgx, sgz = np.meshgrid(sc_x, sc_z)
+        sw = apply(t.to_w, np.stack([sgx, t.terrain.sample(sgx, sgz), sgz], axis=-1).reshape(-1, 3))
+        surface = rasterize_surface(surface_paints, sw[:, 0].reshape(sgx.shape), sw[:, 2].reshape(sgx.shape))
         structures_bin, structures_meta = _structures_part(t, ti, deck_pieces, tube_pieces, holes_w)
 
         quad = quads_w[ti]
         roads_t = [meta for ls, meta in road_meta if ls.intersects(quad)]
         o_lon, o_lat = t.id.centre()
         ecef = np.array(geodetic_to_ecef(o_lon, o_lat, 0.0))
-        g = half * t.spacing
         meta = {
             "format": "omniabus-tile",
             "format_version": FORMAT_VERSION,
@@ -1560,6 +1574,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                         "spacing": t.spacing, "min_x": -g, "min_z": -g, "offset": t.offset, "step": t.step},
             "groundcover": {"encoding": "uint8", "width": len(gc_x), "depth": len(gc_z), "spacing": GROUNDCOVER_SPACING,
                             "min_x": -g, "min_z": -g, "palette": list(GROUND_PALETTE)},
+            **({"surface": {"encoding": "uint8", "width": len(sc_x), "depth": len(sc_z), "spacing": SURFACE_SPACING,
+                            "min_x": -g, "min_z": -g, "palette": list(SURFACE_PALETTE)}} if surface.any() else {}),
             "lamps": {"count": int(len(lamp_bin)), "record_floats": LAMP_RECORD,
                       "encoding": "float32-le head x,y,z, heading, kind (0 mast, 1 suspended), anchor A x,y,z,"
                                   " is_pole, anchor B x,y,z, is_pole"},
@@ -1582,6 +1598,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "groundcover.bin": _part(out, t.id, "groundcover.bin", cover.astype(np.uint8).tobytes()),
             "meshes.glb": _part(out, t.id, "meshes.glb", glb),
             "lamps.bin": _part(out, t.id, "lamps.bin", lamp_bin.tobytes()),
+            **({"surface.bin": {**_part(out, t.id, "surface.bin", surface.tobytes()),
+                                "part_version": SURFACE_PART_VERSION}} if surface.any() else {}),
             "trees.bin": _part(out, t.id, "trees.bin", tree_bin.tobytes()),
         }
         if tile_water is not None:
