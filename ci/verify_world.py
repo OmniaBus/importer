@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import sys
 import time
@@ -39,7 +40,7 @@ def _reader(base: str):
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r:
                         return r.read()
-                except (urllib.error.URLError, OSError) as e:
+                except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                     if attempt == 4:
                         raise SystemExit(f"error: {base + key}: {e}") from None
                     time.sleep(10 * attempt)

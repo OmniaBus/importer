@@ -2,6 +2,7 @@
 into a local directory with the tools/cdn steps, and the downloader's retry/redirect rules."""
 
 import hashlib
+import http.client
 import importlib.util
 import json
 import shutil
@@ -94,6 +95,8 @@ class _Resp:
     def __exit__(self, *a):
         return False
 
+    headers = {"Last-Modified": "Thu, 03 Dec 2026 01:49:20 GMT"}
+
     def geturl(self):
         return self.url
 
@@ -108,12 +111,15 @@ def test_fetch_retries_transient_errors(tmp_path, monkeypatch):
 
     def fake_open(req, timeout):
         calls.append(req.full_url)
-        if len(calls) < 3:
+        if len(calls) == 1:
             raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+        if len(calls) == 2:
+            raise http.client.IncompleteRead(b"partial")  # body cut off mid-download
         return _Resp(b"hello", "https://example.org/dated")
     monkeypatch.setattr(bc._opener, "open", fake_open)
     monkeypatch.setattr(bc.time, "sleep", lambda s: None)
-    final, digest = bc.fetch("https://example.org/latest", tmp_path / "f", "md5", delay=0)
+    final, digest, modified = bc.fetch("https://example.org/latest", tmp_path / "f", "md5", delay=0)
+    assert bc.snapshot_stamp(final, modified) == "261203"
     assert len(calls) == 3 and final == "https://example.org/dated"
     assert digest == hashlib.md5(b"hello").hexdigest() and (tmp_path / "f").read_bytes() == b"hello"
 
@@ -141,3 +147,11 @@ def test_fetch_gives_up_and_does_not_retry_client_errors(tmp_path, monkeypatch):
     assert len(calls) == 1
     with pytest.raises(SystemExit, match="not an https URL"):
         bc.fetch("http://example.org/x", tmp_path / "f")
+
+
+def test_snapshot_stamp():
+    bc = _load("build_curated")
+    assert bc.snapshot_stamp("https://x/europe/austria/austria-261203.osm.pbf", None) == "261203"
+    assert bc.snapshot_stamp("https://x/oberosterreich.osm.pbf", "Thu, 03 Dec 2026 01:49:20 GMT") == "261203"
+    assert bc.snapshot_stamp("https://x/oberosterreich.osm.pbf", "garbage") == "unknown"
+    assert bc.snapshot_stamp("https://x/oberosterreich.osm.pbf", None) == "unknown"

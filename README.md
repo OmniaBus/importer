@@ -182,8 +182,9 @@ The curated regions (ADR 0017: built eagerly; today only `linz38`) are published
 ADR 0016 §4 requires (only GitHub Actions on `main` publish, never a developer machine), and
 needs no stored inputs:
 
-- OSM: the Geofabrik Austria extract (~0.8 GB, md5-checked; "latest" resolves to the dated
-  file, whose date goes into the cut's file name), cut to each region's `bbox`.
+- OSM: the Upper Austria extract of download.openstreetmap.fr (~170 MB, md5-checked; its
+  date goes into the cut's file name), cut to each region's `bbox`. Not Geofabrik:
+  download.geofabrik.de refuses connections from GitHub-hosted runners.
 - DEM: `dem-window` reads only the region's window (+250 m) of the BEV ALS DTM 1 m
   cloud-optimised GeoTIFF over HTTPS (~150 MB for linz38, about a minute), no resampling.
 - Geoid: the BEV geoid from the PROJ CDN, pinned by sha256 in `ci/curated.toml`.

@@ -2,10 +2,12 @@
 # .github/workflows/publish-world.yml through ci/build_curated.py). Phase 1 (ADR 0016): one
 # region per z8 cell. Every input is fetched at build time; nothing here is a local path.
 
-# OpenStreetMap: one Geofabrik extract per run, checked against its .md5. The regions are cut
-# out of it (`omniabus-import extract`) and that cut is published with the release (ODbL).
+# OpenStreetMap: one extract per run, checked against the .md5 published next to it (URL +
+# ".md5"). The regions are cut out of it (`omniabus-import extract`) and that cut is published
+# with the release (ODbL). openstreetmap.fr, not Geofabrik: download.geofabrik.de refuses
+# connections from GitHub-hosted runners (checked 2026-12-04). Upper Austria (~170 MB) covers Linz.
 [osm]
-url = "https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf"
+url = "https://download.openstreetmap.fr/extracts/europe/austria/oberosterreich.osm.pbf"
 
 # Geoid undulation rasters by name (PROJ CDN, CC BY 4.0), pinned by sha256.
 [geoid.at_bev_GEOID_GRS80_Oesterreich]
