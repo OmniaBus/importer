@@ -500,12 +500,15 @@ class Water:
     # Lines inside areas only carry the flow; the rest are strips.
     def _split_lines(self) -> None:
         self.pieces: list[tuple[int, int, LineString]] = []  # line index, flags, piece (flow direction)
+        area_tree = shapely.STRtree([a.poly for a in self.areas])
         for k, src in enumerate(self.src):
-            if self.union.is_empty or not src.intersects(self.union):
+            near = [self.areas[j].poly for j in sorted(area_tree.query(src, predicate="intersects"))]
+            if not near:
                 parts = [(0, src)]
-            else:
-                parts = [(FLAG_IN_AREA, p) for p in _lines(src.intersection(self.union))] + \
-                        [(0, p) for p in _lines(src.difference(self.union))]
+            else:  # only the areas the line meets, not the whole (possibly sea-sized) union
+                local = shapely.union_all(near)
+                parts = [(FLAG_IN_AREA, p) for p in _lines(src.intersection(local))] + \
+                        [(0, p) for p in _lines(src.difference(local))]
             for flag, p in parts:
                 if p.length >= MIN_LINE:
                     self.pieces.append((k, flag, _oriented(p, src)))
