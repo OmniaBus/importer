@@ -104,9 +104,14 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `groundcover.bin` | Land-use class per 4 m point sample (`uint8`, row 0 = north), indexing `groundcover.palette` in `tile.json` (`0` = `default`, no land-use area); the game owns the colours |
 | `meshes.glb` | Roads, sidewalks, kerbs, markings (street light baked into the vertex alpha) and buildings |
 | `lamps.bin`, `trees.bin` | As in 0.4; the game computes the street-light glow on the terrain from `lamps.bin` |
+| `objects.bin` *(optional, `part_version` 1)* | Generic placed objects (ADR 0014): traffic lights + signal controllers, traffic signs, bus/tram stop poles and furniture, benches, bins, bollards, … — see [docs/objects.md](docs/objects.md). Tiles without objects omit it |
 | `water.bin` | Optional (only tiles with water; manifest entry with `"part_version": 1`): water areas as rings with the water-surface height per vertex, and waterways as lines in flow direction with their width (`omniabus-water-v1`) |
 | `structures.bin` | Optional (`part_version` 1, contract `structures`): bridge decks with parapets and supports, tunnel tubes, culverts and terrain holes at tunnel portals; see [docs/structures.md](docs/structures.md) |
 | `rail.bin` (optional) | Railway and tram tracks, switches, level crossings, overhead-line supports and contact wires (`"part_version": 1` in the manifest; layout: contract rail v0.1, see below) |
+
+`tile.json` also carries `region_keys` (country / state / city, e.g. `["at", "at.ooe", "at.ooe.linz"]`;
+the game picks regional styles with them) and, when the tile has `objects.bin`, an `objects`
+header (`encoding`, `count`, `controllers`).
 
 Every tile has its own frame `enu-v1`: true East-North-Up at the Mercator tile centre, ellipsoidal
 height 0, Godot `x = E, y = U, z = −N`. The importer decides everything region-wide once (roads,

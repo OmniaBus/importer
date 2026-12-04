@@ -59,9 +59,10 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
     try:
         tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
         geoid = args.geoid if args.geoid is not None else args.geoid_constant
+        keys = [k.strip() for k in args.region_keys.split(",") if k.strip()] if args.region_keys is not None else None
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
-                           water_polygons=args.water_polygons)
+                           region_keys=keys, water_polygons=args.water_polygons)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
@@ -128,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="required fraction (0-1) of every tile covered by real DEM data; default 1 = fail if any "
                         "part is outside the raster or nodata; lower values fill the gap with the nearest valid "
                         "height and warn (0 = accept any partial coverage; no coverage at all always fails)")
+    p.add_argument("--region-keys", metavar="KEYS",
+                   help="comma-separated region keys for the game's regional styles, most general first "
+                        "(e.g. at,at.ooe,at.ooe.linz); default: derived from the region centre")
     p.add_argument("--water-polygons", metavar="SHP",
                    help="sea: water-polygons-split-4326/water_polygons.shp from osmdata.openstreetmap.de (ODbL); "
                         "without it the region has no sea (lakes and rivers come from --pbf)")

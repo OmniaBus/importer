@@ -21,6 +21,12 @@ from conftest import (LAT0, LON0, OsmBuilder, RegionView, bilinear, build_town_r
                       read_meta, read_part, read_terrain)
 
 PARTS = ["groundcover.bin", "lamps.bin", "meshes.glb", "terrain.bin", "tile.json", "trees.bin"]
+OPTIONAL_PARTS = {"objects.bin": 1, "water.bin": 1}  # optional part -> part_version (contract tile-parts)
+
+
+def _parts(manifest, key):
+    """Required parts plus the optional ones this tile lists."""
+    return sorted(PARTS + [p for p in OPTIONAL_PARTS if p in manifest["tiles"][key]["parts"]])
 GEOID = 48.0
 ZOOM = 17  # ~200 m tiles: the 600 m fixture line crosses several of them
 
@@ -56,7 +62,8 @@ def test_directory_layout(built):
     keys = list(manifest["tiles"])
     assert sorted(p.name for p in out.iterdir()) == ["17", "manifest.json"]
     files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
-    assert files == sorted(["manifest.json"] + [f"{k}/{p}.zst" for k in keys for p in PARTS])
+    assert files == sorted(["manifest.json"] + [f"{k}/{p}.zst" for k in keys for p in _parts(manifest, k)])
+    assert any("objects.bin" in manifest["tiles"][k]["parts"] for k in keys)
 
 
 def test_region_tiles_cover_the_line(built):
@@ -91,8 +98,9 @@ def test_manifest_parts_match_files(built):
     out, m, *_ = built
     for key, entry in m["tiles"].items():
         assert entry["format_version"] == "0.8" and entry["min_mesher"] == MIN_MESHER == 1
-        assert sorted(entry["parts"]) == PARTS
+        assert sorted(entry["parts"]) == _parts(m, key)
         for part, p in entry["parts"].items():
+            assert p.get("part_version") == OPTIONAL_PARTS.get(part)
             blob = (out / key / f"{part}.zst").read_bytes()
             assert p["file"] == f"{part}.zst"
             assert p["sha256"] == hashlib.sha256(blob).hexdigest()

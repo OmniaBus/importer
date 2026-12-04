@@ -138,6 +138,108 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
             assert view.height(x, z) <= near[:, 1].min()
 
 
+def _objects(view):
+    """All placed objects of the region in the view frame, with their tile, and the controllers."""
+    from omniabus_importer.objects import decode
+    from conftest import read_part
+    recs, ctrls = [], []
+    for k, meta in view.metas.items():
+        entry = view.manifest["tiles"][k]["parts"].get("objects.bin")
+        assert (entry is None) == ("objects" not in meta)
+        if entry is None:
+            continue
+        assert entry["part_version"] == 1
+        r, c = decode(read_part(view.dir, k, "objects.bin"))
+        assert meta["objects"] == {"encoding": "omniabus-objects-v1", "count": len(r), "controllers": len(c)}
+        for o in r:
+            recs.append({**o, "tile": k, "view": view._move(k, o["pos"])[0]})
+        ctrls += [{**cc, "tile": k} for cc in c]
+    return recs, ctrls
+
+
+def test_placed_objects_in_the_region(osm, tmp_path, flat_dem):
+    from osmium.osm.mutable import Node
+
+    def extra(b):
+        b.nodes = [Node(id=3, location=n.location, tags={"highway": "traffic_signals"}) if n.id == 3 else n
+                   for n in b.nodes]
+        b.node(61, -60, -9, amenity="bench")
+        b.node(62, 60, 9, barrier="bollard")
+        b.node(63, -250, -6, traffic_sign="AT:52.10a[30]")
+
+    out, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    recs, ctrls = _objects(view)
+    assert stats["objects"] == len(recs)
+    assert all(m["region_keys"] == ["at", "at.ooe", "at.ooe.linz"] for m in view.metas.values())
+    by_cls = {}
+    for r in recs:
+        by_cls.setdefault(r["class"], []).append(r)
+    # Both route stops get a Linz AG pole (untagged stops in Linz) linked to tile.json stops of the same tile.
+    poles = by_cls["bus_stop.pole.linz_ag"]
+    stops = {s["osm_id"]: s for s in view.stops()}
+    assert sorted(p["params"]["stop"].value for p in poles) == sorted(stops) == [20, 21]
+    for p in poles:
+        s = stops[p["params"]["stop"].value]
+        assert p["tile"] == s["tile"] and p["params"]["lines"] == "99"
+        assert np.linalg.norm(p["view"][[0, 2]] - s["view"][[0, 2]]) < 1.0  # mapped beside the road: kept
+    # The signalised junction: one controller, heads in its tile, groups resolve.
+    assert len(ctrls) == 1 and ctrls[0]["kind"] == "junction"
+    heads = by_cls["traffic_light.vehicle.3aspect"]
+    assert len(heads) == 3 and all(h["tile"] == ctrls[0]["tile"] for h in heads)
+    assert {h["params"]["signal_group"] for h in heads} == {f"{ctrls[0]['id']}.{g}" for g in ctrls[0]["groups"]}
+    assert ctrls[0]["programs"][0]["phases"]
+    assert len(by_cls["sign.prohibition.speed_limit"]) == 1
+    assert len(by_cls["bench"]) == 1 and len(by_cls["bollard"]) == 1
+    # Every foot stands on the terrain (plus the road lift / kerb of its surface).
+    for r in recs:
+        x, y, z = r["view"]
+        assert -0.05 < y - view.height(x, z) < 0.30, r["class"]
+
+
+def test_no_pole_stands_on_a_drivable_surface(osm, tmp_path, flat_dem):
+    """Region-wide: no placed object (bollards aside) and no lamp mast inside or within 0.3 m of
+    the road meshes (carriageways, junction polygons, join caps), checked per tile against the
+    triangles the game draws."""
+    import shapely
+    import trimesh
+    from conftest import read_part
+    from omniabus_importer.objects import decode
+
+    def extra(b):
+        b.node(64, 60, 0.5, highway="street_lamp")  # mapped in the middle of the road (main road at z = 0)
+        b.node(65, 1, 1, traffic_sign="AT:52.10a[30]")  # on the junction area at node 3
+        b.node(66, -2, -3, highway="give_way")
+
+    out, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    checked = 0
+    for k in view.metas:
+        sc = view.scene(k)
+        tris = []
+        for node in sc.graph.nodes_geometry:
+            if node.startswith("roads"):
+                tf, g = sc.graph[node]
+                m = sc.geometry[g]
+                tris.append(trimesh.transform_points(m.vertices, tf)[m.faces][:, :, [0, 2]])
+        if not tris:
+            continue
+        road = shapely.union_all(shapely.polygons(np.vstack(tris)))
+        pts = []
+        if "objects.bin" in view.manifest["tiles"][k]["parts"]:
+            pts += [(r["class"], r["pos"][[0, 2]]) for r in decode(read_part(out, k, "objects.bin"))[0]
+                    if r["class"] != "bollard"]
+        lamps = np.frombuffer(read_part(out, k, "lamps.bin"), "<f4").reshape(-1, 13)
+        pts += [("street_light.mast", l[[5, 7]]) for l in lamps if l[4] == 0]
+        for cls, p in pts:
+            checked += 1
+            assert road.distance(shapely.Point(*p)) >= 0.3, (cls, p)
+    assert checked > 10
+    # The lamp mapped on the road was moved off it and its arm points back at the road (z = 0).
+    lamps = view.lamps()
+    moved = [l for l in lamps if l[4] == 0 and abs(l[5] - 60.0) < 3.0 and abs(l[7]) < 10.0]
+    assert len(moved) == 1
+    foot, head = moved[0][[5, 7]], moved[0][[0, 2]]
+    assert abs(foot[1]) > 3.0  # beside the carriageway now
+    assert np.sign(head[1] - foot[1]) == -np.sign(foot[1])  # arm towards the road
 def test_surface_part_marks_paved_ground(osm, tmp_path, flat_dem):
     def extra(b):
         ring = [b.node(150 + i, dx, dy) for i, (dx, dy) in enumerate(((100, 60), (140, 60), (140, 100), (100, 100)))]

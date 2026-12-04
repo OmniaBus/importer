@@ -1,6 +1,10 @@
 """Build a region of OmniaBus world tiles (tile format 0.8, see omniabus/docs/formats/tile-v0.md).
 
 Format 0.8 = 0.7 + the optional part water.bin (water.py; listed with its own "part_version").
+Optional part objects.bin (objects.py, ADR 0014; "part_version" 1): generic placed objects —
+traffic lights with their signal controllers (signals.py), traffic signs (signs.py), stop poles
+and street furniture (furniture.py), all kept off the carriageways (roadside.py); every tile.json
+also carries "region_keys" (styles.region_keys) for the game's regional styles.
 
 Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipped together:
 - The region is a set of Web-Mercator tiles (z14 for the world; see grid.py). Each tile has
@@ -53,11 +57,12 @@ import zstandard
 from scipy.ndimage import distance_transform_edt
 from shapely.geometry import LineString, Polygon, box
 
-from . import __version__, heightfield, rail
+from . import __version__, heightfield, objects, rail
 from . import structures
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
                         shopfront_faces)
 from .elevation import ElevationModel, Geoid
+from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
@@ -65,8 +70,11 @@ from .lighting import bake as bake_light
 from .osm_routes import Route
 from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve, junction_cap
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
+from .roadside import Carriageways, LineIndex, keep_off_carriageways
+from .signals import place_signals
+from .signs import place_signs
 from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
-from .styles import DEFAULT as STYLE
+from .styles import DEFAULT as STYLE, pole_class, region_keys
 from .surface import PART_VERSION as SURFACE_PART_VERSION, SURFACE_PALETTE, SURFACE_SPACING
 from .surface import SurfacePaints, cell_centres, rasterize_surface, surface_paint
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
@@ -119,6 +127,9 @@ class RegionConfig:
     max_tiles: int = MAX_TILES
     dem_attribution: str = "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0"
     geoid_attribution: str = "Geoid: BEV – Bundesamt für Eich- und Vermessungswesen, GEOID_GRS80_Oesterreich, CC BY 4.0"
+    # Region keys for the game's style choice (ADR 0014 §4, e.g. ["at", "at.ooe", "at.ooe.linz"]);
+    # None = derived from the region centre (styles.region_keys).
+    region_keys: list[str] | None = None
     # Sea: an ESRI shapefile of water polygons in WGS84 (osmdata.openstreetmap.de, ODbL); None = no sea.
     water_polygons: str | None = None
 
@@ -777,13 +788,17 @@ def _vegetation(cfg: RegionConfig, to_w, region_box, blocked):
     return trees + clear_of(mapped, blocked), ground, paints
 
 
-def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles, lit_by_way, buildings):
+def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles, lit_by_way, buildings,
+                   carriageways: Carriageways | None = None):
     """Lamp records in the working frame: head x,y,z, heading, kind, anchor A x,y,z,is_pole,
     anchor B x,y,z,is_pole; plus each lamp's foot (x, ground y, z) it stands on.
 
     Mapped lamps (highway=street_lamp) are masts at their real position; lit roads get
     generated lamps: cable-suspended over the road where the regional style says so and
-    house walls are close on both sides, masts on the right-hand edge otherwise.
+    house walls are close on both sides, masts on the right-hand edge otherwise. Masts stand at
+    least KERB_CLEARANCE outside every carriageway (`carriageways`): a mast placed beside one road
+    can land on another one at a junction, and mapped lamps are not always mapped precisely; a
+    mast boxed in by roads is dropped.
     """
     style = STYLE.lighting
     mapped: list[Lamp] = []
@@ -818,6 +833,22 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
             masts = [m for m in masts if np.min(np.hypot(hx[:, 0] - m.x, hx[:, 1] - m.z)) > style.suspended_spacing * 0.7]
         generated += hanging + masts
     lamps = [l for l in mapped + drop_near_mapped(generated, mapped) if region_box.contains(shapely.Point(l.x, l.z))]
+    if carriageways is not None:
+        kept = []
+        for l in lamps:
+            if l.kind == MAST:
+                p = carriageways.clear((l.x, l.z))
+                if p is None:
+                    continue
+                if roads_union is not None and np.hypot(p[0] - l.x, p[1] - l.z) > 1e-3:
+                    # Moved off a road: point the arm at the nearest road again from the new spot.
+                    q = shapely.ops.nearest_points(shapely.Point(float(p[0]), float(p[1])), roads_union)[1]
+                    dv = np.array([q.x - p[0], q.y - p[1]])
+                    if np.linalg.norm(dv) > 0.1:
+                        l.heading = float(np.arctan2(-dv[0], -dv[1]))
+                l.x, l.z = float(p[0]), float(p[1])
+            kept.append(l)
+        lamps = kept
     if not lamps:
         return np.zeros((0, LAMP_RECORD)), np.zeros((0, 3))
     grounds = surf.sample(np.array([l.x for l in lamps]), np.array([l.z for l in lamps])) + ROAD_LIFT
@@ -834,6 +865,127 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
                             bx, head[1] + 0.4, bz, float(bpole)])
         feet.append([l.x, ground, l.z])
     return np.array(records, float), np.array(feet, float)
+
+
+SURFACE_LIFT = {objects.GROUND: 0.0, objects.ROAD: ROAD_LIFT, objects.SIDEWALK: ROAD_LIFT + KERB_HEIGHT}
+
+
+def _route_travel(routes: list[Route], to_w, stop_w) -> dict[int, np.ndarray]:
+    """Direction (x, z) the line runs at each of its stops: the route segment nearest the stop."""
+    out: dict[int, np.ndarray] = {}
+    for r in routes:
+        lo, la = np.array(r.points).T
+        x, z = to_w(lo, la)
+        pts = np.column_stack([x, z]).astype(float)
+        if len(pts) < 2:
+            continue
+        a, ab = pts[:-1], np.diff(pts, axis=0)
+        ll = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
+        for st in r.stops:
+            if st.osm_id in out or st.osm_id not in stop_w:
+                continue
+            p = stop_w[st.osm_id][1][[0, 2]]
+            t = np.clip(np.einsum("ij,ij->i", p - a, ab) / ll, 0.0, 1.0)
+            k = int(np.argmin(np.linalg.norm(a + ab * t[:, None] - p, axis=1)))
+            out[st.osm_id] = ab[k] / np.sqrt(ll[k])
+    return out
+
+
+def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals: set[int], road_meta, stop_w,
+                    keys: list[str], routes: list[Route], carriageways: Carriageways
+                    ) -> tuple[list[objects.Placed], list[objects.Controller]]:
+    """Traffic lights + controllers, signs, stops and street furniture (working frame, ADR 0014)."""
+    osm = collect_furniture(cfg.pbf, to_w, region_box)
+    index = LineIndex(lines)
+    lights, controllers = place_signals(lines, layout, signals, osm.ped_signals, osm.signal_directions)
+    signs = place_signs(lines, layout, [m["name"] for _, m in road_meta], osm.signs, index)
+    travel = _route_travel(routes, to_w, stop_w)
+    route_stops = {sid: (name, p[[0, 2]], travel.get(sid)) for sid, (name, p, o) in stop_w.items() if o >= 0}
+    furniture = place_furniture(lines, osm, route_stops, lambda tags: pole_class(keys, tags), index)
+    # Poles placed beside one road can land on another (junction corners, parallel carriageways).
+    placed = keep_off_carriageways(lights + signs + furniture, carriageways)
+    for o in placed:  # the pole of a tile.json stop belongs to that stop's tile (contract objects)
+        sid = o.params.get("stop")
+        if sid is not None:
+            o.tile = stop_w[sid.value][2]
+    return placed, controllers
+
+
+def _ground_objects(placed, controllers, tiles: list[_Tile], owners: _Owners, h_ref: float):
+    """Working-frame positions of the objects' feet and of the controllers, standing on the
+    (quantised) terrain of the tile under each point, and the tile that owns each (the tile of
+    its owner point; -1 = outside the region, dropped)."""
+    def ground(xz: np.ndarray, lift: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+        p = np.column_stack([xz[:, 0], np.full(len(xz), h_ref), xz[:, 1]])
+        under = owners(p)
+        under = np.where(under >= 0, under, fallback)
+        out = p.copy()
+        for ti in np.unique(under[under >= 0]):
+            sel = under == ti
+            q = tiles[ti].ground(p[sel])
+            q[:, 1] += lift[sel]
+            out[sel] = apply(tiles[ti].to_w, q)
+        return out
+
+    if placed:
+        xz = np.array([[o.x, o.z] for o in placed], float)
+        own = np.array([o.owner_point for o in placed], float)
+        owner = owners(np.column_stack([own[:, 0], np.full(len(own), h_ref), own[:, 1]]))
+        forced = np.array([o.tile if o.tile is not None else -2 for o in placed])
+        owner = np.where(forced != -2, forced, owner)
+        pos = ground(xz, np.array([SURFACE_LIFT[o.surface] for o in placed]), owner)
+    else:
+        owner, pos = np.zeros(0, np.int64), np.zeros((0, 3))
+    if controllers:
+        cxz = np.array([[c.x, c.z] for c in controllers], float)
+        c_owner = owners(np.column_stack([cxz[:, 0], np.full(len(cxz), h_ref), cxz[:, 1]]))
+        c_pos = ground(cxz, np.full(len(cxz), ROAD_LIFT), c_owner)
+    else:
+        c_owner, c_pos = np.zeros(0, np.int64), np.zeros((0, 3))
+    return pos, owner, c_pos, c_owner
+
+
+def _tile_objects(t: _Tile, ti: int, placed, pos_w, owner, controllers, c_pos_w, c_owner):
+    """objects.bin of one tile (None if it has no objects), its record and controller count."""
+    sel = np.nonzero(owner == ti)[0]
+    csel = np.nonzero(c_owner == ti)[0]
+    if not len(sel) and not len(csel):
+        return None, 0, 0
+    local = {int(g): k for k, g in enumerate(sel)}
+    c_local = {int(g): f"c{k + 1}" for k, g in enumerate(csel)}
+    pos = apply(t.from_w, pos_w[sel]) if len(sel) else np.zeros((0, 3))
+    heads = _heading_in(t.from_w, np.array([placed[g].heading for g in sel], float)) if len(sel) else []
+    records = []
+    for k, g in enumerate(sel):
+        o = placed[g]
+        params = {}
+        for key, v in o.params.items():
+            if isinstance(v, objects.Link):
+                if v.index not in local:
+                    raise AssertionError(f"{o.cls}: link to an object of another tile")
+                v = objects.Link(local[v.index])
+            elif isinstance(v, objects.GroupRef):
+                if v.controller not in c_local:
+                    raise AssertionError(f"{o.cls}: signal group of a controller in another tile")
+                v = f"{c_local[v.controller]}.{v.group}"
+            params[key] = v
+        records.append((o.cls, pos[k], float(heads[k]), o.scale, params))
+    ctrl = []
+    if len(csel):
+        cp = apply(t.from_w, c_pos_w[csel])
+        for k, g in enumerate(csel):
+            c = controllers[g]
+            gh = _heading_in(t.from_w, np.array([h for _, h in c.groups.values()], float))
+            entry = {"id": c_local[int(g)], "kind": c.kind, "position": _r(cp[k].tolist(), 3),
+                     "groups": {gid: {"kind": kind, "heading": round(float(h), 4)}
+                                for (gid, (kind, _)), h in zip(c.groups.items(), gh)}}
+            if c.programs:
+                entry["programs"] = c.programs
+            ctrl.append(entry)
+    try:
+        return objects.encode(records, ctrl), len(records), len(ctrl)
+    except ValueError as e:  # beyond the game's limits: it would refuse the part
+        raise RegionError(f"tile {t.id}: objects part: {e}") from e
 
 
 class _SeaLevel:
@@ -1292,7 +1444,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
-    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel) for nw, prof, pts, ys in profiles]
+    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel, nw.tunnel)
+             for nw, prof, pts, ys in profiles]
     layout = build_junctions(lines, crossings - unmarked, signals)
     carve_lines = [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge and not nw.tunnel] + \
         layout.carve_lines()
@@ -1440,8 +1593,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     tree_owner = owners(tree_pos)
 
     say("street lights")
+    carriageways = Carriageways(lines, layout.junctions)
     lamp_rec, lamp_feet = _street_lights(cfg, to_w, region_box, surf, profiles, lit_by_way,
-                                         shapely.union_all(building_polys) if building_polys else None)
+                                         shapely.union_all(building_polys) if building_polys else None,
+                                         carriageways)
     lamp_owner = owners(lamp_feet)
     heads = lamp_rec[:, 0:3]
     light = (lambda verts: bake_light(np.asarray(verts), heads)) if len(heads) else (lambda verts: np.zeros(len(verts)))
@@ -1511,6 +1666,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     if spawn is None:
         raise RegionError("no spawn point: no route has a stop inside the region")
+
+    say("placed objects: traffic lights, signs, stops, street furniture")
+    keys = cfg.region_keys if cfg.region_keys is not None else region_keys((west + east) / 2, (south + north) / 2)
+    placed, controllers = _placed_objects(cfg, to_w, region_box, lines, layout, signals, road_meta, stop_w, keys,
+                                          routes, carriageways)
+    obj_pos, obj_owner, ctrl_pos, ctrl_owner = _ground_objects(placed, controllers, tiles, owners, h_ref)
+    say(f"placed objects: {int((obj_owner >= 0).sum())} objects, {int((ctrl_owner >= 0).sum())} signal controllers")
+
     say("meshes and parts")
     buckets = []
     for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
@@ -1529,8 +1692,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         b_by_owner.setdefault(b.owner, []).append(b)
 
     manifest_tiles = {}
-    totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "bytes": 0, "water_areas": 0,
-              "water_lines": 0, "decks": 0, "tunnels": 0}
+    totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "objects": 0, "bytes": 0,
+              "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
     for ti, t in enumerate(tiles):
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         for name, rgba, v, f, alpha, own in buckets:
@@ -1589,6 +1752,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         gw = apply(t.to_w, np.stack([gx, t.terrain.sample(gx, gz), gz], axis=-1).reshape(-1, 3))
         cover = rasterize_ground(ground_areas, gw[:, 0].reshape(gx.shape), gw[:, 2].reshape(gx.shape))
 
+        objects_bin, n_objects, n_controllers = _tile_objects(t, ti, placed, obj_pos, obj_owner, controllers,
+                                                              ctrl_pos, ctrl_owner)
         g = half * t.spacing
         bmax_x, bmax_z = math.ceil(t.bbox[1] * 1e3) / 1e3, math.ceil(t.bbox[3] * 1e3) / 1e3
         sc_x, sc_z = cell_centres(-g, bmax_x), cell_centres(-g, bmax_z)
@@ -1624,7 +1789,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "roads": roads_t,
             "stops": stops,
             "routes": route_pieces[ti],
+            "region_keys": keys,
         }
+        if objects_bin is not None:
+            meta["objects"] = {"encoding": objects.ENCODING, "count": n_objects, "controllers": n_controllers}
         try:
             tile_water = water.tile(cells[t.id], t.from_w)
         except ValueError as e:  # a contract limit (vertices, rings) exceeded
@@ -1643,6 +1811,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                 "part_version": SURFACE_PART_VERSION}} if surface.any() else {}),
             "trees.bin": _part(out, t.id, "trees.bin", tree_bin.tobytes()),
         }
+        if objects_bin is not None:  # optional part (contract tile-parts), versioned on its own
+            parts["objects.bin"] = {**_part(out, t.id, "objects.bin", objects_bin), "part_version": objects.PART_VERSION}
         if tile_water is not None:
             parts["water.bin"] = {**_part(out, t.id, "water.bin", tile_water.data), "part_version": water_mod.VERSION}
             totals["water_areas"] += tile_water.areas
@@ -1670,6 +1840,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         totals["trees"] += len(tree_bin)
         totals["lamps"] += len(lamp_bin)
         totals["stops"] += len(stops)
+        totals["objects"] += n_objects
         totals["bytes"] += sum(p["size"] for p in parts.values())
         say(f"tile {t.id}: {tri} triangles, {n_buildings} buildings, {len(tree_bin)} trees, {len(lamp_bin)} lamps")
         t.terrain = None  # written; frees ~10 MB per tile
@@ -1691,7 +1862,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return {"tiles": len(tiles), "roads": len(road_meta), "buildings": totals["buildings"],
             "shop_buildings": n_shopfronts, "trees": totals["trees"], "lamps": totals["lamps"],
-            "stops": totals["stops"], "triangles": totals["triangles"], "bytes": totals["bytes"],
+            "stops": totals["stops"], "objects": totals["objects"], "triangles": totals["triangles"],
+            "bytes": totals["bytes"],
             "water_areas": totals["water_areas"], "water_lines": totals["water_lines"],
             "decks": totals["decks"], "tunnels": totals["tunnels"],
             "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles),

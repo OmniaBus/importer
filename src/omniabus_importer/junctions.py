@@ -94,7 +94,8 @@ class RoadLine:
     pts: np.ndarray
     ys: np.ndarray
     prof: RoadProfile
-    bridge: bool = False
+    bridge: bool = False  # not draped on the ground: a bridge or a tunnel
+    tunnel: bool = False  # of those, a tunnel (underground over its whole length)
 
     def __post_init__(self):
         keep = np.concatenate([[True], np.linalg.norm(np.diff(self.pts, axis=0), axis=1) > 1e-6])
@@ -182,6 +183,7 @@ class Arm:
     limit: float = 0.0  # longest setback before meeting the next junction or the line end
     setback: float = 0.0
     signal: float | None = None  # distance out to a traffic signal on the approach
+    stop: float | None = None  # distance out to where inbound traffic stops (signal or give-way), if it must
 
     def along(self, t: float) -> float:
         """Line distance of the point `t` metres out along the arm."""
@@ -649,10 +651,8 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
             if id(arm) not in prio:
                 mark_gaps.setdefault(arm.line, []).append(gap)
             ln_arm = lines[arm.line]
-            if not ln_arm.prof.markings or not (j.signals or arm.rank < top):
-                continue
             lanes = _inbound(ln_arm, arm.forward)
-            if lanes is None:
+            if lanes is None or not (j.signals or arm.rank < top):
                 continue
             t = arm.setback + 0.3
             if arm.signal is not None:  # stop at the traffic light
@@ -661,6 +661,9 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
             for c in (c for c in out if c > 0):  # stop before the zebras, never on one
                 if c - ZEBRA_LENGTH / 2 - 0.5 < t + STOP_LINE_WIDTH and c + ZEBRA_LENGTH / 2 + 0.5 > t:
                     t = c + ZEBRA_LENGTH / 2 + 0.5
+            arm.stop = t
+            if not ln_arm.prof.markings:
+                continue
             d0, d1 = sorted((arm.along(t), arm.along(t + STOP_LINE_WIDTH)))
             reach = SIGNAL_REACH if arm.signal is not None else 15.0
             if t <= arm.setback + reach and d0 >= 0.0 and d1 <= ln_arm.length:
