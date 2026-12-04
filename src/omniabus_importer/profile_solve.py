@@ -55,6 +55,7 @@ GRADE_WINDOW = 5.0  # m, grade-change limits are per this distance
 MIN_SEGMENT = 0.25  # m, shorter steps are treated as this long in the curvature (conditioning)
 ITERATIONS = 12
 MAX_MULT = 1e4  # cap on the reweighting (keeps the normal equations well conditioned)
+MINOR_MAX_MULT = 10.0  # the cap for side-street points on a junction plane
 MAX_PLANE_SLOPE = 0.25  # a junction plane never tilts more than this
 
 
@@ -419,6 +420,8 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         is_curv = ~np.isnan(lims)
         mult = np.ones(rows.n)
         dr = np.asarray(data_rows, int)
+        cap = np.full(rows.n, MAX_MULT)
+        cap[:len(dr)][srank[dr] != r] = MINOR_MAX_MULT  # side streets on a plane: never the main say
         nd = len(dr)
         cmid = np.asarray(curv_pts, int)
         crow = np.nonzero(is_curv)[0]
@@ -433,6 +436,9 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             out = (hd > z_hi[dr] + OVERSHOOT) | (hd < z_lo[dr] - OVERSHOOT)
             far = (np.abs(val[:nd]) > DEVIATION_TARGET) & ~steep[dr]
             pinned[dr[far]] = True
+            room = mult[:nd] < cap[:nd]  # rows at their cap have had their say
+            out &= room
+            far &= room
             over = np.abs(val[crow]) > lims[crow] * 1.02
             over &= ~pinned[cmid]
             if not over.any() and not out.any() and not far.any():
@@ -441,7 +447,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             mult[rc] *= np.clip((np.abs(val[rc]) / lims[rc]) ** 2, 2.0, 50.0)
             grow = far | out
             mult[:nd][grow] *= np.clip((np.abs(val[:nd][grow]) / DEVIATION_TARGET) ** 2, 4.0, 50.0)
-            np.minimum(mult, MAX_MULT, out=mult)
+            np.minimum(mult, cap, out=mult)
         # Safety net for cliffs the reweighting cannot resolve: never leave the local range.
         known[free] = np.clip(u[col[free]], z_lo[free] - OVERSHOOT, z_hi[free] + OVERSHOOT)
         for ci in my:
