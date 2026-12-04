@@ -38,7 +38,10 @@ truss, suspension and cable-stayed bridges).
   approaches sit low in the terrain model), the approaches are lifted into ramps at the grade,
   at most 8 m (the road carve builds the embankments). Other requirements (waterways, paths)
   are never asked above what the grade allows. Navigable rivers (`CEMT`, `boat`/`ship=yes`)
-  need 7 m. Components are solved
+  need 7 m.
+  Waterways are cleared from their water surface (`water.Water.surface_at`), and pier
+  placement, arch room and tied-arch decisions look at the water surface where it is above the
+  ground; pier feet stand on the water-carved bed (the water carve runs before structures). Components are solved
   lowest layer first, so a bridge over a bridge clears it. Components that are not a simple chain
   (interchanges) interpolate between their two nearest anchors as before.
 - **Path bridges**: the same curve, anchored on the ground at their chain ends.

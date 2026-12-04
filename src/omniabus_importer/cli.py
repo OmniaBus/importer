@@ -60,7 +60,8 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
         geoid = args.geoid if args.geoid is not None else args.geoid_constant
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
-                           tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles)
+                           tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
+                           water_polygons=args.water_polygons)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
@@ -104,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"))
     p.set_defaults(func=_cmd_extract)
 
-    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.7) around one or more transit lines")
+    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.8) around one or more transit lines")
     p.add_argument("--pbf", required=True)
     p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the region")
     g = p.add_mutually_exclusive_group(required=True)
@@ -127,6 +128,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="required fraction (0-1) of every tile covered by real DEM data; default 1 = fail if any "
                         "part is outside the raster or nodata; lower values fill the gap with the nearest valid "
                         "height and warn (0 = accept any partial coverage; no coverage at all always fails)")
+    p.add_argument("--water-polygons", metavar="SHP",
+                   help="sea: water-polygons-split-4326/water_polygons.shp from osmdata.openstreetmap.de (ODbL); "
+                        "without it the region has no sea (lakes and rivers come from --pbf)")
     p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)
