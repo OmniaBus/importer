@@ -1199,7 +1199,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     say("terrain: sampling the elevation model per tile")
     carve_box = _lines_bbox(carve_lines)
-    rail_box = _lines_bbox(rail_lines)
+    # Rail beds blend out over up to MAX_BLEND (more than `reach` below): search wider for them.
+    rail_box = _lines_bbox([(p, y, hw + rail.MAX_BLEND + 1.0) for p, y, hw in rail_lines])
     bridge_box = _lines_bbox(bridge_lines)
     reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
     axis = (np.arange(cfg.samples) - half)

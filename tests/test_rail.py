@@ -105,6 +105,7 @@ def test_track_tags():
     assert rail.track_tags({"railway": "rail", "tracks": "2"}).tracks == 2
     assert rail.track_tags({"railway": "rail", "tracks": "x"}).tracks == 1
     assert rail.parse_gauge("abc") == rail.parse_gauge("5") == rail.parse_gauge(None) == 1435
+    assert rail.parse_gauge("inf") == rail.parse_gauge("1e400") == rail.parse_gauge("nan") == 1435
 
 
 def test_crossing_flags():
@@ -416,28 +417,80 @@ def test_tunnel_profile_too_short_for_full_cover_ramps_from_both_portals():
     assert np.abs(np.diff(y)).max() <= 0.6 + 1e-6
 
 
-def test_tram_tunnel_runs_under_the_terrain():
-    """A tram tunnel between two ground tracks dips below the terrain (cover + clear height)."""
+def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0)):
+    """build_tracks on a tiny OSM file (`build(OsmBuilder)`), working frame = fixture metres (z = -north)."""
     from conftest import OsmBuilder
     b = OsmBuilder()
-    b.node(1, -300, 0)
-    b.node(2, -200, 0)
-    b.node(3, 200, 0)
-    b.node(4, 300, 0)
+    build(b)
+    pbf = b.write(tmp_path / "t.osm.pbf")
+    data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0, -(np.asarray(lat) - 48.3) * 111_200.0),
+                     box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
+    return rail.build_tracks(data, ground, [])
+
+
+def _tunnel_line(b, **tunnel_tags):
+    for i, x in enumerate((-300, -200, 200, 300)):
+        b.node(1 + i, x, 0)
     b.way(10, [1, 2], railway="tram", gauge="900")
-    b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", layer="-1")
+    b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", layer="-1", **tunnel_tags)
     b.way(12, [3, 4], railway="tram", gauge="900")
-    import tempfile, os
-    from conftest import _lonlat
-    with tempfile.TemporaryDirectory() as d:
-        pbf = b.write(os.path.join(d, "t.osm.pbf"))
-        data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0,
-                                                 -(np.asarray(lat) - 48.3) * 111_200.0),
-                         box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
-    plan = rail.build_tracks(data, lambda x, z: np.full(np.shape(x), 300.0), [])
+
+
+def test_tram_tunnel_runs_under_the_terrain(tmp_path):
+    """A tram tunnel between two ground tracks dips below the terrain (cover + clear height)."""
+    plan = _plan(tmp_path, _tunnel_line)
     t = next(t for t in plan.tracks if t.way.osm_id == 11)
     clear = rail.TUNNEL_CLEAR_HEIGHT["tram"] + rail.TUNNEL_COVER
     mid = len(t.y) // 2
     assert t.y[mid] - rail.FORMATION_DEPTH == pytest.approx(300.0 - clear, abs=0.01)
     assert np.abs(np.diff(t.y)).max() <= rail.DENSIFY * rail.TUNNEL_MAX_GRADE["tram"] + 1e-6
     assert t.y[0] == pytest.approx(300.0 + rail.LIFT[rail.BALLAST], abs=0.01)  # portal on the ground track
+
+
+def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
+    """tracks=2 copies are tied to the neighbouring ways: their tunnel ramps from the portals."""
+    plan = _plan(tmp_path, lambda b: _tunnel_line(b, tracks="2"))
+    copies = [t for t in plan.tracks if t.way.osm_id == 11]
+    assert len(copies) == 2
+    portal = 300.0 + rail.LIFT[rail.BALLAST]
+    for t in copies:
+        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
+        assert t.y[len(t.y) // 2] < portal - 5
+
+
+def test_path_crossing_rails_are_flush_with_the_path(tmp_path):
+    def build(b):
+        b.node(1, -100, 0)
+        b.node(2, 0, 0, railway="crossing")
+        b.node(3, 100, 0)
+        b.way(10, [1, 2, 3], railway="rail")
+    plan = _plan(tmp_path, build)
+    t = plan.tracks[0]
+    i = int(np.nonzero(t.keys == 2)[0][0])
+    assert t.y[i] == pytest.approx(300.0 + rail.PATH_SURFACE_LIFT)
+
+
+def test_bridge_masts_stand_on_the_deck(tmp_path):
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="rail", electrified="contact_line")
+        b.way(11, [2, 3], railway="rail", electrified="contact_line", bridge="yes")
+        b.way(12, [3, 4], railway="rail", electrified="contact_line")
+    valley = lambda x, z: np.where(np.abs(np.asarray(x)) < 90, 280.0, 300.0)  # noqa: E731
+    plan = _plan(tmp_path, build, valley)
+    rail.place_overhead(plan, [], [], valley)
+    on_deck = [s for s in plan.supports if s.on_deck]
+    assert on_deck
+    for s in on_deck:
+        assert s.attach[1] - s.foot[1] == pytest.approx(rail.CONTACT_HEIGHT["rail"] + rail.FORMATION_DEPTH, abs=0.01)
+    for s in plan.supports:
+        assert s.foot[1] < s.attach[1] - 1.0  # never a foot above the wire
+
+
+def test_carve_blend_is_capped():
+    t = Terrain(np.full((81, 81), 30.0, np.float32), 1.0, -40.0, -40.0)
+    pts = np.column_stack([np.linspace(-40, 40, 41), np.zeros(41)])
+    rail.carve(t, [(pts, np.full(41, 0.0), 2.0)])  # 30 m deep cut
+    assert t.h[40 - int(2 + rail.MAX_BLEND + 1), 40] == pytest.approx(30.0)
+    assert t.h[40 - 8, 40] < 30.0

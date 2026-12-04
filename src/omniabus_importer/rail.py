@@ -46,7 +46,8 @@ GRASS_SURFACES = {"grass", "grass_paver"}
 DEFAULT_GAUGE = 1435
 MIN_GAUGE, MAX_GAUGE = 300, 2000
 
-DENSIFY = 2.0  # m between track points
+DENSIFY = 2.0
+MAX_BLEND = 12.0  # m, longest slope of a carved bed (tile_build widens its search by this)  # m between track points
 SMOOTH_ITERATIONS = 100  # Laplacian steps over the track graph (~20 m smoothing at 2 m spacing)
 LIFT = {BALLAST: 0.35, GRASS: 0.05, PAVED: 0.05}  # m, rail top above the bare-earth model
 FORMATION_DEPTH = 0.65  # m, ballast formation below the rail top (contract)
@@ -99,7 +100,7 @@ def parse_gauge(value: str | None) -> int:
     if value:
         try:
             g = int(float(value.split(";")[0].strip()))
-        except ValueError:
+        except (ValueError, OverflowError):  # "abc", "inf", "1e400"
             return DEFAULT_GAUGE
         if MIN_GAUGE <= g <= MAX_GAUGE:
             return g
@@ -289,7 +290,8 @@ class Track:
     osm_vertex: np.ndarray  # (m,) bool: point is an OSM vertex
     bed: np.ndarray  # (m,) bed per point
     road: np.ndarray  # (m,) carrying road osm id (embedded points), else 0
-    y: np.ndarray | None = None  # (m,) rail top
+    y: np.ndarray | None = None  # (m,) rail top; before solving: pinned heights, else nan
+    links: list[tuple[int, int]] = field(default_factory=list)  # (point index, graph key) extra edges
 
     @property
     def tags(self) -> TrackTags:
@@ -345,6 +347,7 @@ class Support:
     foot: np.ndarray  # (3,) working frame (y: region surface; re-grounded per tile)
     attach: np.ndarray  # (3,)
     top_above_attach: float  # pole/anchor top above the attach point
+    on_deck: bool = False  # stands on a bridge deck: foot height is final (not re-grounded per tile)
 
 
 @dataclass
@@ -536,8 +539,11 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                 own_bed[street] = PAVED
             bed = np.where(road != 0, EMBEDDED, own_bed)
             t = Track(w, c, pts, keys, orig if n_tr == 1 else np.zeros(len(pts), bool), bed, road)
-            t.y = rys  # embedded heights now, the rest after solving
+            t.y = rys  # embedded heights now (pinned), the rest after solving
+            if n_tr > 1:  # parallel copies hang on the OSM end nodes (heights, tunnel portals)
+                t.links = [(0, int(osm_keys[0])), (len(pts) - 1, int(osm_keys[-1]))]
             plan.tracks.append(t)
+    _pin_path_crossings(plan.tracks, data, ground)
     _solve_heights(plan.tracks, ground)
     for t in plan.tracks:
         cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(
@@ -573,6 +579,28 @@ def _pieces(t: Track) -> list[Piece]:
     return out
 
 
+PATH_SURFACE_LIFT = 0.08  # m, footways are draped this far above the ground (tile_build: ROAD_LIFT - 0.02)
+
+
+def _pin_path_crossings(tracks: list[Track], data: RailData, ground) -> None:
+    """Rails at a footway crossing (railway=crossing|tram_crossing) lie flush with the path,
+    which is draped on the (uncarved) ground: pin their height there."""
+    nodes = {k for k, nd in data.nodes.items() if CROSSING_KINDS.get(nd.railway) == 1}
+    if not nodes:
+        return
+    for t in tracks:
+        for i in np.nonzero(np.isin(t.keys, list(nodes)) & np.isnan(t.y))[0].tolist():
+            t.y[i] = float(ground(t.pts[i:i + 1, 0], t.pts[i:i + 1, 1])[0]) + PATH_SURFACE_LIFT
+
+
+def _key_pos(tracks: list[Track], key: int) -> np.ndarray:
+    for t in tracks:
+        hit = np.nonzero(t.keys == key)[0]
+        if len(hit):
+            return t.pts[hit[0]]
+    raise KeyError(key)
+
+
 def _solve_heights(tracks: list[Track], ground) -> None:
     """Rail top per point: embedded points keep their road height (pinned); ground points are
     smoothed over the track graph; bridge/tunnel-only points follow `structure_heights`."""
@@ -600,13 +628,22 @@ def _solve_heights(tracks: list[Track], ground) -> None:
             t_cols += ii[1:].tolist() + ii[:-1].tolist()
             t_w += seg.tolist() * 2
         pos[ii] = t.pts
-        emb = t.bed == EMBEDDED
+        emb = ~np.isnan(t.y)  # embedded points and path crossings
         pinned[ii[emb]] = t.y[emb]
         g = (t.bed != DECK) & ~emb
         on_ground[ii[g]] = True
         lift[ii[g]] = np.maximum(lift[ii[g]], [LIFT[b] for b in t.bed[g]])
         rows += ii[:-1].tolist() + ii[1:].tolist()
         cols += ii[1:].tolist() + ii[:-1].tolist()
+        for i, k in t.links:
+            if k in idx:
+                rows += [int(ii[i]), idx[k]]
+                cols += [idx[k], int(ii[i])]
+                if t.tags.tunnel:  # the OSM end node is this copy's portal
+                    gap = float(np.linalg.norm(t.pts[i] - _key_pos(tracks, k)))
+                    t_rows += [int(ii[i]), idx[k]]
+                    t_cols += [idx[k], int(ii[i])]
+                    t_w += [max(gap, 1e-3) * TUNNEL_MAX_GRADE[sys_]] * 2
     adj = sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
     adj.data[:] = 1.0  # duplicate edges count once
     known = ~np.isnan(pinned)
@@ -700,9 +737,11 @@ def structure_heights(y: np.ndarray, todo: np.ndarray, adj, pos: np.ndarray, gro
                     anchors.add(nb)
         comp = sorted(comp)
         if not anchors:
-            p = pos[comp]
-            d = np.linalg.norm(p[:, None] - p[None], axis=2)
-            i, j = np.unravel_index(int(np.argmax(d)), d.shape)
+            # The two extremes along the structure's main axis (linear, not pairwise).
+            p = pos[comp] - pos[comp].mean(axis=0)
+            axis = np.linalg.svd(p, full_matrices=False)[2][0] if len(comp) > 1 else np.array([1.0, 0.0])
+            proj = p @ axis
+            i, j = int(np.argmin(proj)), int(np.argmax(proj))
             for k in sorted({int(i), int(j)}):
                 s = comp[k]
                 y[s] = float(ground(pos[s:s + 1, 0], pos[s:s + 1, 1])[0]) + LIFT[BALLAST]
@@ -894,7 +933,12 @@ def place_overhead(plan: RailPlan, roads: list[RoadRef], buildings, ground) -> N
                 break
             d, lat = nxt, nxt_lat
             attach = _at(pts3, cum, left, d, lat) + up
-            si = -1 if t.tags.tunnel else _support(plan, clear, pts3, cum, left, d, attach, sys_, ground)
+            i = int(np.clip(np.searchsorted(cum, d), 0, len(cum) - 1))
+            deck = None
+            if t.tags.bridge:  # the pole stands on the deck beside the track, not on the ground below
+                deck = FORMATION_DEPTH if t.bed[i] == DECK else 0.0
+            si = -1 if t.tags.tunnel else _support(plan, clear, pts3, cum, left, d, attach, sys_, ground,
+                                                   deck, toe_half_width(t.tags.gauge))
             points.append(attach)
             sup.append(si)
         points.append(_at(pts3, cum, left, length) + up)
@@ -903,23 +947,40 @@ def place_overhead(plan: RailPlan, roads: list[RoadRef], buildings, ground) -> N
                                0.0 if sys_ == "tram" else SYSTEM_HEIGHT, np.array(points), sup))
 
 
-def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_: str, ground) -> int:
+def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_: str, ground,
+             deck: float | None = None, bed_half: float = 2.0) -> int:
+    """Place one support for the wire point `attach` (track distance d). On a bridge (`deck` =
+    depth of the deck top below the rail top) a mast stands on the deck edge; elsewhere the
+    first free spot wins: a cantilever mast beside the track, a tram wall anchor, a span pole.
+    Spots whose ground lies less than 1 m below the wire (cutting slopes) are skipped."""
     centre = _at(pts3, cum, left, d)
     c2 = centre[[0, 2]]
     lv = (_at(pts3, cum, left, d, 1.0) - centre)[[0, 2]]
     sides = (-lv, lv)  # right of the track first
     top = POLE_TOP[sys_]
     lo, hi = POLE_OFFSET[sys_]
+    if deck is not None:
+        f = c2 - lv * max(bed_half + 0.3, lo)
+        foot = np.array([f[0], centre[1] - deck, f[1]])
+        plan.supports.append(Support(MAST, foot, attach, top, on_deck=True))
+        return len(plan.supports) - 1
+
+    def gy(p) -> float:
+        return float(ground(np.array([p[0]]), np.array([p[1]]))[0])
+
+    def ok(p) -> bool:
+        return clear.free(p, sys_) and gy(p) < attach[1] - 1.0
+
     found = None
     for side in sides:
         for o in np.arange(lo, hi + 1e-9, 0.25):
-            if clear.free(c2 + side * o, sys_):
+            if ok(c2 + side * o):
                 found = (MAST, c2 + side * o)
                 break
         if found:
             break
     if found is None and sys_ == "tram":
-        walls = [w for w in (clear.wall(c2, s, WALL_REACH) for s in sides) if w is not None]
+        walls = [w for w in (clear.wall(c2, s, WALL_REACH) for s in sides) if w is not None and gy(w) < attach[1] - 1.0]
         if walls:
             w = min(walls, key=lambda q: float(np.hypot(*(q - c2))))
             found = (WALL_ANCHOR, w)
@@ -927,7 +988,7 @@ def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_
     if found is None:
         for o in np.arange(hi + 0.5, MAX_SPAN_REACH + 1e-9, 0.5):
             for side in sides:
-                if clear.free(c2 + side * o, sys_):
+                if ok(c2 + side * o):
                     found = (SPAN_POLE, c2 + side * o)
                     break
             if found:
@@ -935,8 +996,7 @@ def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_
     if found is None:
         return -1
     kind, f = found
-    foot = np.array([f[0], float(ground(np.array([f[0]]), np.array([f[1]]))[0]), f[1]])
-    plan.supports.append(Support(kind, foot, attach, top))
+    plan.supports.append(Support(kind, np.array([f[0], gy(f), f[1]]), attach, top))
     return len(plan.supports) - 1
 
 
@@ -1058,7 +1118,8 @@ class TileParts:
                                      _heading_in(from_w, c.road_heading), c.road_width, 0.0))
         for s in supports:
             foot = _apply(from_w, s.foot)
-            foot[:, 1] = ground(foot)
+            if not s.on_deck:
+                foot[:, 1] = ground(foot)
             att = _apply(from_w, s.attach)[0]
             height = float(np.clip(att[1] - foot[0, 1] + s.top_above_attach, 0.0, 20.0))
             out.append(SUPPORT.pack(s.kind, 0, 0, 0, *foot[0], height, *att))
@@ -1130,7 +1191,7 @@ def carve(terrain, lines: list[tuple[np.ndarray, np.ndarray, float]], protect: n
             r = int(round((z - terrain.min_z) / s))
             if 0 <= r < h.shape[0] and 0 <= c < h.shape[1]:
                 max_dh = max(max_dh, abs(float(orig[r, c]) - float(y)))
-        reach = half + max(2 * s, 1.5 * max_dh) + s
+        reach = half + min(max(2 * s, 1.5 * max_dh), MAX_BLEND) + s
         for (x, z), y in zip(pts, ys):
             c0 = max(int(np.floor((x - reach - terrain.min_x) / s)), 0)
             c1 = min(int(np.ceil((x + reach - terrain.min_x) / s)), h.shape[1] - 1)
@@ -1140,7 +1201,7 @@ def carve(terrain, lines: list[tuple[np.ndarray, np.ndarray, float]], protect: n
                 continue
             cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
             d = np.hypot(terrain.min_x + cc * s - x, terrain.min_z + rr * s - z)
-            blend = np.maximum(2 * s, 1.5 * np.abs(orig[rr, cc] - y))
+            blend = np.minimum(np.maximum(2 * s, 1.5 * np.abs(orig[rr, cc] - y)), MAX_BLEND)
             wgt = np.clip(1.0 - (d - half) / blend, 0.0, 1.0)
             sel = wgt > weight[rr, cc]
             weight[rr[sel], cc[sel]] = wgt[sel]
