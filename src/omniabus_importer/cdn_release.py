@@ -41,6 +41,8 @@ DEFAULT_BASE_URL = "https://cdn.omniabus.org/"
 MAX_RELEASE = 2_000_000_000
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Files the release writes into sources/world/<major>/<release>/ itself.
+_RESERVED = {"attribution.json", "ATTRIBUTION.md", "release-note.json"}
 
 
 class ReleaseError(ValueError):
@@ -118,6 +120,9 @@ def _package_region(region_dir: Path, cdn: Path, major: int, progress: Progress 
         tiles = [TileId.parse(k) for k in tiles_doc]
     except ValueError as e:
         raise ReleaseError(f"{path}: {e}") from None
+    for key, tile in zip(tiles_doc, tiles):
+        if key != str(tile):  # e.g. "14/08842/5674": the client would look under another key
+            raise ReleaseError(f"{path}: tile id {key!r} is not canonical")
     cell = _region_cell(tiles, region_id)
     parts = 0
     for tile in tiles:
@@ -125,9 +130,11 @@ def _package_region(region_dir: Path, cdn: Path, major: int, progress: Progress 
         if not isinstance(tile_parts, dict) or not tile_parts:
             raise ReleaseError(f"region {region_id}: tile {tile} has no parts")
         for part, entry in tile_parts.items():
+            if not isinstance(entry, dict):
+                raise ReleaseError(f"region {region_id}: tile {tile} part {part}: not an object")
             file, sha, size = entry.get("file"), entry.get("sha256"), entry.get("size")
             if not (isinstance(file, str) and _SAFE_NAME.fullmatch(file) and isinstance(sha, str)
-                    and _HEX64.fullmatch(sha) and isinstance(size, int)):
+                    and _HEX64.fullmatch(sha) and isinstance(size, int) and not isinstance(size, bool)):
                 raise ReleaseError(f"region {region_id}: tile {tile} part {part}: bad file/sha256/size")
             src = region_dir / str(tile) / file
             if not src.is_file() or src.stat().st_size != size or _sha256(src) != sha:
@@ -184,6 +191,8 @@ def package_release(regions: Sequence[str | Path], release: int, out: str | Path
             name = s.get("file")
             if not isinstance(name, str) or not _SAFE_NAME.fullmatch(name):
                 raise ReleaseError(f"region {region.id}: source {s.get('id')!r} has no plain file name")
+            if name in _RESERVED:
+                raise ReleaseError(f"region {region.id}: input file name {name} is reserved for the release")
             if inputs.get(name, s["sha256"]) != s["sha256"]:
                 raise ReleaseError(f"two different inputs are named {name}")
             if name not in inputs:

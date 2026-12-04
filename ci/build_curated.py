@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import shutil
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -41,20 +42,33 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_HttpsOnly)
 
 
-def fetch(url: str, dst: Path, algo: str | None = None) -> tuple[str, str]:
-    """Download `url` to `dst`; returns (final URL, hex digest of `algo` or "")."""
+def fetch(url: str, dst: Path, algo: str | None = None, attempts: int = 5, delay: float = 10.0) -> tuple[str, str]:
+    """Download `url` to `dst`; returns (final URL, hex digest of `algo` or ""). Retries
+    transient network errors with exponential backoff (CI runners see short outages)."""
     if not url.startswith("https://"):
         raise SystemExit(f"error: not an https URL: {url}")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    h = hashlib.new(algo) if algo else None
     tmp = dst.with_name(dst.name + ".partial")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with _opener.open(req, timeout=120) as r, open(tmp, "wb") as f:
-        final = r.geturl()
-        while chunk := r.read(1 << 20):
-            f.write(chunk)
-            if h:
-                h.update(chunk)
+    for attempt in range(1, attempts + 1):
+        h = hashlib.new(algo) if algo else None
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with _opener.open(req, timeout=120) as r, open(tmp, "wb") as f:
+                final = r.geturl()
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+                    if h:
+                        h.update(chunk)
+            break
+        except (urllib.error.URLError, OSError) as e:
+            # 4xx answers are not transient; everything else (DNS, connect, reset, 5xx) is retried.
+            if isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code != 429:
+                raise SystemExit(f"error: {url}: HTTP {e.code}") from None
+            if attempt == attempts:
+                raise SystemExit(f"error: {url}: {e} (after {attempts} attempts)") from None
+            wait = delay * 2 ** (attempt - 1)
+            print(f"{url}: {e}; retrying in {wait:.0f} s ({attempt}/{attempts})", file=sys.stderr)
+            time.sleep(wait)
     tmp.replace(dst)
     print(f"fetched {final} -> {dst}", file=sys.stderr)
     return final, h.hexdigest() if h else ""
@@ -85,14 +99,15 @@ def main() -> int:
         osm, stamp = Path(a.osm), Path(a.osm).name.split(".")[0].rsplit("-", 1)[-1]
     else:
         url = cfg["osm"]["url"]
-        md5_file = work / "osm" / "extract.osm.pbf.md5"
-        fetch(url + ".md5", md5_file)
-        want = md5_file.read_text(encoding="ascii").split()[0].lower()
         osm = work / "osm" / "extract.osm.pbf"
         final, got = fetch(url, osm, "md5")
+        # The .md5 of the file actually served: "-latest" redirects to the dated file
+        # (e.g. austria-261203.osm.pbf), which can move on between two requests.
+        md5_file = work / "osm" / "extract.osm.pbf.md5"
+        fetch(final + ".md5", md5_file)
+        want = md5_file.read_text(encoding="ascii").split()[0].lower()
         if got != want:
             raise SystemExit(f"error: md5 of {final} is {got}, expected {want}")
-        # Geofabrik redirects "-latest" to the dated file (e.g. austria-261203.osm.pbf).
         stamp = final.rsplit("/", 1)[-1].split(".")[0].rsplit("-", 1)[-1]
 
     geoids: dict[str, Path] = {}

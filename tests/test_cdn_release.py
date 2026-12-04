@@ -115,6 +115,10 @@ def _bad_manifest(region: Path, **change) -> None:
     ("same-cell", "share z8 cell"),
     ("same-id", "given twice"),
     ("not-json", "manifest.json"),
+    ("non-canonical", "not canonical"),
+    ("entry-not-object", "not an object"),
+    ("bool-size", "bad file"),
+    ("reserved-source", "reserved"),
 ])
 def test_refuses_bad_input(tmp_path, case, match):
     region = make_region(tmp_path)
@@ -150,6 +154,21 @@ def test_refuses_bad_input(tmp_path, case, match):
         regions = [region, make_region(tmp_path / "b", "linz38", tiles=("14/8800/5680",))]
     elif case == "not-json":
         (region / "manifest.json").write_text("{")
+    elif case == "non-canonical":
+        doc = json.loads((region / "manifest.json").read_text())
+        doc["tiles"]["14/08842/5674"] = doc["tiles"].pop("14/8842/5674")
+        (region / "manifest.json").write_text(json.dumps(doc))
+    elif case in ("entry-not-object", "bool-size"):
+        doc = json.loads((region / "manifest.json").read_text())
+        parts = doc["tiles"]["14/8842/5674"]["parts"]
+        if case == "entry-not-object":
+            parts["tile.json"] = "x"
+        else:
+            parts["tile.json"]["size"] = True
+        (region / "manifest.json").write_text(json.dumps(doc))
+    elif case == "reserved-source":
+        region = make_region(tmp_path / "b", sources={"attribution.json": b"x"})
+        regions, sources = [region], [tmp_path / "b/inputs"]
     with pytest.raises(ReleaseError, match=match):
         package_release(regions, 1, tmp_path / "out", source_dirs=sources)
 

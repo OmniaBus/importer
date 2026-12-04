@@ -15,6 +15,7 @@ import math
 import os
 from collections.abc import Callable, Sequence
 
+import numpy as np
 import rasterio
 from rasterio.merge import merge
 from rasterio.warp import transform_bounds
@@ -69,9 +70,19 @@ def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
             first = datasets[0]
             if first.crs is None:
                 raise DemWindowError(f"{sources[0]} has no CRS")
-            for s, ds in zip(sources[1:], datasets[1:]):
+            for s, ds in zip(sources, datasets):
+                t = ds.transform
+                if t.b != 0.0 or t.d != 0.0 or t.e >= 0.0:
+                    raise DemWindowError(f"{s} is not a north-up raster")
+                if ds is first:
+                    continue
                 if ds.crs != first.crs or ds.res != first.res:
                     raise DemWindowError(f"{s} differs from {sources[0]} in CRS or resolution")
+                # Same pixel grid: merge would otherwise resample this source by nearest neighbour.
+                off_x = (t.c - first.transform.c) / first.res[0]
+                off_y = (t.f - first.transform.f) / first.res[1]
+                if abs(off_x - round(off_x)) > 1e-6 or abs(off_y - round(off_y)) > 1e-6:
+                    raise DemWindowError(f"{s} is not on the pixel grid of {sources[0]}")
             # Densified: tile edges are not straight lines in a projected CRS.
             left, bottom, right, top = transform_bounds("EPSG:4326", first.crs, west, south, east, north,
                                                         densify_pts=64)
@@ -109,6 +120,7 @@ def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
     with rasterio.open(tmp, "w", **profile) as dst:
         dst.write(data)
     os.replace(tmp, out)
-    covered = float((data[0] != nodata).mean()) if data.size else 0.0
+    valid = ~np.isnan(data[0]) if math.isnan(nodata) else data[0] != nodata
+    covered = float(valid.mean()) if data.size else 0.0
     return {"width": profile["width"], "height": profile["height"], "crs": first.crs.to_string(),
             "bounds": (left, bottom, right, top), "covered_fraction": covered}

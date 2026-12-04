@@ -78,7 +78,18 @@ def test_partly_covered_window_keeps_nodata(tmp_path):
     assert 0.0 < info["covered_fraction"] < 1.0
 
 
-@pytest.mark.parametrize("case", ["no-sources", "crs", "no-overlap", "margin", "no-tiles"])
+def test_nan_nodata_counts_as_uncovered(tmp_path):
+    p = tmp_path / "nan.tif"
+    data = np.full((400, 400), np.nan, np.float32)
+    data[:, :200] = 300.0
+    with rasterio.open(p, "w", driver="GTiff", width=400, height=400, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001), nodata=float("nan")) as ds:
+        ds.write(data, 1)
+    info = cut_dem_window([str(p)], _tiles(z=15), str(tmp_path / "w.tif"))
+    assert 0.0 < info["covered_fraction"] < 1.0
+
+
+@pytest.mark.parametrize("case", ["no-sources", "crs", "no-overlap", "margin", "no-tiles", "grid", "south-up"])
 def test_errors(flat_dem, tmp_path, case):
     tiles = _tiles()
     if case == "no-sources":
@@ -93,6 +104,16 @@ def test_errors(flat_dem, tmp_path, case):
         with pytest.raises(DemWindowError):
             cut_dem_window([flat_dem], tiles, str(tmp_path / "w.tif"), margin_m=float("nan"))
         return
+    elif case == "grid":
+        # Same CRS and resolution, shifted by half a pixel: would be resampled.
+        shifted = _raster(tmp_path / "s.tif", "EPSG:4326", LON0 - 0.02 + 0.00005, LAT0 + 0.02, 0.0001, 50, 50)
+        args = ([flat_dem, shifted], tiles)
+    elif case == "south-up":
+        p = tmp_path / "su.tif"
+        with rasterio.open(p, "w", driver="GTiff", width=10, height=10, count=1, dtype="float32", crs="EPSG:4326",
+                           transform=rasterio.Affine(0.0001, 0, LON0, 0, 0.0001, LAT0)) as ds:
+            ds.write(np.zeros((10, 10), np.float32), 1)
+        args = ([str(p)], tiles)
     else:
         args = ([flat_dem], [])
     with pytest.raises(DemWindowError):

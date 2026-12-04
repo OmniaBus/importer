@@ -15,25 +15,43 @@ import argparse
 import hashlib
 import json
 import sys
+import time
+import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
-from omniabus_importer import __version__
-
-USER_AGENT = f"omniabus-importer/{__version__} (+https://github.com/OmniaBus/importer)"
+# Standard library only: the publish job runs this without installing the importer (no
+# third-party code next to the CDN credentials).
+USER_AGENT = "omniabus-importer-ci (+https://github.com/OmniaBus/importer)"
 
 
 def _reader(base: str):
     if base.startswith("https://"):
         base = base if base.endswith("/") else base + "/"
 
-        def read(key: str) -> bytes:
-            req = urllib.request.Request(base + key, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                return r.read()
+        def read(key: str, fresh: bool = False) -> bytes:
+            # The mutable pointer gets a unique query string: an edge cache (or a cached 404
+            # from before the first publish) must not answer for it right after the switch.
+            url = base + key + (f"?v={uuid.uuid4().hex}" if fresh else "")
+            for attempt in range(1, 5):
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        return r.read()
+                except (urllib.error.URLError, OSError) as e:
+                    if attempt == 4:
+                        raise SystemExit(f"error: {base + key}: {e}") from None
+                    time.sleep(10 * attempt)
         return read
     root = Path(base)
-    return lambda key: (root / key).read_bytes()
+
+    def read_local(key: str, fresh: bool = False) -> bytes:
+        try:
+            return (root / key).read_bytes()
+        except OSError as e:
+            raise SystemExit(f"error: {key}: {e}") from None
+    return read_local
 
 
 def _get(read, key: str, sha: str, size: int) -> bytes:
@@ -51,7 +69,7 @@ def main() -> int:
     a = ap.parse_args()
     read = _reader(a.base)
     m = a.major
-    head = json.loads(read(f"latest/world-{m}.json"))
+    head = json.loads(read(f"latest/world-{m}.json", fresh=True))
     if head.get("format") != "head-v0" or head.get("major") != m:
         raise SystemExit("error: the pointer is not a head-v0 of this major")
     if a.release is not None and head.get("release") != a.release:

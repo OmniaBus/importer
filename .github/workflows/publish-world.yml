@@ -60,8 +60,8 @@ concurrency:
 
 env:
   MAJOR: "1"
-  # A dispatch carries the release number; a pull request simulates release 1.
-  RELEASE: ${{ inputs.release || 1 }}
+  # A dispatch carries the release number (0 stays 0 and is refused); a pull request simulates release 1.
+  RELEASE: ${{ github.event_name == 'pull_request' && 1 || inputs.release }}
 
 jobs:
   build:
@@ -151,12 +151,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: publish
+    # The credentials are set only on the steps that run rclone (below): no other step, and no
+    # third-party code (this job installs no Python packages), ever sees them.
     env:
       RCLONE_CONFIG_CDN_TYPE: s3
       RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
       RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
-      RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
-      RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
       # The bucket exists already. Without this rclone sends CreateBucket before uploads into a
       # bucket it has not listed in the same run, which a bucket-scoped "Object Read & Write"
       # token is denied (403 AccessDenied; mod-index#4).
@@ -205,13 +205,14 @@ jobs:
         with:
           name: world-release
           path: out
-      - name: Install the importer and rclone
+      - name: Install rclone
         if: steps.cdn.outputs.live == 'true'
-        run: |
-          python -m pip install -e .
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
       - name: Refuse a release that is not newer than the live one
         if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: |
           # Listing errors abort; only a pointer that is really absent counts as "nothing live".
           # (Listings are captured outside conditions so that an error stops the step.)
@@ -243,9 +244,15 @@ jobs:
           cp out/release.objects "out/cdn/releases/$MAJOR/$sha.objects"
       - name: Upload content (immutable, idempotent)
         if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
       - name: Check that every object of the release is present
         if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: tools/cdn/upload.sh check out/release.objects "$BUCKET"
       - name: Write the head
         if: steps.cdn.outputs.live == 'true'
@@ -255,6 +262,9 @@ jobs:
             --major "$MAJOR" --mirrors tools/cdn/mirrors.json --out head/head.json
       - name: Upload the head, then switch the pointer (last)
         if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: tools/cdn/switch_head.sh head "$BUCKET" json
       - name: Verify https://cdn.omniabus.org/ like the game
         if: steps.cdn.outputs.live == 'true'
