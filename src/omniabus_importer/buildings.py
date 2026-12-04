@@ -192,7 +192,8 @@ def _polygons(g) -> list[Polygon]:
 
 def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float, Polygon]]:
     """(region, ceiling y, corridor) per passage that cuts through the building. Passages whose
-    regions overlap share one ceiling (the lowest), so there is no step in it."""
+    regions overlap share one ceiling (the highest, so no passage ends up lower than its own
+    clearance, e.g. a footway running beside a bus passage), so there is no step in it."""
     found = []
     for p in passages:
         opening = _opening(poly, p)
@@ -208,7 +209,7 @@ def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float,
         for i in range(len(found)):
             for j in range(i + 1, len(found)):
                 if found[i][0].intersection(found[j][0]).area > 0.05:
-                    found[i] = [unary_union([found[i][0], found[j][0]]), min(found[i][1], found[j][1]),
+                    found[i] = [unary_union([found[i][0], found[j][0]]), max(found[i][1], found[j][1]),
                                 unary_union([found[i][2], found[j][2]])]
                     del found[j]
                     merged = True

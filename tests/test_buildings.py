@@ -174,9 +174,17 @@ def test_crossing_passages_with_different_ceilings_share_one_ceiling():
     low = Passage(1, LineString([(-3, 6), (23, 6)]), 1.5, 2.6, 100.0)
     high = Passage(2, LineString([(10, -3), (10, 15)]), 1.5, 4.5, 100.0)
     walls = _block([low, high])
-    for origin, direction in (([10, 100.2, 2], [0, 1, 0]), ([10, 100.2, 6], [0, 1, 0]), ([10, 100.2, 10], [0, 1, 0])):
-        assert np.isclose(100.2 + _hits(walls, origin, direction)[0], 102.6), "one ceiling, no step"
+    for z in (2, 6, 10):
+        assert np.isclose(100.2 + _hits(walls, [10, 100.2, z], [0, 1, 0])[0], 104.5), "one ceiling, no step"
     assert np.isclose(walls.volume, _block([high, low]).volume), "order does not matter"
+
+
+def test_footway_beside_a_bus_passage_does_not_lower_it():
+    bus = Passage(1, LineString([(-3, 6), (23, 6)]), 2.0, 4.0, 100.0)
+    footway = Passage(2, LineString([(-3, 7.5), (23, 7.5)]), 1.0, 2.5, 100.0)  # overlaps the bus corridor
+    walls = _block([bus, footway])
+    assert np.isclose(100.2 + _hits(walls, [10, 100.2, 5], [0, 1, 0])[0], 104.0), "bus clearance kept along its whole length"
+    assert np.isclose(100.2 + _hits(walls, [2, 100.2, 6], [0, 1, 0])[0], 104.0)
 
 
 def test_shop_fronts_skip_the_side_walls_of_a_passage():
