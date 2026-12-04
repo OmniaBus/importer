@@ -537,6 +537,15 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             grow = far | out
             mult[:nd][grow] *= np.clip((np.abs(val[:nd][grow]) / DEVIATION_TARGET) ** 2, 4.0, 50.0)
             np.minimum(mult, cap, out=mult)
+        else:
+            # Out of rounds with floors still not held: one more solve with them at full weight,
+            # so the final lift onto them below is millimetres, not a kink.
+            short = val[frow] < -FLOOR_TOLERANCE if len(frow) else np.zeros(0, bool)
+            if short.any():
+                mult[frow[short]] = FLOOR_MAX_MULT
+                wt = w0 * mult
+                normal = (a_mat.T @ sp.diags(wt) @ a_mat).tocsc()
+                u = np.atleast_1d(spsolve(normal, a_mat.T @ (wt * rhs)))
         # Safety net for cliffs the reweighting cannot resolve: never leave the local range.
         if not np.all(np.isfinite(u)):
             raise RuntimeError(f"road profile solve failed for rank {r} (singular system)")

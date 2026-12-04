@@ -296,3 +296,49 @@ def test_junctions_with_a_bridge_or_tunnel_arm_get_no_plane():
     flat = [RoadLine(ways[0].nodes, ways[0].xz, ways[0].xz, np.zeros(3), PRIMARY),
             RoadLine(ways[1].nodes, ways[1].xz, ways[1].xz, np.zeros(2), RESIDENTIAL, True)]  # tube/deck arm
     assert junction_specs(build_junctions(flat)) == []
+
+
+def test_floors_hold_a_deck_up_and_let_go_where_the_line_passes_above():
+    """Floors are lower bounds: a deck point below its floor is lifted onto it, a floor below the
+    natural line has no effect, and the deck meets its approaches without a kink."""
+    from omniabus_importer.profile_solve import solve_profiles
+    flat = _terrain(lambda x, z: 0.0 * x)
+    ways = [NetWay(1, [1, 2], np.array([[-180.0, 0.0], [-40.0, 0.0]]), 3.0, False, rank=RESIDENTIAL.rank),
+            NetWay(2, [2, 3], np.array([[-40.0, 0.0], [40.0, 0.0]]), 3.0, True, rank=RESIDENTIAL.rank),
+            NetWay(3, [3, 4], np.array([[40.0, 0.0], [180.0, 0.0]]), 3.0, False, rank=RESIDENTIAL.rank)]
+    RoadNetwork(ways, flat, 0.1)  # fills the support points
+    mid = ways[1].sid[len(ways[1].sid) // 2]
+    low = ways[1].sid[1]
+    floor = {mid: 2.0, low: -5.0}  # one that must hold, one far below the line
+    h, _, _ = solve_profiles(ways, [w.rank for w in ways], flat, 0.1, deck=[False, True, False], floor=floor)
+    assert h[mid] >= 2.0 - 1e-9
+    assert h[low] > -1.0, "a floor below the line does not pull it down"
+    sid = ways[0].sid + ways[1].sid[1:] + ways[2].sid[1:]
+    pts = np.vstack([ways[0].sxz, ways[1].sxz[1:], ways[2].sxz[1:]])
+    y = np.array([h[s] for s in sid])
+    assert np.abs(_curvature(pts, y)).max() * GRADE_WINDOW <= grade_change_limit(RESIDENTIAL.rank) * 1.5
+    assert abs(h[ways[0].sid[0]] - 0.1) < 0.05, "far out the road stays on the terrain"
+
+
+def test_a_deck_with_a_ramp_joining_it_is_continuous_and_clears_the_road_below():
+    """A deck that is not a simple chain (a ramp joins it on the bridge; the A7 Talübergang
+    Auhof) used to be interpolated between its two nearest anchors: a 5 m step mid-deck."""
+    from omniabus_importer import structures as st
+    t = _terrain(lambda x, z: np.where(x > 60.0, 6.0, 0.0))  # the east bank is 6 m higher
+    c = st.Clearance()
+    # A road in a cutting (reachable within the grade: junction decks do not raise approaches).
+    c.add(np.array([[0.0, -150.0], [0.0, 150.0]]), np.array([-4.0, -4.0]), 4.0, 4.5, 0, ramp=True)
+    ways = [NetWay(1, [1, 2], np.array([[-180.0, 0.0], [-60.0, 0.0]]), 4.0, False, rank=PRIMARY.rank),
+            NetWay(2, [2, 3], np.array([[-60.0, 0.0], [30.0, 0.0]]), 4.0, True, layer=1, rank=PRIMARY.rank),
+            NetWay(3, [3, 4], np.array([[30.0, 0.0], [90.0, 0.0]]), 4.0, True, layer=1, rank=PRIMARY.rank),
+            NetWay(4, [3, 5], np.array([[30.0, 0.0], [90.0, 40.0]]), 3.0, True, layer=1, rank=PRIMARY.rank),
+            NetWay(5, [4, 6], np.array([[90.0, 0.0], [180.0, 0.0]]), 4.0, False, rank=PRIMARY.rank),
+            NetWay(6, [5, 7], np.array([[90.0, 40.0], [180.0, 100.0]]), 3.0, False, rank=PRIMARY.rank)]
+    net = RoadNetwork(ways, t, 0.1, c)
+    for w in ways[1:4]:
+        y = np.array([net.height[s] for s in w.sid])
+        assert np.abs(np.diff(y)).max() < 0.6, f"no step on deck way {w.way_id}"
+    pts, y = net.profile(ways[1])
+    at = np.argmin(np.abs(pts[:, 0]))
+    length = sum(float(st.arclength(w.sxz)[-1]) for w in ways[1:4])
+    assert y[at] - st.deck_depth(st.BEAM, st.ROAD, length) - (-4.0) >= 4.5 - 0.05

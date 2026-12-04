@@ -105,6 +105,7 @@ class RoadNetwork:
         first = dict(h)
         self._link = solved  # decks as smooth links between their approaches
         self._clear_item: dict[int, int] = {}  # ground way index -> its Clearance item
+        self._deck_item: dict[int, int] = {}  # bridge way index -> its Clearance item
         if self.clearance is not None:
             for wi, w in enumerate(self.ways):
                 if not w.bridge and not w.tunnel:
@@ -114,9 +115,9 @@ class RoadNetwork:
         self._floor: dict[int, float] = {}  # lowest heights: deck points, ramps raised for them
         self._free: set[int] = set()  # deck points solved again with the ground (above floors)
         self._structures(h)
-        # Second pass: tubes (and decks that are not a simple chain) are fixed now; chain decks
-        # and the approaches they raised are solved again together with the ground, above their
-        # floors, so every deck meets its approaches with a continuous grade.
+        # Second pass: tubes are fixed now; decks (chains and junction decks) and the approaches
+        # raised for them are solved again together with the ground, above their floors, so
+        # every deck meets its approaches with a continuous grade.
         fixed = {s: y for s, y in h.items() if s not in self._floor and s not in self._free
                  and (s not in self.ground or abs(y - first[s]) > 1e-6)}
         if fixed or self._floor:
@@ -124,7 +125,8 @@ class RoadNetwork:
                 self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
                 [w.bridge or w.tunnel for w in self.ways], fixed, self._floor, [w.tunnel for w in self.ways])
             h = {s: solved[s] for s in h}
-            for wi, item in self._clear_item.items():  # what passes under the decks, as built
+            # What passes under the decks (ground roads and lower decks), as built.
+            for wi, item in list(self._clear_item.items()) + list(self._deck_item.items()):
                 self.clearance.items[item].ys = np.array([h[i] for i in self.ways[wi].sid])
         return h
 
@@ -184,7 +186,9 @@ class RoadNetwork:
                         depth = st.deck_depth(st.BEAM, st.ROAD, float(sta[-1]), sta)
                         req = self.clearance.required(pts, half, layer, nodes) + depth
                         self._ramp_up(chain, sta, self.clearance.required(pts, half, layer, nodes, True) + depth, h)
-                    ys = st.deck_profile(sta, h[chain[0]], h[chain[-1]], req)
+                    # Heights until the second pass (bridges solved later clear these): the
+                    # smooth line on the floor the second pass starts from.
+                    ys = st.deck_profile(sta, h[chain[0]], h[chain[-1]], req, camber=0.0)
                     floor = st.deck_floor(sta, h[chain[0]], h[chain[-1]], req, camber=0.0)
                     # The anchors too: the deck's floor rises from their heights.
                     for s, y in zip(chain, floor):
@@ -199,6 +203,7 @@ class RoadNetwork:
                     if wi in registered or any(i not in h for i in w.sid):
                         continue
                     registered.add(wi)
+                    self._deck_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
                                        w.nodes, ramp=True)
 
@@ -207,22 +212,29 @@ class RoadNetwork:
         """Decks that are not a simple chain (ramps joining on a bridge, interchanges): solved
         again with the ground as smooth links between their approaches, raised where they must
         clear what passes underneath (each requirement capped by the grade from the nearest
-        approach; their approaches are not raised: interchanges join tunnels and other decks).
+        approach). Their approaches are not raised: lifting the ramps of an interchange
+        against its other arms made 40-50 % grades (A7 Mühlkreis Autobahn).
         Their heights here (for bridges solved later) are the smooth link, raised."""
         cset = set(comp)
-        apos = np.array([self.pos[a] for a in sorted(anchors)]) if anchors else None
-        ah = np.array([h[a] for a in sorted(anchors)]) if anchors else None
         for s in comp:
             h[s] = float(self._link[s])
+        # Ends no other way reaches (the road continues outside the region) stand on the
+        # terrain in the solve: requirements are capped by the grade from them too.
+        ends = [s for s in comp if len(self.neighbours[s]) == 1]
+        held = sorted(anchors) + ends
+        apos = np.array([self.pos[a] for a in held]) if held else None
+        ah = np.array([h[a] for a in sorted(anchors)] +
+                      [float(self.terrain.sample(*self.pos[s])) + self.lift for s in ends]) if held else None
         if self.clearance is None or apos is None:
             self._free.update(comp)
             return
         nodes = [n for wi in wis for n in self.ways[wi].nodes]
         g = st.MAX_GRADE[st.ROAD]
+        # One girder depth for the whole deck (as build_decks gives it), from its total length.
+        length = sum(float(st.arclength(self.ways[wi].sxz)[-1]) for wi in wis)
+        depth = st.deck_depth(st.BEAM, st.ROAD, length)
         for wi in wis:
             w = self.ways[wi]
-            sta = st.arclength(w.sxz)
-            depth = st.deck_depth(st.BEAM, st.ROAD, float(sta[-1]))
             req = self.clearance.required(w.sxz, w.half_width, layer, nodes) + depth
             for k, s in enumerate(w.sid):
                 if s not in cset or not np.isfinite(req[k]):
@@ -261,14 +273,17 @@ class RoadNetwork:
 
     def _raise(self, start: int, y: float, h: dict[int, float], grade: float) -> set[int]:
         """Lift ground point `start` to `y` and its ground neighbourhood to y - grade * distance;
-        returns the points that changed."""
+        returns the points that changed. A tunnel portal is never lifted (its tube is fixed in the
+        ground), nor anything behind it, and neither is a start that is one."""
+        if self._at_portal(start):
+            return set()
         h[start] = max(h[start], y)
         changed = {start}
         todo = [start]
         while todo:
             cur = todo.pop()
             for n in self.neighbours[cur]:
-                if n not in self.ground or n not in h:
+                if n not in self.ground or n not in h or self._at_portal(n):
                     continue
                 t = h[cur] - grade * float(np.linalg.norm(self.pos[n] - self.pos[cur]))
                 if t > h[n] + 1e-6:
@@ -276,6 +291,9 @@ class RoadNetwork:
                     changed.add(n)
                     todo.append(n)
         return changed
+
+    def _at_portal(self, s: int) -> bool:
+        return any(self.ways[wi].tunnel for wi in self.point_ways[s])
 
     def _chain(self, comp: list[int], anchors: set[int]) -> list[int] | None:
         """The component as one ordered path anchor -> points -> anchor, if it is one."""

@@ -649,12 +649,17 @@ def test_tram_between_the_carriageways_of_a_road_bridge_rides_on_its_deck(tmp_pa
              for k, z in enumerate((-8.0, 8.0))]
     deck = structures.Deck(900, structures.OSM_WAY, structures.BEAM, structures.CONCRETE, structures.MIXED, 1,
                            np.column_stack([xs, np.full(101, 8.0)]), np.full(101, 300.1), np.full(101, 8.0),
-                           np.full(101, 4.5), np.full(101, 2.0), structures.P_NONE, structures.P_RAILING)
+                           np.full(101, 4.5), np.full(101, 2.0), structures.P_NONE, structures.P_RAILING,
+                           nodes=frozenset({2, 3}))
+    viaduct = structures.Deck(901, structures.OSM_WAY, structures.BEAM, structures.CONCRETE, structures.ROAD, 2,
+                              np.column_stack([np.zeros(11), np.linspace(-50, 50, 11)]), np.full(11, 320.0),
+                              np.full(11, 30.0), np.full(11, 30.0), np.full(11, 2.0), structures.P_RAILING,
+                              structures.P_RAILING, nodes=frozenset({50, 51}))  # passes high over the tram
     # With and without a structures profile of its own (a rider on the outline keeps one).
     straight = {11: (np.array([[-100.0, 0.0], [100.0, 0.0]]), np.array([280.65, 280.65]))}
     for levels in (None, straight):
         plan = rail.build_tracks(data, valley, roads, structure_levels=levels,
-                                 deck_surface=structures.deck_surface([deck]))
+                                 deck_surface=structures.deck_surface([deck, viaduct]))
         t = next(t for t in plan.tracks if t.way.osm_id == 11)
         assert (t.bed[5:-5] == rail.EMBEDDED).all()
         assert np.abs(t.y[5:-5] - 300.1).max() < 0.05, "the rail top is flush with the deck surface"

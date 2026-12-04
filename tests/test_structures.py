@@ -559,6 +559,7 @@ def test_road_clearance_from_maxheight_tags():
     assert st.road_clearance({"maxheight": "13'6\""}) == pytest.approx(13 * 0.3048 + 6 * 0.0254 + st.MAXHEIGHT_MARGIN)
     assert st.road_clearance({"maxheight": "below_default"}) == st.BELOW_DEFAULT_CLEARANCE
     assert st.parse_height("none") is None and st.parse_height("signals") is None
+    assert st.parse_height("1'") is None and st.parse_height("100'") is None, "out of range in feet too"
 
 
 def test_a_footbridge_clears_the_road_below_even_if_its_ends_sit_low():
@@ -579,4 +580,12 @@ def test_a_footbridge_clears_the_road_below_even_if_its_ends_sit_low():
 def test_mapped_piers_set_the_pier_stations():
     piers = np.array([[50.0, 0.3], [50.0, -0.3], [80.0, 0.0], [300.0, 0.0]])  # two nodes of one pier, one elsewhere
     d = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 10.0)], [], st.Clearance(), _flat(0.0), piers)[0]
-    assert [round(u.station) for u in d.supports if u.kind != st.ABUTMENT] == [50, 80]
+    # The mapped ones where they are; the 50 m span before them gets a generated pier.
+    assert [round(u.station) for u in d.supports if u.kind != st.ABUTMENT] == [25, 50, 80]
+    # One mapped pier on a long deck: the rest of it is not left unsupported.
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [300, 0]], 10.0)], [], st.Clearance(), _flat(0.0),
+                       np.array([[50.0, 0.0]]))[0]
+    stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
+    spacing = min(300.0 / 3.5, st.MAX_LONG_SPAN)  # a long bridge: 3-4 spans
+    assert 50 in [round(x) for x in stations] and len(stations) >= 3
+    assert max(np.diff([0.0] + stations + [300.0])) <= 1.3 * spacing

@@ -82,6 +82,7 @@ CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the
 CUT_EXTENSION = 12.0  # m, cuttings of path tunnels reach beyond the OSM end
 END_TAPER = 20.0  # m over which a girder thins towards a true end
 END_DEPTH = 0.6  # of the depth left at a true end
+BOUND_MAX = 1e8  # largest weight of a bound in smooth_above
 MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short)
 GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
@@ -134,11 +135,12 @@ def parse_height(value: str | None) -> float | None:
     v = value.strip().lower()
     ft = re.fullmatch(r"(\d+(?:\.\d+)?)\s*'\s*(?:(\d+(?:\.\d+)?)\s*\"?)?", v)
     if ft:
-        return float(ft.group(1)) * 0.3048 + float(ft.group(2) or 0.0) * 0.0254
-    m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(m)?", v)
-    if not m:
-        return None
-    h = float(m.group(1).replace(",", "."))
+        h = float(ft.group(1)) * 0.3048 + float(ft.group(2) or 0.0) * 0.0254
+    else:
+        m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(m)?", v)
+        if not m:
+            return None
+        h = float(m.group(1).replace(",", "."))
     return h if 0.5 <= h <= 30.0 else None
 
 
@@ -318,8 +320,10 @@ def smooth_above(s: np.ndarray, floor: np.ndarray, ceiling: np.ndarray | None = 
         free_hi = (y < top - 1e-4) & (w_hi > 0)
         if not (lo.any() or hi.any() or free_lo.any() or free_hi.any()):
             break
-        w_lo[lo] = np.maximum(w_lo[lo] * 10.0, 1.0)
-        w_hi[hi] = np.maximum(w_hi[hi] * 10.0, 1.0)
+        if not (free_lo.any() or free_hi.any()) and (w_lo[lo] >= BOUND_MAX).all() and (w_hi[hi] >= BOUND_MAX).all():
+            break  # the bounds are at full weight: what is left is millimetres (clipped below)
+        w_lo[lo] = np.minimum(np.maximum(w_lo[lo] * 10.0, 1.0), BOUND_MAX)
+        w_hi[hi] = np.minimum(np.maximum(w_hi[hi] * 10.0, 1.0), BOUND_MAX)
         w_lo[free_lo] = 0.0
         w_hi[free_hi] = 0.0
     y = np.minimum(np.maximum(y, f), np.maximum(top, f))
@@ -525,7 +529,7 @@ class Deck:
     supports: list[Support] = field(default_factory=list)
     group: int = 0  # man_made=bridge outline it belongs to (0: none)
     room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
-    pier_at: list[float] | None = None  # stations for the piers (aligned with the outline's main deck)
+    pier_at: list[float] | None = None  # stations for piers (mapped, or the outline's main deck's); gaps get generated ones
 
     @property
     def length(self) -> float:
@@ -827,10 +831,9 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         if mapped:
             d.pier_at = mapped
         elif m is not None:
-            ml = LineString(m.pts)
             dl = LineString(d.pts)
             d.pier_at = sorted(float(dl.project(shapely.Point(u.x, u.z))) for u in m.supports
-                               if u.kind in (COLUMN, WALL_PIER, PYLON))
+                               if u.kind in (COLUMN, WALL_PIER, PYLON)) or None
         _supports(d, clearance, ground)
         _haunches(d)
         if d.group and d.primary:
@@ -838,9 +841,11 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     return decks
 
 
-def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray], np.ndarray]:
-    """points (n, 2) -> deck top under each point on a road (or mixed) deck, nan elsewhere
-    (the highest deck where several overlap)."""
+def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray, Sequence[int]], np.ndarray]:
+    """(points (n, 2), OSM nodes of a way) -> top of the road (or mixed) deck under each point,
+    nan elsewhere. Only decks that carry that way count (its nodes are among the deck's: a rider
+    on the deck's outline) and the other decks of that outline, never a deck that merely passes
+    over it."""
     road = [d for d in decks if d.carries in (ROAD, MIXED) and len(d.pts) >= 2]
     lines = [LineString(d.pts) for d in road]
     polys = []
@@ -851,14 +856,19 @@ def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray], np.ndarray]:
     tree = shapely.STRtree(polys) if polys else None
     cums = [arclength(d.pts) for d in road]
 
-    def sample(pts: np.ndarray) -> np.ndarray:
+    def sample(pts: np.ndarray, nodes: Sequence[int]) -> np.ndarray:
         pts = np.asarray(pts, float)
         out = np.full(len(pts), np.nan)
-        if tree is None or not len(pts):
+        nodes = set(nodes)
+        if tree is None or not len(pts) or not nodes:
             return out
+        # The decks carrying the way, and the other decks of their outline (side by side).
+        groups = {d.group for d in road if d.group and d.nodes & nodes}
         geoms = shapely.points(pts)
         pi, di = tree.query(geoms, predicate="intersects")
         for p, k in zip(pi.tolist(), di.tolist()):
+            if not (road[k].nodes & nodes or road[k].group in groups):
+                continue
             y = float(np.interp(lines[k].project(geoms[p]), cums[k], road[k].y))
             out[p] = y if np.isnan(out[p]) else max(out[p], y)
         return out
@@ -1027,13 +1037,13 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
                            float(p[0]), float(top), float(p[1]), float(bottom), across(i), length, abut_w, float(st)))
     # Piers (where the outline's main deck has them, if this deck shares an outline with it).
     big = L > 150.0
-    if d.pier_at is not None:
-        targets = [t for t in d.pier_at if 5.0 <= t <= L - 5.0]
-    elif L >= 1.3 * spacing:
-        m = int(math.ceil(L / spacing)) - 1
-        targets = [L * k / (m + 1) for k in range(1, m + 1)]
-    else:
-        targets = []
+    anchors = sorted(t for t in (d.pier_at or []) if 5.0 <= t <= L - 5.0)
+    targets = list(anchors)
+    for a, b in zip([0.0] + anchors, anchors + [L]):  # spans without a given pier get generated ones
+        if b - a >= 1.3 * spacing:
+            m = int(math.ceil((b - a) / spacing)) - 1
+            targets += [a + (b - a) * k / (m + 1) for k in range(1, m + 1)]
+    targets.sort()
     grouped = d.group != 0 and P_NONE in (d.parapet_left, d.parapet_right)
     if targets:
         for target in targets:
