@@ -364,6 +364,14 @@ def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
     closed = _building_mesh_in_town_frame(closed_view)
     assert len(_hits(closed, [35, g + 1.5, 0], [0, 0, -1])) == 2
     # The passage's side walls are blind: their facade eave (UV v) lies below the ground height (UV u).
+    centres = _blind_wall_centres(view)
+    assert len(centres) > 0, "the passage has blind side walls"
+    assert np.all((np.abs(centres[:, 0] - 35) > 1.0) & (np.abs(centres[:, 0] - 35) < 4.0)), "only the side walls"
+    assert np.all((-centres[:, 2] > 15) & (-centres[:, 2] < 35)), "inside the house"
+
+
+def _blind_wall_centres(view):
+    """Town-frame centres of building faces marked blind (facade eave below the ground height)."""
     centres = []
     for key in view.metas:
         sc = view.scene(key)
@@ -375,10 +383,25 @@ def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
                 plain = uv[:, 1] < np.mod(uv[:, 0], 1000.0) - 500.0
                 c = m.triangles_center[plain]
                 centres.append(view._move(key, c @ tf[:3, :3].T + tf[:3, 3]))
-    centres = np.vstack(centres)
-    assert len(centres) > 0, "the passage has blind side walls"
-    assert np.all((np.abs(centres[:, 0] - 35) > 1.0) & (np.abs(centres[:, 0] - 35) < 4.0)), "only the side walls"
-    assert np.all((-centres[:, 2] > 15) & (-centres[:, 2] < 35)), "inside the house"
+    return np.vstack(centres)
+
+
+def test_neighbour_wall_along_a_passage_is_blind(osm, tmp_path, flat_dem):
+    def along(b):  # the passage runs at x = 49 through the house (x 20..50), 1 m from the neighbour (x 50..60)
+        for nid, (dx, dy) in zip((92, 93), ((60, 15), (60, 35))):
+            b.node(nid, dx, dy)
+        b.way(111, [31, 92, 93, 32, 31], building="yes", **{"building:levels": "3"})
+        b.node(90, 49, 5)
+        b.node(91, 49, 45)
+        b.way(130, [90, 91], highway="service", tunnel="building_passage")
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, along)
+    assert stats["buildings"] == 2
+    centres = _blind_wall_centres(view)
+    neighbour = centres[np.abs(centres[:, 0] - 50.0) < 0.2]
+    assert len(neighbour) > 0, "the neighbour's wall facing into the passage is blind"
+    assert np.all((-neighbour[:, 2] > 15) & (-neighbour[:, 2] < 35))
+    assert not np.any(centres[:, 0] > 50.5), "its other walls keep their windows"
 
 
 def test_passage_floor_is_taken_inside_the_building_only():

@@ -321,6 +321,28 @@ def passage_wall_faces(walls: trimesh.Trimesh, outline) -> np.ndarray:
     return (np.abs(walls.face_normals[:, 1]) < 0.3) & ~_on_outline(walls, outline)
 
 
+PASSAGE_NEIGHBOUR_REACH = 1.0  # m: a neighbour's wall this close to a cut building borders its passage
+
+
+def passage_zone(poly: Polygon, passage: Passage):
+    """Where `passage` runs through the building `poly`, widened by PASSAGE_NEIGHBOUR_REACH, so it
+    reaches the wall of a neighbour the passage runs along; None unless the passage is cut."""
+    opening = _opening(poly, passage)
+    if opening is None:
+        return None
+    return opening[1].intersection(poly.buffer(PASSAGE_NEIGHBOUR_REACH))
+
+
+def neighbour_passage_faces(walls: trimesh.Trimesh, zones) -> np.ndarray:
+    """Boolean mask of a building's vertical faces inside the passage `zones` of other buildings:
+    its wall forms a side of their passage (the way runs along it), so it gets no windows."""
+    mask = np.abs(walls.face_normals[:, 1]) < 0.3
+    if not zones or not mask.any():
+        return np.zeros(len(mask), bool)
+    pts = shapely.points(walls.triangles_center[:, [0, 2]])
+    return mask & shapely.intersects(pts, unary_union(zones))
+
+
 def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     """Boolean mask of wall faces that face a road (shop fronts).
 

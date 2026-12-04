@@ -61,7 +61,8 @@ from shapely.geometry import LineString, Polygon, box
 from . import __version__, heightfield, objects, rail
 from . import structures
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_passage,
-                        is_shop_poi, passage_for_way, passage_wall_faces, shopfront_faces)
+                        is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
+                        passage_zone, shopfront_faces)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
@@ -735,6 +736,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
     passage_tree = shapely.STRtree([p.line for p in passages]) if passages else None
     out: list[_Building] = []
     polys: list[Polygon] = []
+    zones: list[tuple[int, Polygon]] = []  # (index in `out`, passage zone) for neighbour walls
     n_shopfronts = 0
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way() or "building" not in w.tags or not w.is_closed():
@@ -786,9 +788,34 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 blind[part.faces[passage_wall_faces(part, poly.boundary)].ravel()] = True
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
                           (vc * 255).astype(np.uint8), blind))
+        for p in through:
+            zone = passage_zone(poly, p)
+            if zone is not None and not zone.is_empty:
+                zones.append((len(out), zone))
         out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts))
         polys.append(poly)
+    _blind_neighbour_walls(out, polys, zones)
     return out, polys, n_shopfronts
+
+
+def _blind_neighbour_walls(out: list[_Building], polys: list[Polygon], zones) -> None:
+    """A passage running along a neighbouring building has that building's wall as a side wall:
+    mark its faces inside the passage blind as well (the cut building's own sides already are)."""
+    if not zones:
+        return
+    tree = shapely.STRtree([z for _, z in zones])
+    for k, (b, poly) in enumerate(zip(out, polys)):
+        near = [zones[i][1] for i in tree.query(poly, predicate="intersects") if zones[i][0] != k]
+        if not near:
+            continue
+        parts = []
+        for v, f, rgba, blind in b.parts:
+            faces = neighbour_passage_faces(trimesh.Trimesh(v, f, process=False), near)
+            if faces.any():
+                blind = blind.copy()
+                blind[f[faces].ravel()] = True
+            parts.append((v, f, rgba, blind))
+        b.parts = parts
 
 
 def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,
