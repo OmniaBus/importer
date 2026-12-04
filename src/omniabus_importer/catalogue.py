@@ -27,7 +27,7 @@ from pathlib import Path
 
 import zstandard
 
-from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES
+from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES, valid_snapshot
 
 FORMAT_VERSION = "0.1"
 MAJOR = FORMAT_VERSION.split(".")[0]
@@ -412,6 +412,13 @@ def stop_path(key: str, merged: dict, fallback_cc: str) -> Path_:
     return Path_(cc, state, muni)
 
 
+def line_countries(paths: list[list[Path_]], fallback_cc: str) -> list[str]:
+    """Countries a line serves. Unknown (stops outside every complete country boundary, e.g. the
+    foreign end of a border line in a single-country extract) counts only if nothing else is known."""
+    ccs = {p.cc for vp in paths for p in vp}
+    return sorted(ccs - {UNKNOWN_COUNTRY}) or sorted(ccs) or [fallback_cc]
+
+
 def country_names(merged: dict) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for rid in sorted(merged["regions"], key=int):
@@ -446,7 +453,6 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
     snapshot = snapshot or merged["snapshot"]
     if not snapshot:
         raise CatalogueError("no OSM snapshot id in the extracts; pass one explicitly")
-    from .catalogue_scan import valid_snapshot
     if not valid_snapshot(snapshot):
         raise CatalogueError(f"invalid snapshot id {snapshot!r}")
     fallback_cc = fallback_cc.upper()
@@ -457,7 +463,7 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
     files: dict[str, bytes] = {}
     for line in lines:
         paths = [[stop_path(s.key, merged, fallback_cc) for s in v.stops] for v in line.variants]
-        ccs = sorted({p.cc for vp in paths for p in vp}) or [fallback_cc]
+        ccs = line_countries(paths, fallback_cc)
         for cc in ccs:
             per_country.setdefault(cc, []).append((line, paths))
         files[f"{snapshot}/lines/{line.id}.json"] = _json_bytes(_line_object(line, ccs, snapshot))
@@ -543,7 +549,7 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
             "network": line.tags["network"], "operator": line.tags["operator"],
             "colour": normalise_colour(line.tags["colour"]),
             "region": ranked[0] if ranked else -1, "also_in": ranked[1:],
-            "countries": sorted({p.cc for vp in paths for p in vp}) or [cc],
+            "countries": line_countries(paths, cc),
             "bbox": bbox, "length_m": max(v.length_m for v in line.variants),
             "stop_count": len({s.key for v in line.variants for s in v.stops}),
             "variants": variants,
@@ -553,9 +559,11 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
 
 
 def write_catalogue(cat: CatalogueFiles, out_dir: str | os.PathLike) -> None:
-    out = Path(out_dir)
+    out = Path(out_dir).resolve()
     for rel, data in sorted(cat.files.items()):
-        p = out / rel
+        p = (out / rel).resolve()
+        if not p.is_relative_to(out):
+            raise CatalogueError(f"refusing to write outside the output directory: {rel!r}")
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
         tmp.write_bytes(data)

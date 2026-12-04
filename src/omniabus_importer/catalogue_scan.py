@@ -36,7 +36,8 @@ ROUTE_TAGS = ("ref", "name", "from", "to", "network", "operator", "colour", "rou
 MASTER_TAGS = ("ref", "name", "network", "operator", "colour", "route_master")
 REGION_NAME_TAGS = ("name", "name:en")
 
-_SNAPSHOT_RE = re.compile(r"^[0-9A-Za-z._:-]{1,64}$")
+# Also a directory name and a CDN key segment: no separators, no leading dot, no colon (Windows).
+_SNAPSHOT_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
 
 
 class ScanError(ValueError):
@@ -67,13 +68,14 @@ def _admin_level(tags) -> int | None:
 
 
 def snapshot_of(pbf_path: str) -> str | None:
-    """Replication timestamp from the PBF header (Geofabrik sets it), or None."""
+    """Replication timestamp from the PBF header (Geofabrik sets it) as a snapshot id
+    ("2026-12-01T21:21:00Z" -> "20261201T212100Z"), or None."""
     ts = osmium.FileProcessor(pbf_path).header.get("osmosis_replication_timestamp")
-    return ts or None
+    return ts.replace("-", "").replace(":", "") if ts else None
 
 
 def valid_snapshot(snapshot: str) -> bool:
-    return bool(_SNAPSHOT_RE.match(snapshot))
+    return _SNAPSHOT_RE.fullmatch(snapshot) is not None
 
 
 def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,

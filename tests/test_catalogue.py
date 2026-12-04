@@ -11,7 +11,7 @@ from omniabus_importer.catalogue_scan import ScanError, read_scan, scan_extract,
 from omniabus_importer.cli import main
 from conftest import OsmBuilder
 
-SNAP = "2026-12-01T00:00:00Z"
+SNAP = "20261201T000000Z"
 
 
 def square(b: OsmBuilder, first_node: int, way_id: int, x0, y0, x1, y1) -> int:
@@ -124,7 +124,21 @@ def test_scan_round_trip_and_cli(simple, tmp_path, capsys):
     assert (tmp_path / "o" / SNAP / "lines" / "r600.json").exists()
     # no snapshot in a synthetic PBF header and none given
     assert main(["catalogue", "--pbf", simple, "--out", str(tmp_path / "x")]) == 2
-    assert main(["catalogue", "--pbf", simple, "--out", str(tmp_path / "x"), "--snapshot", "../evil"]) == 2
+    for bad in ("../evil", "..", ".", "a/b", "2026-12-01T00:00:00Z", "x\n", ""):
+        assert main(["catalogue", "--pbf", simple, "--out", str(tmp_path / "x"), "--snapshot", bad]) == 2, bad
+    assert not (tmp_path / "x").exists()
+
+
+def test_snapshot_from_pbf_header(tmp_path):
+    import osmium
+    from osmium.osm.mutable import Node
+    from omniabus_importer.catalogue_scan import snapshot_of
+    h = osmium.io.Header()
+    h.set("osmosis_replication_timestamp", "2026-12-01T21:21:00Z")
+    p = str(tmp_path / "h.osm.pbf")
+    with osmium.SimpleWriter(p, header=h) as w:
+        w.add_node(Node(id=1, location=(14.3, 48.3)))
+    assert snapshot_of(p) == "20261201T212100Z"
 
 
 def test_read_scan_rejects_other_files(tmp_path):
@@ -132,6 +146,13 @@ def test_read_scan_rejects_other_files(tmp_path):
     write_scan({"format": "something"}, str(p))
     with pytest.raises(ScanError):
         read_scan(str(p))
+
+
+def test_write_catalogue_stays_in_out_dir(tmp_path):
+    bad = cat.CatalogueFiles(snapshot="s", files={"../escape.json": b"x"}, countries=[], line_count=0)
+    with pytest.raises(CatalogueError):
+        write_catalogue(bad, tmp_path / "out")
+    assert not (tmp_path / "escape.json").exists()
 
 
 def test_no_scans_is_an_error():
@@ -259,6 +280,23 @@ def test_cross_border_line_is_unioned(tmp_path):
     lobj = json.loads(files.files[f"{SNAP}/lines/r500.json"])
     assert lobj["countries"] == ["AA", "BB"]
     assert docs[0]["lines"][0]["region"] == -1  # no municipalities in this fixture
+
+
+def test_unknown_country_only_when_nothing_is_known(tmp_path):
+    # Only country AA's boundary is in the extract; the stop in BB has no country: the line is
+    # listed under AA only, not also under ZZ.
+    a, _b = cross_border(tmp_path)
+    b = OsmBuilder()
+    town(b, cc="AA", x0=-5000, x1=0, with_state=False)
+    b.node(1, -600, 0)
+    b.node(2, 600, 0)
+    b.way(100, [1, 2])
+    b.node(20, -600, 0, public_transport="platform", name="West")
+    b.node(21, 600, 0, public_transport="platform", name="East")
+    b.relation(500, [("n", 20, "platform"), ("n", 21, "platform"), ("w", 100, "")], type="route", route="bus", ref="9")
+    files = build_catalogue([scan_extract(b.write(tmp_path / "one.osm.pbf"))], snapshot=SNAP)
+    assert [c["cc"] for c in files.countries] == ["AA"]
+    assert json.loads(files.files[f"{SNAP}/lines/r500.json"])["countries"] == ["AA"]
 
 
 def test_tile_helpers():

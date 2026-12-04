@@ -18,8 +18,9 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
 ```
 
 - `--snapshot` defaults to the `osmosis_replication_timestamp` of the extract headers
-  (Geofabrik sets it; extracts cut by `omniabus-import extract` do not, so pass it there).
-  Allowed characters: `0-9 A-Z a-z . _ : -`.
+  without `-` and `:` (`2026-12-01T21:21:00Z` → `20261201T212100Z`). Geofabrik sets it;
+  extracts cut by `omniabus-import extract` do not, so pass it there. The id is also a
+  directory name: 1–64 characters `0-9 A-Z a-z . _ -`, starting with a letter or digit.
 - `--country CC` is the country of stops that lie in no complete country boundary of any
   extract (small bbox extracts cut the boundary relations); default `ZZ` (unknown).
 - `--modes` selects the OSM `route=*` values (default `bus trolleybus`; `tram` works the same way).
