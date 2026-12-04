@@ -159,6 +159,10 @@ def main(argv=None) -> int:
         "same_class_dev_p50_m": pct(np.abs(dev), 50), "same_class_dev_p99_m": pct(np.abs(dev), 99),
         "same_class_dev_max_m": round(float(np.abs(dev).max()), 3) if len(dev) else 0.0,
         "same_class_off_by_gt5cm": int((np.abs(dev) > 0.05).sum()),
+        "same_class_by_class": {name: {"samples": int(ok.sum()), "p99_m": pct(np.abs(d[ok]), 99),
+                                       "off_by_gt5cm": int((np.abs(d[ok]) > 0.05).sum())}
+                                for name in sorted(gm.DECIDED)
+                                for d in [ph - same] for ok in [np.isfinite(d) & (cls_at == gm.CLASSES.index(name))]},
         "vs_topmost_above_by_gt5cm": int((dev_top[~in_hole] > 0.05).sum()),
         "vs_topmost_below_by_gt5cm": int((dev_top[~in_hole] < -0.05).sum()),
         "surface_samples_in_portal_holes": int(in_hole.sum()),
