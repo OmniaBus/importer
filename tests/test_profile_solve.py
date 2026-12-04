@@ -255,3 +255,19 @@ def test_banked_carve_strips_stay_below_the_tilted_road_without_a_deep_trench():
         o = float((p[0] - pts[0]) @ c.left[0])  # strip centre offset
         assert np.all(y <= 10.0 + 0.06 * (o - half) + 1e-9)  # never above the road over the strip
         assert np.all(y >= 10.0 + 0.06 * (o - half) - 1e-9)
+
+
+def test_carve_strips_only_the_tilted_stretches_each_sorted_on_its_own():
+    from omniabus_importer.tile_build import _carve_with_banks
+    pts = np.column_stack([np.linspace(0, 100, 51), np.zeros(51)])
+    ys = np.full(51, 10.0)
+    bank = np.zeros(51)
+    bank[:5] = 0.15   # one end tilts left up
+    bank[-5:] = -0.15  # the other the other way
+    lines = _carve_with_banks(pts, ys, bank, 4.0)
+    assert len(lines) == 4 + 1 + 4  # strips at both ends, one plain line between
+    level = [l for l in lines if l[2] == 4.0]
+    assert len(level) == 1 and len(level[0][0]) >= 40
+    for group in (lines[:4], lines[5:]):  # each end sorted by its own heights, lowest first
+        means = [float(np.mean(y)) for _, y, _ in group]
+        assert means == sorted(means)

@@ -288,6 +288,26 @@ def _banked_carve(c: Centreline, half: float) -> list[tuple[np.ndarray, np.ndarr
     return sorted(out, key=lambda line: float(np.mean(line[1])))
 
 
+def _carve_with_banks(pts: np.ndarray, ys: np.ndarray, bank: np.ndarray, half: float):
+    """Carve lines for a road line: runs of the same bank sign separately (sharing their end
+    points); level runs as one line, tilted runs via `_banked_carve`."""
+    key = np.sign(np.where(np.abs(bank) < 1e-9, 0.0, bank))
+    out = []
+    start = 0
+    for k in range(1, len(pts) + 1):
+        if k < len(pts) and key[k] == key[start]:
+            continue
+        sl = slice(start, min(k + 1, len(pts)))  # include the first point of the next run
+        if key[start] == 0 or k - start < 1:
+            out.append((pts[sl], ys[sl], half))
+        else:
+            c = _centreline_from(pts[sl], ys[sl], bank[sl])
+            if c is not None:
+                out += _banked_carve(c, half)
+        start = k
+    return out
+
+
 def _strip(c: Centreline, o1: float, o2: float, dy: float = 0.0, mask: np.ndarray | None = None):
     """Horizontal band between lateral offsets o1 < o2 (left positive), facing up.
 
@@ -1509,8 +1529,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         b = bank(li, ln.dist)
         if b is None:
             carve_lines.append((ln.pts, ln.ys, profiles[li][0].half_width))
-        else:  # a tilted road end: carved in lateral strips, each below its own lower edge
-            carve_lines += _banked_carve(_centreline_from(ln.pts, ln.ys, b), profiles[li][0].half_width)
+        else:  # tilted road ends: their own stretches in lateral strips, the rest as one line
+            carve_lines += _carve_with_banks(ln.pts, ln.ys, b, profiles[li][0].half_width)
     carve_lines += layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
