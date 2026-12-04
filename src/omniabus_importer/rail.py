@@ -78,7 +78,7 @@ TRACK_CLEARANCE = {"rail": 2.2, "tram": 1.6}  # m, pole to any track centreline
 MAX_SPAN_REACH = 25.0  # m, span poles stand at most this far from their track
 WALL_REACH = 12.0  # m, trams hang their wire from house walls this close (style rule)
 POLE_TOP = {"rail": 2.0, "tram": 0.8}  # m, pole top above the contact wire
-DECK_REACH = 12.0  # m, farthest pole position from the track on a bridge deck
+DECK_REACH = 6.0  # m, farthest pole position from the track on a bridge deck (else a free wire point)
 WALL_ANCHOR_ABOVE = 0.5  # m, wall rosette above the contact wire
 END_GAP = 5.0  # m, no support closer than this to the end of a wire
 
@@ -585,31 +585,27 @@ PATH_SURFACE_LIFT = 0.08  # m, footways are draped this far above the ground (ti
 
 
 def _link_parallel_ends(tracks: list[Track]) -> None:
-    """Consecutive tracks=N ways meet copy by copy: at each OSM end node, copy ends on the
-    same side of the line at the same lateral offset (0.5 m buckets, signed against one
-    reference direction through the node) get an edge between them."""
+    """Consecutive tracks=N ways meet copy by copy: at each OSM end node, every copy end is
+    joined to the nearest copy end of each other way there if that lies within half the track
+    spacing (the matching copy; the other copies are a full spacing or more away, also at
+    sharp joints)."""
     ends: dict[int, list[tuple[Track, int]]] = {}
     for t in tracks:
         if t.way.tags.tracks > 1:
             for i, k in t.links:
                 ends.setdefault(k, []).append((t, i))
-    for node, group in sorted(ends.items()):
-        if len(group) < 2:
-            continue
-        centre = np.mean([t.pts[i] for t, i in group], axis=0)
-        t0, i0 = group[0]
-        ref = t0.pts[1] - t0.pts[0] if i0 == 0 else t0.pts[-1] - t0.pts[-2]
-        ref = ref / max(float(np.hypot(*ref)), 1e-9)
-        buckets: dict[int, tuple[Track, int]] = {}
-        for t, i in group:
-            v = t.pts[i] - centre
-            side = int(round((ref[0] * v[1] - ref[1] * v[0]) / 0.5))
-            if side in buckets:
-                bt, bi = buckets[side]
-                t.links.append((i, int(bt.keys[bi])))
-                bt.links.append((bi, int(t.keys[i])))  # both ways: either side may be the tunnel
-            else:
-                buckets[side] = (t, i)
+    for _node, group in sorted(ends.items()):
+        for a, (t, i) in enumerate(group):
+            best: dict[int, tuple[float, Track, int]] = {}
+            for u, j in group[:a]:
+                if u.way.osm_id == t.way.osm_id:
+                    continue
+                d = float(np.hypot(*(u.pts[j] - t.pts[i])))
+                if d < TRACK_SPACING[t.tags.kind] / 2 and d < best.get(u.way.osm_id, (np.inf,))[0]:
+                    best[u.way.osm_id] = (d, u, j)
+            for _d, u, j in best.values():
+                t.links.append((i, int(u.keys[j])))
+                u.links.append((j, int(t.keys[i])))  # both ways: either side may be the tunnel
 
 
 def _pin_path_crossings(tracks: list[Track], data: RailData, ground) -> None:
@@ -876,20 +872,24 @@ class _Clearance:
     """Where a pole may stand: off every track, road carriageway and building."""
 
     def __init__(self, tracks: list[Track], roads: list[RoadRef], buildings):
-        self.track_lines = [LineString(t.pts) for t in tracks]
-        self.track_kind = [system(t.tags.kind) for t in tracks]
-        self.track_tree = shapely.STRtree(self.track_lines) if self.track_lines else None
-        polys = [LineString(r.pts).buffer(r.half_width, cap_style="flat") for r in roads if len(r.pts) >= 2]
-        self.road_tree = shapely.STRtree(polys) if polys else None
+        def trees(keep_track, keep_road):
+            lines = [LineString(t.pts) for t in tracks if keep_track(t)]
+            polys = [LineString(r.pts).buffer(r.half_width, cap_style="flat") for r in roads
+                     if len(r.pts) >= 2 and keep_road(r)]
+            return (shapely.STRtree(lines) if lines else None), (shapely.STRtree(polys) if polys else None)
+
+        self.track_tree, self.road_tree = trees(lambda t: True, lambda r: True)
+        # On a bridge deck only what runs on bridges is in the way (not the roads/tracks below).
+        self.deck_track_tree, self.deck_road_tree = trees(lambda t: t.tags.bridge, lambda r: r.bridge)
         self.buildings = list(buildings or [])
         self.building_tree = shapely.STRtree(self.buildings) if self.buildings else None
 
-    def free(self, p: np.ndarray, sys_: str) -> bool:
+    def free(self, p: np.ndarray, sys_: str, deck: bool = False) -> bool:
         pt = shapely.Point(p)
-        if self.track_tree is not None and len(self.track_tree.query(pt, predicate="dwithin",
-                                                                       distance=TRACK_CLEARANCE[sys_])):
+        track_tree, road_tree = (self.deck_track_tree, self.deck_road_tree) if deck else (self.track_tree, self.road_tree)
+        if track_tree is not None and len(track_tree.query(pt, predicate="dwithin", distance=TRACK_CLEARANCE[sys_])):
             return False
-        if self.road_tree is not None and len(self.road_tree.query(pt, predicate="intersects")):
+        if road_tree is not None and len(road_tree.query(pt, predicate="intersects")):
             return False
         if self.building_tree is not None and len(self.building_tree.query(pt, predicate="dwithin", distance=0.3)):
             return False
@@ -1000,7 +1000,7 @@ def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_
         for o in np.arange(max(lo, bed_half + 0.3), DECK_REACH + 1e-9, 0.25):
             for side in sides:
                 f = c2 + side * o
-                if clear.free(f, sys_):
+                if clear.free(f, sys_, deck=True):
                     plan.supports.append(Support(MAST if o <= hi else SPAN_POLE, np.array([f[0], centre[1] - deck, f[1]]),
                                                  attach, top, on_deck=True))
                     return len(plan.supports) - 1

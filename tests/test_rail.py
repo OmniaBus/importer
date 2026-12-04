@@ -547,3 +547,70 @@ def test_carve_blend_is_capped():
     rail.carve(t, [(pts, np.full(41, 0.0), 2.0)])  # 30 m deep cut
     assert t.h[40 - int(2 + rail.MAX_BLEND + 1), 40] == pytest.approx(30.0)
     assert t.h[40 - 8, 40] < 30.0
+
+
+def test_deck_masts_ignore_roads_below_the_bridge(tmp_path):
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="rail", electrified="contact_line")
+        b.way(11, [2, 3], railway="rail", electrified="contact_line", bridge="yes")
+        b.way(12, [3, 4], railway="rail", electrified="contact_line")
+    valley = lambda x, z: np.where(np.abs(np.asarray(x)) < 90, 280.0, 300.0)  # noqa: E731
+    plan = _plan(tmp_path, build, valley)
+    # A wide road at the valley floor runs under the bridge at a shallow angle.
+    under = rail.RoadRef(99, np.array([[-80.0, -30.0], [80.0, 30.0]]), np.array([280.1, 280.1]), 7.0, False)
+    rail.place_overhead(plan, [under], [], valley)
+    on_deck = [s for s in plan.supports if s.on_deck]
+    assert on_deck and all(s.kind == rail.MAST for s in on_deck)
+    for s in on_deck:
+        d = float(np.hypot(*(s.foot[[0, 2]] - s.attach[[0, 2]])))
+        assert d <= rail.POLE_OFFSET["rail"][1] + 0.5  # beside the track, not hanging in the air
+
+
+@pytest.mark.parametrize("bend", [0, 45, 60])
+def test_parallel_ways_join_at_sharp_joints(tmp_path, bend):
+    def build(b):
+        a = math.radians(bend)
+        b.node(1, -300, 0)
+        b.node(2, -200, 0)
+        b.node(3, -200 + 400 * math.cos(a), 400 * math.sin(a))
+        b.node(4, -200 + 500 * math.cos(a), 500 * math.sin(a))
+        b.way(10, [1, 2], railway="tram", gauge="900", tracks="2")
+        b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", tracks="2")
+        b.way(12, [3, 4], railway="tram", gauge="900", tracks="2")
+    plan = _plan(tmp_path, build)
+    portal = 300.0 + rail.LIFT[rail.BALLAST]
+    for t in (t for t in plan.tracks if t.way.osm_id == 11):
+        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
+
+
+def test_rail_carve_spares_water_beds(tmp_path):
+    """A ballasted line beside the fixture pond: the pond bed keeps the water carve, the track
+    bed is still carved."""
+    import test_water
+    from conftest import OsmBuilder, make_town
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import RegionConfig, build_region, region_tiles_for_routes
+
+    def region(with_rail):
+        b = test_water.make_water(make_town(OsmBuilder()))
+        if with_rail:
+            b.node(3001, -300, 82)
+            b.node(3002, -60, 82)
+            b.way(3000, [3001, 3002], railway="rail")
+        d = tmp_path / ("rail" if with_rail else "plain")
+        d.mkdir()
+        pbf = b.write(d / "w.osm.pbf")
+        routes = find_routes(pbf, "99")
+        cfg = RegionConfig("wet", pbf, test_water._dem(d / "dem.tif"), region_tiles_for_routes(routes, 16, 1),
+                           geoid=48.0, samples=257)
+        build_region(cfg, routes, str(d / "out"))
+        return RegionView(d / "out")
+
+    plain, wet = region(False), region(True)
+    # Inside the pond, more than one sample from its shore (bilinear sampling mixes in shore cells),
+    # but within the bed blend of the track 4 m north (view z = -north).
+    for x, z in ((-185, -77.5), (-195, -77.5), (-178, -77)):
+        assert wet.height(x, z) == pytest.approx(plain.height(x, z), abs=0.011)
+    assert wet.height(-120, -82) < plain.height(-120, -82) - 0.2  # the track bed beside it is carved
