@@ -264,10 +264,26 @@ def test_carve_strips_only_the_tilted_stretches_each_sorted_on_its_own():
     bank = np.zeros(51)
     bank[:5] = 0.15   # one end tilts left up
     bank[-5:] = -0.15  # the other the other way
-    lines = _carve_with_banks(pts, ys, bank, 4.0)
-    assert len(lines) == 4 + 1 + 4  # strips at both ends, one plain line between
-    level = [l for l in lines if l[2] == 4.0]
-    assert len(level) == 1 and len(level[0][0]) >= 40
-    for group in (lines[:4], lines[5:]):  # each end sorted by its own heights, lowest first
+    tilted, level = _carve_with_banks(pts, ys, bank, 4.0)
+    assert len(tilted) == 4 + 4  # strips at both ends
+    assert len(level) == 1 and len(level[0][0]) >= 40  # one plain line between
+    for group in (tilted[:4], tilted[4:]):  # each end sorted by its own heights, lowest first
         means = [float(np.mean(y)) for _, y, _ in group]
         assert means == sorted(means)
+
+
+def test_ground_stays_below_the_low_edge_of_a_tilted_end_at_the_line_end():
+    from omniabus_importer.road_network import carve
+    from omniabus_importer.tile_build import _carve_with_banks, _centreline_from
+    pts = np.column_stack([np.arange(0.0, 101.0, 2.0), np.zeros(51)])
+    ys = np.full(51, 10.1)
+    dist = pts[:, 0]
+    b = fade_along(dist, 100.0, [(95.0, 0.25, -1, 100.0)], [(95.0, 100.0)])  # tilted end at x 95..100
+    t = Terrain(np.full((121, 121), 12.0, np.float32), 1.0, -10.0, -60.0)
+    tilted, level = _carve_with_banks(pts, ys, b, 4.0)
+    carve(t, tilted + level, 0.1)
+    c = _centreline_from(pts, ys, b)
+    for i in np.nonzero(b != 0)[0]:
+        for o in (-4.0, 4.0):
+            q = c.p[i] + c.left[i] * o
+            assert float(t.sample(q[0], q[1])) <= float(c.at_offset(o)[i]) + 1e-6  # never above the road

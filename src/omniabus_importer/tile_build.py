@@ -289,23 +289,24 @@ def _banked_carve(c: Centreline, half: float) -> list[tuple[np.ndarray, np.ndarr
 
 
 def _carve_with_banks(pts: np.ndarray, ys: np.ndarray, bank: np.ndarray, half: float):
-    """Carve lines for a road line: runs of the same bank sign separately (sharing their end
-    points); level runs as one line, tilted runs via `_banked_carve`."""
+    """Carve lines for a road line as (tilted, level): runs of the same bank sign separately
+    (sharing their end points); tilted runs via `_banked_carve`, level runs as one line each.
+    `carve` keeps the first line at full weight, so pass all tilted strips first."""
     key = np.sign(np.where(np.abs(bank) < 1e-9, 0.0, bank))
-    out = []
+    out, level = [], []
     start = 0
     for k in range(1, len(pts) + 1):
         if k < len(pts) and key[k] == key[start]:
             continue
         sl = slice(start, min(k + 1, len(pts)))  # include the first point of the next run
-        if key[start] == 0 or k - start < 1:
-            out.append((pts[sl], ys[sl], half))
+        if key[start] == 0:
+            level.append((pts[sl], ys[sl], half))
         else:
             c = _centreline_from(pts[sl], ys[sl], bank[sl])
             if c is not None:
                 out += _banked_carve(c, half)
         start = k
-    return out
+    return out, level
 
 
 def _strip(c: Centreline, o1: float, o2: float, dy: float = 0.0, mask: np.ndarray | None = None):
@@ -1522,16 +1523,20 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         ends = bank_ends.get(li)
         return None if not ends else fade_along(dist, lines[li].length, ends, layout.cuts.get(li, []))
 
-    carve_lines = []
+    # Tilted road ends first (lateral strips, lowest first): `carve` keeps the first line at
+    # full weight, so no level road beside them can hold the ground above their low edge.
+    tilted, level = [], []
     for li, ln in enumerate(lines):
         if ln.bridge:
             continue
         b = bank(li, ln.dist)
         if b is None:
-            carve_lines.append((ln.pts, ln.ys, profiles[li][0].half_width))
-        else:  # tilted road ends: their own stretches in lateral strips, the rest as one line
-            carve_lines += _carve_with_banks(ln.pts, ln.ys, b, profiles[li][0].half_width)
-    carve_lines += layout.carve_lines()
+            level.append((ln.pts, ln.ys, profiles[li][0].half_width))
+        else:
+            t, lv = _carve_with_banks(ln.pts, ln.ys, b, profiles[li][0].half_width)
+            tilted += t
+            level += lv
+    carve_lines = tilted + level + layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
     # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).
