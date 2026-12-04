@@ -1,0 +1,150 @@
+import numpy as np
+
+from omniabus_importer.junctions import RoadLine, build_junctions
+from omniabus_importer.profile_solve import (BANK_RUN, GRADE_WINDOW, PLANE_MARGIN, SUPPORT_SPACING, apply_planes,
+                                             fade_along, grade_change_limit, junction_specs)
+from omniabus_importer.road_network import NetWay, RoadNetwork
+from omniabus_importer.road_profile import road_profile
+from omniabus_importer.tile_build import Terrain
+
+PRIMARY = road_profile({"highway": "primary"})
+RESIDENTIAL = road_profile({"highway": "residential"})
+
+
+def _terrain(f, size=200.0, spacing=1.0):
+    n = int(2 * size / spacing) + 1
+    ax = -size + np.arange(n) * spacing
+    x, z = np.meshgrid(ax, ax)
+    return Terrain(f(x, z).astype(np.float32), spacing, -size, -size)
+
+
+def _network(t, roads, junctions=True):
+    """roads: (way id, nodes, xz, profile). Returns (net, ways, lines) solved like tile_build."""
+    ways = [NetWay(i, nodes, np.array(xz, float), p.total_half_width, False, p.rank) for i, nodes, xz, p in roads]
+    profs = [p for *_, p in roads]
+    specs = []
+    if junctions:
+        flat = [RoadLine(w.nodes, w.xz, w.xz, np.zeros(len(w.xz)), p) for w, p in zip(ways, profs)]
+        specs = junction_specs(build_junctions(flat))
+    net = RoadNetwork(ways, t, 0.1, specs)
+    lines = [RoadLine(w.nodes, w.xz, *net.profile(w), p) for w, p in zip(ways, profs)]
+    return net, ways, lines
+
+
+def _curvature(pts, y):
+    d = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    g = np.diff(y) / d
+    return np.diff(g) / ((d[:-1] + d[1:]) / 2)
+
+
+def test_a_side_street_up_a_hill_does_not_pull_the_main_road():
+    # Level main road along x; the side street climbs 4 m north (-z) right from the junction.
+    hill = _terrain(lambda x, z: np.where(z < -6, np.minimum(-z - 6, 4.0), 0.0))
+    main = (1, [1, 2, 3], [[-150, 0], [0, 0], [150, 0]], PRIMARY)
+    side = (2, [2, 4], [[0, 0], [0, -120]], RESIDENTIAL)
+    net_a, ways_a, _ = _network(hill, [main])
+    net_b, ways_b, _ = _network(hill, [main, side])
+    _, ya = net_a.profile(ways_a[0])
+    _, yb = net_b.profile(ways_b[0])
+    # The side street only nudges the junction plane (its arm must lie on it).
+    assert np.abs(ya - yb).max() < 0.03
+    assert np.abs(yb - 0.1).max() < 0.03  # the main road stays on its level ground
+
+
+def test_junction_arms_lie_on_one_plane_that_tilts_mainly_along_the_main_road():
+    slope = _terrain(lambda x, z: 0.05 * x + 0.02 * np.sin(z / 7.0))
+    main = (1, [1, 2, 3], [[-150, 0], [0, 0], [150, 0]], PRIMARY)
+    side = (2, [2, 4], [[0, 0], [0, -120]], RESIDENTIAL)
+    net, ways, lines = _network(slope, [main, side])
+    pl = net.planes[2]
+    assert abs(pl.g[1]) < 0.005 and abs(pl.g[0] - 0.05) < 0.005
+    layout = build_junctions(lines)
+    (j,) = layout.junctions
+    for a in j.arms:
+        ln = lines[a.line]
+        # Main-road arms lie on the plane to their cut; side streets to their last support
+        # point before it (apply_planes closes the rest of the edge).
+        reach = a.setback if a.line == 0 else a.setback - SUPPORT_SPACING
+        d = np.linspace(a.d0, a.along(max(reach, 0.0)), 7)
+        pts = np.column_stack([np.interp(d, ln.dist, ln.pts[:, 0]), np.interp(d, ln.dist, ln.pts[:, 1])])
+        assert np.allclose(np.interp(d, ln.dist, ln.ys), pl.height(pts), atol=1e-6)
+
+
+def test_junction_surface_kerbs_and_road_ends_share_the_plane():
+    # A side street meeting a main road on a 6 % slope: the cut ends of the side street must be
+    # moved and tilted onto the plane so their edges meet the junction outline exactly.
+    slope = _terrain(lambda x, z: 0.06 * x)
+    main = (1, [1, 2, 3], [[-150, 0], [0, 0], [150, 0]], PRIMARY)
+    side = (2, [2, 4], [[0, 0], [0, -120]], road_profile({"highway": "residential", "sidewalk": "both"}))
+    net, ways, lines = _network(slope, [main, side])
+    layout = build_junctions(lines)
+    banks, shifts = apply_planes(layout, lines, net.planes)
+    for li, ends in shifts.items():  # as tile_build does
+        lines[li].ys = lines[li].ys + fade_along(lines[li].dist, lines[li].length, ends, layout.cuts.get(li, []))
+    pl = net.planes[2]
+    (j,) = layout.junctions
+    assert np.allclose(j.outline_y, pl.height(j.outline))
+    assert abs(j.height - pl.height(j.centre)) < 1e-9
+    for p, y in j.kerbs:
+        assert np.allclose(y, pl.height(p))
+    arm = next(a for a in j.arms if a.line == 1)
+    ln = lines[1]
+    d = arm.along(arm.setback)
+    p, y, left = ln.at(d)
+    b = fade_along(np.array([d]), ln.length, banks[1], layout.cuts[1])[0]
+    for o in (-arm.half, arm.half):  # both edges of the cut end
+        assert abs(y + b * o - pl.height(p + left * o)) < 1e-6
+    # Back to level a little further out.
+    for ends in (banks[1], shifts[1]):
+        assert fade_along(np.array([d + BANK_RUN + 1.0]), ln.length, ends, layout.cuts[1])[0] == 0.0
+
+
+def test_equal_streets_crossing_get_a_plane_tilted_both_ways():
+    tilt = _terrain(lambda x, z: 0.03 * x + 0.04 * z)
+    a = (1, [1, 2, 3], [[-120, 0], [0, 0], [120, 0]], RESIDENTIAL)
+    b = (2, [4, 2, 5], [[0, -120], [0, 0], [0, 120]], RESIDENTIAL)
+    net, _, _ = _network(tilt, [a, b])
+    assert np.allclose(net.planes[2].g, [0.03, 0.04], atol=0.003)
+
+
+def test_grade_change_limit_holds_on_a_bumpy_road():
+    rng = np.random.default_rng(7)
+    k = rng.uniform(0.3, 0.9, 6)
+    ph = rng.uniform(0, 6, 6)
+    bumps = _terrain(lambda x, z: sum(0.02 * np.sin(kk * x + p) for kk, p in zip(k, ph)) + 0.01 * x)
+    road = (1, [1, 2], [[-180, 0], [180, 0]], RESIDENTIAL)
+    net, ways, _ = _network(bumps, [road], junctions=False)
+    w = ways[0]
+    y = np.array([net.height[s] for s in w.sid])
+    curv = _curvature(w.sxz, y)
+    assert np.abs(curv).max() * GRADE_WINDOW <= grade_change_limit(RESIDENTIAL.rank) * 1.05
+    ground = bumps.sample(w.sxz[:, 0], w.sxz[:, 1]) + 0.1
+    assert np.abs(y - ground).max() < 0.25
+
+
+def test_ways_continuing_into_each_other_join_smoothly():
+    # Terrain with a sharp V (3 % down, 3 % up) at the join node: the ways must not kink there.
+    vee = _terrain(lambda x, z: 0.03 * np.abs(x))
+    a = (1, [1, 2], [[-150, 0], [0, 0]], RESIDENTIAL)
+    b = (2, [2, 3], [[0, 0], [150, 0]], RESIDENTIAL)
+    net, ways, _ = _network(vee, [a, b], junctions=False)
+    sid = ways[0].sid + ways[1].sid[1:]
+    pts = np.vstack([ways[0].sxz, ways[1].sxz[1:]])
+    y = np.array([net.height[s] for s in sid])
+    assert np.abs(_curvature(pts, y)).max() * GRADE_WINDOW <= grade_change_limit(RESIDENTIAL.rank) * 1.05
+
+
+def test_the_solve_is_deterministic():
+    t = _terrain(lambda x, z: 2 * np.sin(x / 13.0) + np.cos(z / 9.0))
+    roads = [(1, [1, 2, 3], [[-150, 5], [0, 0], [150, -5]], PRIMARY),
+             (2, [2, 4], [[0, 0], [10, -120]], RESIDENTIAL),
+             (3, [5, 3, 6], [[150, -100], [150, -5], [160, 100]], RESIDENTIAL)]
+    first, _, _ = _network(t, roads)
+    second, _, _ = _network(t, roads)
+    assert first.height == second.height
+    assert {k: (p.h0, tuple(p.g)) for k, p in first.planes.items()} == \
+        {k: (p.h0, tuple(p.g)) for k, p in second.planes.items()}
+
+
+def test_plane_reaches_past_the_setback():
+    assert PLANE_MARGIN > 4.0  # at least one support spacing, so ribbon ends lie on the plane
