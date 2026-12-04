@@ -1,0 +1,441 @@
+import struct
+
+import numpy as np
+import pytest
+from shapely.geometry import Polygon
+
+from omniabus_importer import structures as st
+from omniabus_importer.road_network import NetWay, RoadNetwork
+from omniabus_importer.tile_build import Terrain
+
+
+def _flat(h=0.0):
+    return lambda x, z: np.full(np.shape(np.asarray(x, float)), h)
+
+
+def _way(osm_id, nodes, pts, y, carries=st.ROAD, half=4.0, bridge=True, tunnel=None, layer=1, tags=None):
+    pts = st.densify(np.asarray(pts, float), st.DECK_STEP)
+    return st.StructureWay(osm_id, carries, nodes, pts, np.full(len(pts), y) if np.isscalar(y) else y, half, layer,
+                           tags or {}, bridge, tunnel)
+
+
+# --- profiles ---------------------------------------------------------------------------------
+
+
+def test_deck_profile_keeps_the_ends_and_has_a_crest():
+    s = np.linspace(0, 200, 101)
+    y = st.deck_profile(s, 10.0, 12.0)
+    assert y[0] == 10.0 and y[-1] == 12.0
+    mid = y[50] - 11.0
+    assert 0.5 < mid <= 0.8 + 1e-9  # 0.4 % of 200 m
+
+
+def test_deck_profile_clears_a_road_underneath_within_the_grade():
+    s = np.linspace(0, 300, 151)
+    req = np.full(len(s), -np.inf)
+    req[70:80] = 8.0  # a road at y = 2 needs the deck top at 8 here
+    y = st.deck_profile(s, 0.0, 0.0, req)
+    assert (y[70:80] >= 8.0 - 1e-9).all()
+    grade = np.abs(np.diff(y)) / np.diff(s)
+    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 1e-6
+
+
+def test_deck_profile_requirement_near_the_end_is_capped_by_the_grade():
+    s = np.linspace(0, 100, 51)
+    req = np.full(len(s), -np.inf)
+    req[2] = 20.0  # unreachable 4 m from the end
+    y = st.deck_profile(s, 0.0, 0.0, req)
+    assert y[2] <= 0.06 * 4 + 0.2 + 1e-6
+    assert np.abs(np.diff(y) / np.diff(s)).max() <= 0.06 + 1e-6
+
+
+def test_straight_level_is_linear_by_distance():
+    p = np.array([[0.0, 0.0], [30.0, 0.0], [30.0, 10.0]])
+    y = st.straight_level(p, 1.0, 5.0)
+    assert y.tolist() == pytest.approx([1.0, 4.0, 5.0])
+
+
+def test_tunnel_profile_stays_under_the_ceiling_where_reachable():
+    s = np.linspace(0, 400, 201)
+    ceiling = np.where((s > 150) & (s < 250), -6.0, 50.0)  # a shallow section in the middle
+    y = st.tunnel_profile(s, 0.0, 0.0, ceiling)
+    assert y[0] == 0.0 and y[-1] == 0.0
+    assert (y[(s > 150) & (s < 250)] <= -6.0 + 1e-9).all()
+    assert np.abs(np.diff(y) / np.diff(s)).max() <= st.MAX_GRADE[st.ROAD] + 1e-9
+
+
+def test_tunnel_profile_never_drops_steeply_at_the_ends():
+    s = np.linspace(0, 40, 21)
+    y = st.tunnel_profile(s, 0.0, 0.0, np.full(len(s), -20.0))
+    assert np.abs(np.diff(y) / np.diff(s)).max() <= st.MAX_GRADE[st.ROAD] + 1e-9
+
+
+def test_covered_runs():
+    s = np.arange(10.0)
+    cov = np.array([0, 1, 1, 1, 1, 1, 0, 1, 1, 0], bool)
+    assert st.covered_runs(s, cov, 3.0) == [(1, 5)]
+
+
+# --- clearance ----------------------------------------------------------------------------------
+
+
+def test_clearance_counts_only_lower_unconnected_ways():
+    c = st.Clearance()
+    c.add(np.array([[0.0, -50.0], [0.0, 50.0]]), np.array([2.0, 2.0]), 4.0, 4.5, 0, nodes=[7])
+    bridge = np.column_stack([np.linspace(-50, 50, 51), np.zeros(51)])
+    req = c.required(bridge, 5.0, 1)
+    assert req.max() == pytest.approx(6.5)
+    assert np.isinf(req[0]) and np.isinf(req[-1])
+    assert np.isinf(c.required(bridge, 5.0, 0)).all(), "same layer does not count"
+    assert np.isinf(c.required(bridge, 5.0, 1, nodes=[7])).all(), "connected ways do not count"
+    assert c.blocked(1).contains(Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)]))
+
+
+def test_bridge_over_a_road_clears_it_in_the_network():
+    t = Terrain(np.zeros((120, 120), np.float32), 2.0, -120.0, -120.0)
+    c = st.Clearance()
+    under = NetWay(10, [20, 21], np.array([[0.0, -100.0], [0.0, 100.0]]), 4.0, False)
+    ways = [NetWay(1, [1, 2], np.array([[-170.0, 0.0], [-150.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-150.0, 0.0], [150.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[150.0, 0.0], [170.0, 0.0]]), 4.0, False), under]
+    net = RoadNetwork(ways, t, 0.1, c)
+    pts, y = net.profile(ways[1])
+    at = np.argmin(np.abs(pts[:, 0]))
+    depth = st.deck_depth(st.BEAM, st.ROAD, 300.0)
+    assert y[at] >= 0.1 + st.CLEARANCE["road"] + depth - 0.05
+
+
+def test_tunnel_dead_end_is_dropped_and_a_through_tunnel_is_lowered():
+    h = np.zeros((120, 120), np.float32)
+    h[:, 50:70] = 3.0  # a low embankment across x = -20..20
+    t = Terrain(h, 2.0, -120.0, -120.0)
+    ways = [NetWay(1, [1, 2], np.array([[-110.0, 0.0], [-70.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-70.0, 0.0], [70.0, 0.0]]), 4.0, False, True, -1),
+            NetWay(3, [3, 4], np.array([[70.0, 0.0], [110.0, 0.0]]), 4.0, False),
+            NetWay(4, [5, 6], np.array([[0.0, -100.0], [0.0, -60.0]]), 3.0, False, True, -1)]
+    net = RoadNetwork(ways, t, 0.1)
+    assert net.dropped == {4}
+    pts, y = net.profile(ways[1])
+    mid = np.abs(pts[:, 0]) < 5
+    assert (y[mid] <= 3.0 - st.TUBE_HEIGHT[st.ROAD] - st.PROFILE_COVER + 1e-6).all()
+
+
+# --- decks and supports ----------------------------------------------------------------------
+
+
+def test_two_bridge_ways_make_one_deck_with_abutments_only_at_the_ends():
+    a = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0)
+    b = _way(2, [2, 3], [[60, 0], [120, 0]], 10.0)
+    decks = st.build_decks([a, b], [], st.Clearance(), _flat(0.0))
+    assert len(decks) == 1
+    d = decks[0]
+    assert d.length == pytest.approx(120.0)
+    abut = [u for u in d.supports if u.kind == st.ABUTMENT]
+    assert [u.station for u in abut] == [2.0, 118.0]
+    piers = [u for u in d.supports if u.kind != st.ABUTMENT]
+    assert len(piers) == 3  # 120 m at 35 m spacing
+    for u in piers:
+        assert u.y_top == pytest.approx(10.0 - d.depth[0])
+        assert u.y_bottom == pytest.approx(-0.5)
+
+
+def test_piers_avoid_a_road_underneath_and_low_decks_get_none():
+    c = st.Clearance()
+    c.add(np.array([[60.0, -50.0], [60.0, 50.0]]), np.array([0.0, 0.0]), 5.0, 4.5, 0)
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 10.0)], [], c, _flat(0.0))[0]
+    for u in d.supports:
+        if u.kind != st.ABUTMENT:
+            assert abs(u.x - 60.0) > 5.0 + 1.0 + u.width / 2 - 1e-6
+    low = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 2.0)], [], st.Clearance(), _flat(0.0))[0]
+    assert all(u.kind == st.ABUTMENT for u in low.supports)
+
+
+def test_each_road_on_an_outline_has_its_own_deck_at_its_own_height():
+    outline = st.Outline(900, Polygon([(-2, -12), (102, -12), (102, 12), (-2, 12)]), {"bridge:structure": "arch"})
+    a = _way(1, [1, 2], [[0, 5], [100, 5]], 25.0, half=4.0)  # two carriageways, high enough for an arch below
+    b = _way(2, [3, 4], [[0, -5], [100, -5]], 24.0, half=4.0)
+    decks = sorted(st.build_decks([a, b], [outline], st.Clearance(), _flat(0.0)), key=lambda d: d.osm_id)
+    assert [d.osm_id for d in decks] in ([2, 900], [1, 900])
+    for d in decks:
+        assert d.structure == st.ARCH and d.depth.min() < d.depth.max(), "arch soffit"
+        mid = len(d.pts) // 2
+        assert d.w_left[mid] == pytest.approx(4.5) and d.w_right[mid] == pytest.approx(4.5), "own width, no slab"
+    assert {round(float(d.y.max()), 3) for d in decks} == {25.0, 24.0}
+
+
+def test_paths_beside_a_road_widen_its_deck_and_far_paths_get_their_own():
+    outline = st.Outline(901, Polygon([(-2, -40), (102, -40), (102, 12), (-2, 12)]), {})
+    road = _way(1, [1, 2], [[0, 0], [100, 0]], 12.0, half=4.0)
+    near = _way(2, [3, 4], [[0, 7], [100, 7]], 11.0, carries=st.PATH, half=1.5)
+    far = _way(3, [5, 6], [[0, -35], [100, -35]], 11.0, carries=st.PATH, half=1.5)
+    decks = st.build_decks([road, near, far], [outline], st.Clearance(), _flat(0.0))
+    assert sorted(d.osm_id for d in decks) == [3, 901]
+    d = next(d for d in decks if d.osm_id == 901)
+    mid = len(d.pts) // 2
+    # Left of a way running +x is -z: the path at z = +7 widens the right side.
+    assert d.w_right[mid] == pytest.approx(7.0 + 1.5 + st.PARAPET_MARGIN) and d.w_left[mid] == pytest.approx(4.5)
+    assert near.y == pytest.approx(np.full(len(near.y), 12.0)), "levelled onto the deck"
+
+
+def test_rail_deck_is_at_formation_level():
+    r = _way(5, [1, 2], [[0, 0], [40, 0]], 10.65, carries=st.RAIL, half=st.RAIL_HALF)
+    d = st.build_decks([r], [], st.Clearance(), _flat(0.0))[0]
+    assert d.y == pytest.approx(np.full(len(d.y), 10.0))
+    assert d.carries == st.RAIL
+
+
+# --- tunnels --------------------------------------------------------------------------------------
+
+
+def test_tube_runs_where_the_hill_covers_it_with_portal_holes_and_cuttings():
+    def hill(x, z):
+        x = np.asarray(x, float)
+        return np.clip(30.0 - np.abs(x - 100.0) * 0.5, 0.0, None)
+
+    w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
+    tubes, holes, cuts = st.build_tubes([w], hill, lambda w: 6.0)
+    assert len(tubes) == 1 and len(holes) == 2 and len(cuts) == 2
+    tb = tubes[0]
+    need = st.TUBE_HEIGHT[st.ROAD] + st.MIN_COVER
+    assert hill(tb.pts[:, 0], tb.pts[:, 1]).min() >= need - 1e-6
+    assert np.diff(st.arclength(tb.pts)).max() <= st.TUNNEL_STEP + 1e-9
+    for h in holes:
+        assert Polygon(h).is_valid and Polygon(h).area > 0
+
+
+def test_culvert_is_a_pipe():
+    w = _way(8, [1, 2], [[0, 0], [12, 0]], 1.0, carries=st.WATER, half=0.75, bridge=False, tunnel="culvert",
+             layer=-1)
+    tubes, holes, cuts = st.build_tubes([w], _flat(3.0), lambda w: 0.0)
+    assert len(tubes) == 1 and not holes and not cuts
+    assert tubes[0].shape == st.PIPE and tubes[0].carries == st.WATER and tubes[0].width == pytest.approx(1.5)
+
+
+# --- split and pack -------------------------------------------------------------------------------
+
+
+def test_split_by_owner_shares_the_cut_point():
+    pts = np.column_stack([np.linspace(-10, 10, 11), np.zeros(11), np.zeros(11)])
+    attrs = np.column_stack([np.linspace(0, 1, 11)])
+
+    def owners(p):
+        p = np.asarray(p).reshape(-1, 3)
+        return np.where(p[:, 0] < 0.5, 0, 1)
+
+    pieces = st.split_by_owner(pts, attrs, owners)
+    assert [p.owner for p in pieces] == [0, 1]
+    a, b = pieces
+    assert np.allclose(a.pts[-1], b.pts[0]) and abs(a.pts[-1, 0] - 0.5) < 1e-3
+    assert a.attrs[-1, 0] == pytest.approx(0.525, abs=1e-3)
+    assert (a.open_start, a.open_end, b.open_start, b.open_end) == (False, True, True, False)
+
+
+def test_pack_layout_and_roundtrip():
+    pts = np.arange(12, dtype=float).reshape(2, 6)
+    sups = [(st.ABUTMENT, st.CONCRETE, 1, 2, 3, 0, 0.5, 8, 2)]
+    tun = (st.ARCHED, st.ROAD, st.UNLIT, st.OSM_WAY, 42, 9.0, 4.7, np.zeros((3, 3)))
+    hole = np.array([[0, 0], [1, 0], [1, 1]], float)
+    raw = st.pack([(st.TRUSS, st.STEEL, st.RAIL, st.END_OPEN, 1, 2, st.OSM_WAY, 2 ** 40, 0, 0, 5.0, pts, sups)],
+                  [tun], [hole])
+    assert len(raw) == 20 + (32 + 2 * 24 + 4 + 32) + (28 + 3 * 12) + (4 + 3 * 8)
+    assert struct.unpack_from("<4sIIII", raw) == (b"OBST", 1, 1, 1, 1)
+    back = st.unpack(raw)
+    d = back["decks"][0]
+    assert (d["structure"], d["material"], d["carries"], d["flags"], d["osm_id"]) == \
+        (st.TRUSS, st.STEEL, st.RAIL, st.END_OPEN, 2 ** 40)
+    assert np.allclose(d["points"], pts) and d["supports"][0][:2] == (st.ABUTMENT, st.CONCRETE)
+    assert back["tunnels"][0]["osm_id"] == 42 and back["tunnels"][0]["flags"] == st.UNLIT
+    assert np.allclose(back["holes"][0], hole)
+
+
+# --- carve ----------------------------------------------------------------------------------------
+
+
+def test_carve_cuts_ground_poking_into_the_deck_and_keeps_the_gap():
+    h = np.zeros((40, 40), np.float32)
+    h[:, :8] = 9.5  # a bank under the west end of the deck
+    t = Terrain(h, 2.0, -40.0, -40.0)
+    pts = np.column_stack([np.linspace(-30, 30, 31), np.zeros(31)])
+    ys = np.full(31, 10.0)
+    st.carve(t, [(pts, ys, np.full(31, 5.0), np.full(31, 5.0), np.full(31, 1.3))])
+    assert t.sample(-30.0, 0.0) <= 10.0 - 1.3 + 1e-5
+    assert t.sample(0.0, 0.0) == pytest.approx(0.0)
+    assert t.sample(-30.0, 20.0) == pytest.approx(9.5), "outside the deck untouched"
+
+
+def test_carve_depth_keeps_the_embankment_at_true_ends():
+    d = st.Deck(1, st.OSM_WAY, st.BEAM, st.CONCRETE, st.ROAD, 1, np.column_stack([np.linspace(0, 40, 21), np.zeros(21)]),
+                np.full(21, 10.0), np.full(21, 5.0), np.full(21, 5.0), np.full(21, 2.0), st.P_CONCRETE, st.P_CONCRETE,
+                open_end=True)
+    below = d.carve_below()
+    assert below[0] == pytest.approx(0.1) and below[10] == pytest.approx(2.3) and below[-1] == pytest.approx(2.3)
+
+
+def test_tags():
+    assert st.tunnel_kind({"tunnel": "building_passage"}) is None
+    assert st.tunnel_kind({"tunnel": "yes"}) == "tunnel"
+    assert st.tunnel_kind({"tunnel": "culvert"}) == "culvert"
+    assert st.layer_of({"layer": "x"}, 1) == 1 and st.layer_of({"layer": "-2"}, 0) == -2
+    assert st.structure_type({"bridge:structure": "humpback"}) == st.ARCH
+    assert st.material_of({}, st.TRUSS) == st.STEEL and st.material_of({"bridge:material": "wood"}, st.BEAM) == st.WOOD
+
+
+def test_bridge_way_split_by_a_ground_node_in_its_middle():
+    t = Terrain(np.zeros((120, 120), np.float32), 2.0, -120.0, -120.0)
+    ways = [NetWay(1, [1, 2], np.array([[-110.0, 0.0], [-60.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3, 4], np.array([[-60.0, 0.0], [0.0, 0.0], [60.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [4, 5], np.array([[60.0, 0.0], [110.0, 0.0]]), 4.0, False),
+            NetWay(4, [3, 6], np.array([[0.0, 0.0], [0.0, 50.0]]), 2.0, False)]  # ramp down to the ground
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    _, y = net.profile(ways[1])
+    assert np.isfinite(y).all()
+
+
+def test_a_road_outline_deck_ignores_tram_and_path_profiles_and_levels_the_paths():
+    outline = st.Outline(901, Polygon([(-2, -10), (102, -10), (102, 10), (-2, 10)]), {})
+    road = _way(1, [1, 2], [[0, 0], [100, 0]], 12.0)
+    path = _way(2, [3, 4], [[0, 7], [100, 7]], 9.0, carries=st.PATH, half=1.5)
+    tram = _way(3, [5, 6], [[0, -4], [100, -4]], 8.0, carries=st.RAIL, half=st.RAIL_HALF)
+    d = st.build_decks([road, path, tram], [outline], st.Clearance(), _flat(0.0))
+    assert len(d) == 1 and d[0].carries == st.MIXED
+    assert d[0].y == pytest.approx(np.full(len(d[0].y), 12.0))
+    assert path.y == pytest.approx(np.full(len(path.y), 12.0))
+
+
+def test_long_bridges_get_longer_spans_and_trams_on_road_bridges_have_no_deck():
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [250, 0]], 20.0)], [], st.Clearance(), _flat(0.0))[0]
+    assert len([u for u in d.supports if u.kind != st.ABUTMENT]) == 3
+    tram = st.RawWay(9, [1, 2], np.array([[0.0, 1.0], [100.0, 1.0]]), {"railway": "tram"}, st.RAIL, st.RAIL_HALF, 1,
+                     True, None)
+    rail = st.RawWay(10, [3, 4], np.array([[0.0, 50.0], [100.0, 50.0]]), {"railway": "rail"}, st.RAIL, st.RAIL_HALF,
+                     1, True, None)
+    own = st.own_rail_structures([tram, rail], [(np.array([[0.0, 0.0], [100.0, 0.0]]), 5.0)])
+    assert [w.osm_id for w in own] == [10]
+    assert st.navigable({"CEMT": "VIb"}) and not st.navigable({"waterway": "river"})
+
+
+def test_culvert_bed_lies_in_the_channel_below_the_road():
+    def embankment(x, z):  # a 3 m road embankment over a channel 1 m deep running along x
+        x, z = np.asarray(x, float), np.asarray(z, float)
+        return np.where(np.abs(x) < 8, 3.0, 0.0) - np.where(np.abs(z) < 1.5, 1.0, 0.0)
+
+    p = st.densify(np.array([[-6.0, 0.0], [6.0, 0.0]]), 2.0)  # OSM culvert ends on the embankment
+    y = st.culvert_bed(p, embankment, 1.0)
+    assert y[0] <= -0.9 and y[-1] <= -0.9
+    assert (y <= embankment(p[:, 0], p[:, 1]) - 1.5 + 1e-9).all()
+
+
+def test_tunnel_split_into_ways_is_one_tube_without_inner_portals():
+    def hill(x, z):
+        return np.clip(30.0 - np.abs(np.asarray(x, float) - 100.0) * 0.5, 0.0, None)
+
+    a = _way(7, [1, 2], [[0, 0], [100, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
+    b = _way(8, [2, 3], [[100, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
+    c = _way(9, [2, 4], [[100, 0], [100, 60]], 0.0, bridge=False, tunnel="tunnel", layer=-1)  # junction inside
+    tubes, holes, _ = st.build_tubes([a, b, c], hill, lambda w: 6.0)
+    main = [t for t in tubes if t.osm_id in (7, 8)]
+    assert len(main) == 2
+    assert not main[0].portal_end and not main[1].portal_start
+    assert main[0].portal_start and main[1].portal_end
+
+
+def test_tube_bridges_a_dip_in_the_cover():
+    def hills(x, z):
+        x = np.asarray(x, float)
+        return np.where(np.abs(x - 100.0) < 10.0, 2.0, np.clip(30.0 - np.abs(x - 100.0) * 0.3, 0.0, None))
+
+    w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
+    tubes, holes, cuts = st.build_tubes([w], hills, lambda w: 6.0)
+    assert len(tubes) == 1 and len(holes) == 2
+
+
+def test_rail_tunnel_cuttings_reach_beyond_the_end_at_formation():
+    def hill(x, z):
+        return np.clip(30.0 - np.abs(np.asarray(x, float) - 100.0) * 0.5, 0.0, None)
+
+    w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.65, carries=st.RAIL, half=st.RAIL_HALF, bridge=False, tunnel="tunnel",
+             layer=-1)
+    _, _, cuts = st.build_tubes([w], hill, lambda w: w.half + 1.0)
+    assert len(cuts) == 2
+    for pts, ys, _ in cuts:
+        assert pts[:, 0].min() < -10.0 or pts[:, 0].max() > 210.0
+        assert ys == pytest.approx(np.full(len(ys), st.CUT_BELOW_SURFACE))  # ground = formation 0.0
+
+
+def test_cable_stayed_bridges_get_a_pylon_and_low_arches_become_tied_arches():
+    cs = st.build_decks([_way(1, [1, 2], [[0, 0], [300, 0]], 20.0, tags={"bridge:structure": "cable-stayed"})],
+                        [], st.Clearance(), _flat(0.0))[0]
+    pylons = [u for u in cs.supports if u.kind == st.PYLON]
+    assert len(pylons) == 1 and abs(pylons[0].station - 150.0) < 80.0 and cs.super_height >= 15.0
+    low = st.build_decks([_way(2, [1, 2], [[0, 0], [300, 0]], 8.0, tags={"bridge:structure": "arch"})],
+                         [], st.Clearance(), _flat(0.0))[0]
+    assert low.structure == st.TIED_ARCH and low.super_height >= 6.0
+    high = st.build_decks([_way(3, [1, 2], [[0, 0], [60, 0]], 25.0, tags={"bridge:structure": "arch"})],
+                          [], st.Clearance(), _flat(0.0))[0]
+    assert high.structure == st.ARCH and high.super_height == 0.0
+
+
+def test_a_short_overpass_lifts_its_approaches_to_clear_the_motorway():
+    t = Terrain(np.zeros((160, 160), np.float32), 2.0, -160.0, -160.0)
+    c = st.Clearance()
+    motorway = NetWay(10, [20, 21], np.array([[0.0, -150.0], [0.0, 150.0]]), 7.0, False)
+    ways = [NetWay(1, [1, 2], np.array([[-150.0, 0.0], [-26.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-26.0, 0.0], [26.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[26.0, 0.0], [150.0, 0.0]]), 4.0, False), motorway]
+    net = RoadNetwork(ways, t, 0.1, c)
+    pts, y = net.profile(ways[1])
+    depth = st.deck_depth(st.BEAM, st.ROAD, 52.0)
+    under = y[np.argmin(np.abs(pts[:, 0]))] - depth - 0.1
+    assert under >= st.CLEARANCE["road"] - 0.05, f"clearance {under:.2f}"
+    ap, ay = net.profile(ways[0])
+    grade = np.abs(np.diff(ay)) / np.linalg.norm(np.diff(ap, axis=0), axis=1)
+    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 0.02, "the approach ramps at the grade"
+    _, my = net.profile(motorway)
+    assert np.abs(my - 0.1).max() < 1e-6, "the motorway below stays on the ground"
+
+
+def test_ways_along_a_bridge_do_not_count_as_passing_underneath():
+    c = st.Clearance()
+    # Tram track at grade continuing the bridge's line (approach), and a road crossing it.
+    c.add(np.array([[-40.0, 0.0], [5.0, 0.0]]), np.array([0.0, 0.0]), 2.0, 5.7, 0, ramp=True)
+    bridge = np.column_stack([np.linspace(0, 100, 51), np.zeros(51)])
+    assert np.isinf(c.required(bridge, 5.0, 1)).all()
+    c.add(np.array([[50.0, -30.0], [50.0, 30.0]]), np.array([0.0, 0.0]), 4.0, 4.5, 0, ramp=True)
+    c.add(np.array([[70.0, -30.0], [70.0, 30.0]]), np.array([0.0, 0.0]), 1.0, 0.8, 0)  # a stream
+    assert c.required(bridge, 5.0, 1).max() == pytest.approx(4.5)
+    req = c.required(bridge, 5.0, 1, ramps_only=True)
+    assert np.isinf(req[bridge[:, 0] > 65]).all(), "only roads and railways may lift the approaches"
+
+
+def test_rail_tunnel_formation_stays_under_the_street_and_profiles_by_way_id():
+    def street(x, z):
+        return np.zeros(np.shape(np.asarray(x, float)))
+
+    w = st.RawWay(5, [1, 2, 3], np.array([[0.0, 0.0], [500.0, 0.0], [1000.0, 0.0]]), {"railway": "tram"}, st.RAIL,
+                  st.RAIL_HALF, -1, False, "tunnel")
+    w2 = st.RawWay(6, [3, 4], np.array([[1000.0, 0.0], [1100.0, 0.0]]), {"railway": "tram"}, st.RAIL,
+                   st.RAIL_HALF, -1, False, "tunnel")
+    (sw,) = st.standalone([w, w2], street, lambda w: st.TRACK_HEIGHT, None)
+    floor = sw.y - st.TRACK_HEIGHT
+    mid = np.abs(sw.pts[:, 0] - 550.0) < 100
+    assert (floor[mid] <= -(st.TRAM_TUBE_HEIGHT + st.PROFILE_COVER) + 1e-6).all()
+    slope = np.abs(np.diff(floor)) / np.diff(st.arclength(sw.pts))
+    assert slope.max() <= 0.06 + 1e-9
+    prof = st.structure_profiles([sw])
+    assert set(prof) == {5, 6} and prof[5][1] is sw.y
+
+
+def test_no_abutment_on_a_road_passing_right_at_the_deck_end():
+    c = st.Clearance()
+    c.add(np.array([[3.0, -30.0], [3.0, 30.0]]), np.array([0.0, 0.0]), 3.0, 4.5, 0, ramp=True)  # road under the west end
+    c.add(np.array([[37.0, -30.0], [37.0, 30.0]]), np.array([0.0, 0.0]), 1.0, 0.8, 0)  # a stream at the east bank
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [40, 0]], 8.0, half=2.0)], [], c, _flat(0.0))[0]
+    abut = [u for u in d.supports if u.kind == st.ABUTMENT]
+    assert [round(u.station) for u in abut] == [38]
+
+
+def test_a_sidewalk_along_the_approach_does_not_remove_the_abutment():
+    c = st.Clearance()
+    c.add(np.array([[-30.0, 3.0], [4.0, 3.0]]), np.array([0.0, 0.0]), 1.0, 2.5, 0)  # sidewalk beside the approach
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [40, 0]], 8.0, half=2.0)], [], c, _flat(0.0))[0]
+    assert sum(1 for u in d.supports if u.kind == st.ABUTMENT) == 2

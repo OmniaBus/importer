@@ -1,0 +1,1383 @@
+"""Bridges and tunnels: profiles, structure geometry and the optional tile part structures.bin.
+
+The road (or path, or track) surface on a bridge or in a tunnel stays with the roads (meshes.glb)
+and with RAIL; this module decides the HEIGHTS of those ways and the structure around them
+(contract `structures`, part_version 1):
+
+- Bridges: a deck per bridge (ways chained end to end; all ways on one man_made=bridge outline
+  share one deck that spans the outline). Road and path decks follow a vertical curve between
+  their abutments: a slight crest, raised where something of a lower layer passes underneath
+  (road, rail, path, waterway) so it keeps its clearance, with grades limited from the ends.
+  Rail decks are a straight interpolation between the track heights at their ends (cross-pair
+  rule with RAIL). Supports: abutments at both true ends, piers spaced by type that never stand
+  on a way underneath and only where the deck is high enough.
+- Tunnels (tunnel=yes|covered, culverts): the way keeps its course; its level runs straight
+  between its ends and is lowered (grade-limited) where the ground would not cover the tube.
+  Where the ground is too low the tunnel is an open cutting (carved to road level); the tube
+  runs between portals where the cover suffices. At each portal a terrain hole removes the
+  ground that would cover the tube mouth.
+- Carve pass (last, after roads/water/rail): ground poking into a deck is cut below its
+  underside; tunnel cuttings are carved like roads; the ground above a tube stays natural.
+
+Everything is decided once in the region's working frame; `split_by_owner` then cuts decks and
+tubes at tile edges (the cut point appears in both tiles, flagged OPEN) and `pack` writes a
+tile's part.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Polygon
+
+PART_VERSION = 1
+ENCODING = "omniabus-structures-v1"
+MAGIC = b"OBST"
+
+# Deck structure types (contract)
+BEAM, ARCH, TRUSS, SUSPENSION, CABLE_STAYED, TIED_ARCH = range(6)
+# Materials
+CONCRETE, STEEL, STONE, BRICK, WOOD = range(5)
+# Carries
+ROAD, RAIL, PATH, MIXED, WATER = range(5)
+# Flags
+START_OPEN, END_OPEN, NO_DECK_TOP = 1, 2, 4
+UNLIT, GALLERY = 4, 8
+# Parapets
+P_NONE, P_RAILING, P_CONCRETE, P_STONE, P_NOISE, P_WOOD = range(6)
+# Supports
+COLUMN, WALL_PIER, ABUTMENT, PYLON = range(4)
+# Tunnel shapes
+BOX, ARCHED, PIPE = range(3)
+OSM_WAY, OSM_RELATION = 1, 2
+
+DECK_STEP = 2.0  # m, max distance between deck points
+TUNNEL_STEP = 10.0  # m, max distance between tunnel points
+TRACK_HEIGHT = 0.65  # m, rail track level above the formation (deck top / tube floor), cross-pair rule
+PARAPET_MARGIN = 0.5  # m, deck edge beyond the outermost surface (parapet)
+MIN_PIER_HEIGHT = 2.0  # m of free space under the deck before a pier is placed
+MAX_GRADE = {ROAD: 0.06, PATH: 0.08, RAIL: 0.025}
+# Clearance above something passing underneath (m, from its surface to the deck underside).
+CLEARANCE = {"road": 4.5, "path": 2.5, "rail": 5.7, "river": 3.0, "canal": 3.0, "stream": 0.8, "ditch": 0.5}
+# Clear tube heights (m above the road/formation) and the ground cover a tube needs.
+# Clear height floor -> crown (contract tile-parts 14:15, binding for rail + structures).
+TUBE_HEIGHT = {ROAD: 5.5, PATH: 2.7, RAIL: 6.5}
+TRAM_TUBE_HEIGHT = 5.0  # m, tram / light rail / funicular
+MIN_COVER = 0.8  # m of ground above the tube roof for it to stay underground
+PROFILE_COVER = 1.5  # m of cover the tunnel profile is lowered to (coordinator rule 13:30)
+TUNNEL_GRADE = {ROAD: 0.07, PATH: 0.08}  # rail: tram/light rail 6 %, heavy rail 2.5 % (tunnel_grade)
+PORTAL_COVER = 1.5  # m above the crown: where the portal hole ends inside the hill
+HOLE_MARGIN = 1.0  # m, hole wider than the tube on each side
+HOLE_OUTWARD = 4.0  # m, hole reaches this far out of the portal over the cutting
+MIN_TUBE = 4.0  # m, shorter covered runs stay open
+CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the surface it is given
+CUT_EXTENSION = 12.0  # m, cuttings of rail/path tunnels reach beyond the OSM end
+END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
+PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
+    BEAM: {ROAD: 35.0, MIXED: 35.0, RAIL: 30.0, PATH: 25.0},
+    ARCH: {ROAD: 60.0, MIXED: 60.0, RAIL: 50.0, PATH: 40.0},
+    TRUSS: {ROAD: 70.0, MIXED: 70.0, RAIL: 60.0, PATH: 50.0},
+    TIED_ARCH: {ROAD: 120.0, MIXED: 120.0, RAIL: 100.0, PATH: 80.0},
+    SUSPENSION: {ROAD: 150.0, MIXED: 150.0, RAIL: 150.0, PATH: 120.0},
+    CABLE_STAYED: {ROAD: 120.0, MIXED: 120.0, RAIL: 120.0, PATH: 100.0},
+}
+MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along a bridge
+RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
+LONG_BRIDGE = 150.0  # m: longer decks get fewer, longer spans
+MAX_LONG_SPAN = 90.0  # m
+NAVIGABLE_CLEARANCE = 7.0  # m above a navigable river (CEMT class, boat/ship=yes)
+WATERWAY_WIDTH = {"river": 10.0, "stream": 2.0, "canal": 8.0, "ditch": 1.0, "drain": 1.0}
+
+_STRUCTURES = {"beam": BEAM, "girder": BEAM, "simple-suspension": SUSPENSION, "suspension": SUSPENSION,
+               "arch": ARCH, "humpback": ARCH, "truss": TRUSS, "cable-stayed": CABLE_STAYED,
+               "tied-arch": TIED_ARCH, "tied_arch": TIED_ARCH}
+_MATERIALS = {"concrete": CONCRETE, "reinforced_concrete": CONCRETE, "prestressed_concrete": CONCRETE,
+              "steel": STEEL, "metal": STEEL, "iron": STEEL, "stone": STONE, "brick": BRICK, "wood": WOOD,
+              "timber": WOOD}
+RAILWAYS = ("rail", "light_rail", "tram", "subway", "narrow_gauge", "monorail", "funicular")
+
+
+# ---------------------------------------------------------------------------------------------
+# Tags
+
+
+def layer_of(tags, default: int) -> int:
+    try:
+        return int(float(tags.get("layer", default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def is_bridge(tags) -> bool:
+    return tags.get("bridge") not in (None, "no")
+
+
+def tunnel_kind(tags) -> str | None:
+    """'tunnel' or 'culvert' for ways that run in a tube; None otherwise.
+
+    tunnel=building_passage/passage and covered=yes (arcades) are ordinary ground ways (contract)."""
+    t = tags.get("tunnel")
+    if t in ("yes", "covered"):
+        return "tunnel"
+    if t in ("culvert", "flooded"):
+        return "culvert"
+    return None
+
+
+def structure_type(tags) -> int:
+    return _STRUCTURES.get(str(tags.get("bridge:structure", "")).lower(), BEAM)
+
+
+def material_of(tags, structure: int) -> int:
+    for key in ("bridge:material", "material"):
+        m = _MATERIALS.get(str(tags.get(key, "")).lower())
+        if m is not None:
+            return m
+    return STEEL if structure in (TRUSS, TIED_ARCH, SUSPENSION, CABLE_STAYED) else CONCRETE
+
+
+def _width_tag(tags) -> float | None:
+    try:
+        w = float(str(tags.get("width", "")).replace("m", "").strip())
+    except ValueError:
+        return None
+    return w if 0.2 <= w <= 200 else None
+
+
+def waterway_width(tags) -> float:
+    return _width_tag(tags) or WATERWAY_WIDTH.get(tags.get("waterway"), 2.0)
+
+
+# ---------------------------------------------------------------------------------------------
+# Polylines
+
+
+def arclength(p: np.ndarray) -> np.ndarray:
+    return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+
+
+def densify(p: np.ndarray, step: float) -> np.ndarray:
+    """Polyline with extra points so no segment is longer than `step` (original points kept)."""
+    out = [p[0]]
+    for a, b in zip(p[:-1], p[1:]):
+        n = max(1, int(math.ceil(float(np.linalg.norm(b - a)) / step)))
+        out.extend(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
+    return np.array(out)
+
+
+def left_normals(p: np.ndarray) -> np.ndarray:
+    """Unit vectors to the left of a polyline in (x, z) (Godot: x east, z south; left of the
+    travel direction, as tile_build's centrelines)."""
+    tang = np.zeros_like(p, dtype=float)
+    tang[1:-1] = p[2:] - p[:-2]
+    tang[0] = p[1] - p[0]
+    tang[-1] = p[-1] - p[-2]
+    tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
+    return np.stack([tang[:, 1], -tang[:, 0]], axis=1)
+
+
+def straight_level(p: np.ndarray, y0: float, y1: float) -> np.ndarray:
+    """Heights along the polyline `p` interpolated linearly by distance from y0 to y1.
+
+    Shared with RAIL: rail bridges and tunnels keep the track at exactly this level between
+    the ground-track heights at the structure ends (deck top / tube floor = track - TRACK_HEIGHT)."""
+    s = arclength(np.asarray(p, float))
+    if s[-1] <= 0:
+        return np.full(len(s), float(y0))
+    return y0 + (y1 - y0) * s / s[-1]
+
+
+def _cones(req: np.ndarray, s: np.ndarray, grade: float) -> np.ndarray:
+    """max_j(req_j - grade * |s_i - s_j|): each requirement spread with the grade (two passes)."""
+    c = req.copy()
+    for i in range(1, len(c)):
+        c[i] = max(c[i], c[i - 1] - grade * (s[i] - s[i - 1]))
+    for i in range(len(c) - 2, -1, -1):
+        c[i] = max(c[i], c[i + 1] - grade * (s[i + 1] - s[i]))
+    return c
+
+
+def _smooth(y: np.ndarray, s: np.ndarray, length: float, passes: int = 3) -> np.ndarray:
+    """Moving average over ~`length` metres, ends fixed (point-reflected beyond them)."""
+    if len(y) < 3:
+        return y
+    step = max(float(np.median(np.diff(s))), 1e-3)
+    k = int(round(length / step / 2))
+    if k < 1:
+        return y
+    y = y.copy()
+    for _ in range(passes):
+        kk = min(k, len(y) - 1)
+        # Point reflection about the ends keeps straight ramps straight.
+        pad = np.concatenate([np.full(k - kk, y[0]), 2 * y[0] - y[kk:0:-1], y, 2 * y[-1] - y[-2:-kk - 2:-1],
+                              np.full(k - kk, y[-1])])
+        cs = np.concatenate([[0.0], np.cumsum(pad)])
+        avg = (cs[2 * k + 1:] - cs[:-2 * k - 1]) / (2 * k + 1)
+        avg[0], avg[-1] = y[0], y[-1]
+        y = avg
+    return y
+
+
+def deck_profile(s: np.ndarray, y0: float, y1: float, required: np.ndarray | None = None,
+                 grade: float = MAX_GRADE[ROAD], camber: float | None = None) -> np.ndarray:
+    """Deck top heights at the stations `s` (0 .. length) between abutments at y0 and y1.
+
+    A parabolic crest (`camber`, default 0.4 % of the length, at most 1 m) over the straight
+    line, raised where `required` (minimum heights per station, -inf where nothing) says so.
+    Requirements are spread with `grade` and never asked above what the grade allows from the
+    two ends, so the deck stays drivable; the ends keep y0 and y1."""
+    s = np.asarray(s, float)
+    L = float(s[-1])
+    if L <= 0:
+        return np.full(len(s), float(y0))
+    t = s / L
+    if camber is None:
+        camber = min(0.004 * L, 1.0) if L >= 15.0 else 0.0
+    y = y0 + (y1 - y0) * t + camber * 4.0 * t * (1.0 - t)
+    if required is not None and np.isfinite(required).any():
+        req = np.where(np.isfinite(required), required, -np.inf)
+        req = np.minimum(req, np.minimum(y0 + grade * s, y1 + grade * (L - s)))
+        cones = _cones(np.maximum(req, -1e9), s, grade)
+        y = np.maximum(y, cones)
+        y = _smooth(y, s, 30.0)
+        y = np.maximum(y, cones)
+    y[0], y[-1] = y0, y1
+    return y
+
+
+def tunnel_profile(s: np.ndarray, y0: float, y1: float, ceiling: np.ndarray,
+                   grade: float = MAX_GRADE[ROAD]) -> np.ndarray:
+    """Tunnel floor heights: straight from y0 to y1, lowered to stay below `ceiling` (ground
+    minus clear height minus cover) with the descent limited to `grade`. Ends keep y0, y1."""
+    s = np.asarray(s, float)
+    y = straight_level(np.column_stack([s, np.zeros_like(s)]), y0, y1)
+    if len(y) < 3:
+        return y
+    L = float(s[-1])
+    g = max(grade, abs(y1 - y0) / max(L, 1e-9) * 1.5)
+    # Never lower than the grade allows from the two ends (the ends stay where they are).
+    reachable = np.maximum(np.asarray(ceiling, float), np.maximum(y0 - g * s, y1 - g * (L - s)))
+    y[1:-1] = np.minimum(y[1:-1], reachable[1:-1])
+    for i in range(1, len(y) - 1):
+        y[i] = min(y[i], y[i - 1] + g * (s[i] - s[i - 1]))
+    for i in range(len(y) - 2, 0, -1):
+        y[i] = min(y[i], y[i + 1] + g * (s[i + 1] - s[i]))
+    return y
+
+
+def covered_runs(s: np.ndarray, covered: np.ndarray, min_length: float = MIN_TUBE) -> list[tuple[int, int]]:
+    """Index ranges [i, j] (inclusive) of consecutive covered stations at least `min_length` long."""
+    runs, i, n = [], 0, len(covered)
+    while i < n:
+        if not covered[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and covered[j + 1]:
+            j += 1
+        if s[j] - s[i] >= min_length:
+            runs.append((i, j))
+        i = j + 1
+    return runs
+
+
+# ---------------------------------------------------------------------------------------------
+# What passes underneath
+
+
+@dataclass
+class _Under:
+    line: LineString
+    pts: np.ndarray  # (n, 2) densified
+    ys: np.ndarray  # (n,) surface heights
+    half: float
+    clearance: float
+    layer: int
+    nodes: frozenset
+    ramp: bool  # a road or railway: may lift the approaches of a bridge too low to clear it
+
+
+def _direction(line: LineString, at: float) -> np.ndarray:
+    a = np.asarray(line.interpolate(max(at - 1.0, 0.0)).coords[0])
+    b = np.asarray(line.interpolate(min(at + 1.0, line.length)).coords[0])
+    d = b - a
+    return d / max(float(np.linalg.norm(d)), 1e-9)
+
+
+def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSING_SIN) -> bool:
+    """`under` passes under `bridge`: their courses intersect at an angle (ways running along
+    the bridge or its approach, such as tram tracks or sidewalks at grade, do not)."""
+    inter = under.intersection(bridge)
+    if inter.is_empty:
+        return False
+    pts = [inter] if inter.geom_type == "Point" else [g for g in getattr(inter, "geoms", [inter])]
+    for g in pts:
+        c = g.representative_point() if g.geom_type != "Point" else g
+        du = _direction(under, under.project(c))
+        db = _direction(bridge, bridge.project(c))
+        if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+            return True
+    return False
+
+
+class Clearance:
+    """Ways a bridge must clear: their course, surface height, width, layer and OSM nodes."""
+
+    def __init__(self):
+        self.items: list[_Under] = []
+        self._tree = None
+
+    def add(self, pts: np.ndarray, ys: np.ndarray, half: float, clearance: float, layer: int,
+            nodes: Sequence[int] = (), ramp: bool = False) -> None:
+        pts = np.asarray(pts, float)
+        if len(pts) < 2:
+            return
+        self.items.append(_Under(LineString(pts), pts, np.asarray(ys, float), half, clearance, layer,
+                                 frozenset(nodes), ramp))
+        self._tree = None
+
+    def _query(self, geom):
+        if not self.items:
+            return []
+        if self._tree is None:
+            self._tree = shapely.STRtree([u.line for u in self.items])
+        return self._tree.query(geom)
+
+    def required(self, pts: np.ndarray, half: float, layer: int, nodes: Sequence[int] = (),
+                 ramps_only: bool = False) -> np.ndarray:
+        """Minimum deck TOP height per point (-inf where nothing passes underneath), before the
+        deck depth is added: the surface below + its clearance. Only ways that cross the bridge
+        count; ways sharing a node with the structure (its approaches), ways at the same or a
+        higher layer and (with `ramps_only`) anything but roads and railways do not."""
+        pts = np.asarray(pts, float)
+        req = np.full(len(pts), -np.inf)
+        if len(pts) < 2:
+            return req
+        nodes = set(nodes)
+        reach = 6.0  # m beyond both half widths: support points of the road network are <= 10 m apart
+        bridge = LineString(pts)
+        for k in self._query(bridge.buffer(half + reach + 30.0)):
+            u = self.items[int(k)]
+            if u.layer >= layer or (nodes and u.nodes & nodes) or (ramps_only and not u.ramp):
+                continue
+            if not _crosses(u.line, bridge):
+                continue
+            d = shapely.distance(shapely.points(pts), u.line)
+            near = d <= u.half + half + reach
+            if not near.any():
+                continue
+            # Surface height of the way below at its nearest point.
+            proj = np.array([u.line.project(shapely.Point(p)) for p in pts[near]])
+            su = arclength(u.pts)
+            yb = np.interp(proj, su, u.ys)
+            req[near] = np.maximum(req[near], yb + u.clearance)
+        return req
+
+    def blocked(self, layer: int, nodes: Sequence[int] = (), near=None, crossing: LineString | None = None,
+                ramps_only: bool = False):
+        """Footprint (shapely geometry) where no pier may stand under a deck at `layer`
+        (only ways within the geometry `near`, if given; only ways crossing `crossing`, if given;
+        only roads and railways with `ramps_only`)."""
+        nodes = set(nodes)
+        idx = self._query(near) if near is not None else range(len(self.items))
+        geoms = [self.items[int(k)].line.buffer(self.items[int(k)].half + 1.0) for k in sorted(idx)
+                 if self.items[int(k)].layer < layer and not (nodes and self.items[int(k)].nodes & nodes)
+                 and (crossing is None or _crosses(self.items[int(k)].line, crossing))
+                 and (not ramps_only or self.items[int(k)].ramp)]
+        return shapely.union_all(geoms) if geoms else None
+
+
+# ---------------------------------------------------------------------------------------------
+# Structures in the working frame
+
+
+@dataclass
+class Support:
+    kind: int
+    material: int
+    x: float
+    y_top: float
+    z: float
+    y_bottom: float
+    heading: float  # rad about +y, direction of the long axis (across the deck)
+    length: float
+    width: float
+    station: float  # m along the deck (for the tile split)
+
+
+@dataclass
+class Deck:
+    osm_id: int
+    osm_type: int
+    structure: int
+    material: int
+    carries: int
+    layer: int
+    pts: np.ndarray  # (n, 2) x, z
+    y: np.ndarray  # (n,) deck top (road surface; rail: formation)
+    w_left: np.ndarray
+    w_right: np.ndarray
+    depth: np.ndarray
+    parapet_left: int
+    parapet_right: int
+    open_start: bool = False  # continues in another deck (no end face / abutment)
+    open_end: bool = False
+    super_height: float = 0.0
+    nodes: frozenset = frozenset()
+    end_nodes: tuple[int, int] = (0, 0)
+    primary: bool = True  # the main deck of its outline (pylons stand only there)
+    supports: list[Support] = field(default_factory=list)
+
+    @property
+    def length(self) -> float:
+        return float(arclength(self.pts)[-1])
+
+    def carve_below(self, clearance: float = 0.3) -> np.ndarray:
+        """Per point: how far below the deck top the ground must stay. In the spans: under the
+        underside; within END_ZONE of a true end the embankment may fill the deck body (hidden
+        inside it, the abutment stands there), so only the top must stay clear."""
+        s = arclength(self.pts)
+        below = self.depth + clearance
+        near = np.zeros(len(s), bool)
+        if not self.open_start:
+            near |= s < END_ZONE
+        if not self.open_end:
+            near |= s > s[-1] - END_ZONE
+        return np.where(near, np.minimum(below, 0.1), below)
+
+
+@dataclass
+class Tube:
+    osm_id: int
+    shape: int
+    carries: int
+    flags: int  # UNLIT / GALLERY
+    pts: np.ndarray  # (n, 2)
+    y: np.ndarray  # floor: road surface / rail formation / stream bed
+    width: float
+    height: float
+    portal_start: bool = True
+    portal_end: bool = True
+
+
+@dataclass
+class StructureWay:
+    """A bridge or tunnel way with its decided profile (dense points, heights), working frame."""
+    osm_id: int
+    carries: int
+    nodes: list[int]
+    pts: np.ndarray  # (n, 2) dense (<= 2 m)
+    y: np.ndarray  # surface: road/path surface; rail: track level; water: bed
+    half: float  # half width of the surface (carriageway + sidewalks / path / track bed)
+    layer: int
+    tags: dict
+    bridge: bool
+    tunnel: str | None
+    sidewalks: tuple[bool, bool] = (False, False)
+    way_ids: list[int] = field(default_factory=list)  # OSM ways of the chain (standalone profiles)
+
+
+def deck_depth(structure: int, carries: int, length: float) -> float:
+    """Default deck depth (top to soffit) by type and length."""
+    if carries == PATH:
+        return float(np.clip(0.4 + length / 80.0, 0.4, 1.5))
+    if carries == RAIL:
+        return float(np.clip(1.0 + length / 50.0, 1.2, 3.5))
+    if structure == TRUSS:
+        return 1.0
+    return float(np.clip(0.6 + length / 60.0, 0.8, 3.0))
+
+
+def _default_parapet(carries: int, material: int, sidewalk: bool, highway: str | None) -> int:
+    if carries == PATH or sidewalk:
+        return P_WOOD if material == WOOD else P_RAILING
+    if carries == RAIL:
+        return P_RAILING
+    if material in (STONE, BRICK):
+        return P_STONE
+    return P_CONCRETE
+
+
+def _chains(ways: list[StructureWay]) -> list[list[tuple[StructureWay, bool]]]:
+    """Ways joined end to end where exactly two ways of the same carries meet at a node (no
+    other way of the set touches it). Returns chains of (way, reversed)."""
+    ends: dict[int, list[int]] = {}
+    touch: dict[int, int] = {}
+    for i, w in enumerate(ways):
+        for n in w.nodes:
+            touch[n] = touch.get(n, 0) + 1
+        for n in {w.nodes[0], w.nodes[-1]}:
+            ends.setdefault(n, []).append(i)
+
+    def joinable(n, i):
+        others = [j for j in ends.get(n, []) if j != i]
+        return len(others) == 1 and touch[n] == 2 and ways[others[0]].carries == ways[i].carries \
+            and ways[others[0]].nodes[0] != ways[others[0]].nodes[-1] and others[0]
+
+    used: set[int] = set()
+    chains = []
+    for i in range(len(ways)):
+        if i in used:
+            continue
+        # Walk back to the start of the chain.
+        start, rev, seen = i, False, {i}
+        while True:
+            w = ways[start]
+            head = w.nodes[-1] if rev else w.nodes[0]
+            j = joinable(head, start) if w.nodes[0] != w.nodes[-1] else False
+            if j is False or j is None or j in seen:
+                break
+            seen.add(j)
+            rev = ways[j].nodes[0] == head  # the previous way ends at head: walk it backwards
+            start = j
+        chain, cur, rev_cur = [], start, rev
+        while cur is not None and cur not in used:
+            used.add(cur)
+            chain.append((ways[cur], rev_cur))
+            w = ways[cur]
+            tail = w.nodes[0] if rev_cur else w.nodes[-1]
+            j = joinable(tail, cur) if w.nodes[0] != w.nodes[-1] else False
+            if j is False or j is None or j in used:
+                break
+            rev_cur = ways[j].nodes[-1] == tail
+            cur = j
+        chains.append(chain)
+    return chains
+
+
+def _concat(chain: list[tuple[StructureWay, bool]]):
+    pts, ys, nodes = [], [], []
+    for k, (w, rev) in enumerate(chain):
+        p, y, n = (w.pts[::-1], w.y[::-1], w.nodes[::-1]) if rev else (w.pts, w.y, w.nodes)
+        if k > 0:
+            p, y, n = p[1:], y[1:], n[1:]
+        pts.append(p)
+        ys.append(y)
+        nodes.extend(n)
+    return np.vstack(pts), np.concatenate(ys), nodes
+
+
+def _outline_widths(pts: np.ndarray, poly: Polygon, own_left: np.ndarray, own_right: np.ndarray):
+    """Distance from each point to the outline along its left/right normal (the edge of the
+    piece of the cross line that holds the point); the deck's own width where the point lies
+    outside the outline or the outline is narrower."""
+    nl = left_normals(pts)
+    wl, wr = own_left.copy(), own_right.copy()
+    reach = 150.0
+    inside = shapely.contains_xy(poly, pts[:, 0], pts[:, 1])
+    for i in np.nonzero(inside)[0]:
+        p = pts[i]
+        seg = LineString([p - nl[i] * reach, p + nl[i] * reach]).intersection(poly)
+        parts = getattr(seg, "geoms", [seg])
+        for g in parts:
+            if g.is_empty or g.geom_type != "LineString" or g.distance(shapely.Point(p)) > 1e-6:
+                continue
+            c = np.asarray(g.coords)
+            proj = (c - p) @ nl[i]
+            wl[i] = max(wl[i], min(float(proj.max()), 100.0))
+            wr[i] = max(wr[i], min(float(-proj.min()), 100.0))
+            break
+    return wl, wr
+
+
+@dataclass
+class Outline:
+    osm_id: int
+    poly: Polygon
+    tags: dict
+
+
+def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Clearance,
+                ground: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> list[Deck]:
+    """Decks for the bridge ways (profiles already decided), with supports.
+
+    `ground(x, z)`: natural ground height (bare earth) in the working frame."""
+    bridges = [w for w in ways if w.bridge]
+    # Ways on a man_made=bridge outline share one deck spanning it (the spine = the member
+    # running longest inside it; the others only drop their own deck).
+    member_of: dict[int, int] = {}
+    for oi, o in enumerate(outlines):
+        area = o.poly.buffer(1.0)
+        for wi, w in enumerate(bridges):
+            if wi in member_of:
+                continue
+            ls = LineString(w.pts)
+            if ls.length > 0 and ls.intersection(area).length >= 0.6 * ls.length:
+                member_of[wi] = oi
+    decks: list[Deck] = []
+    groups: dict[int, list[int]] = {}
+    for wi, oi in member_of.items():
+        groups.setdefault(oi, []).append(wi)
+    leftover: list[StructureWay] = []
+    for oi, members in sorted(groups.items()):
+        o = outlines[oi]
+        mw = [bridges[i] for i in members]
+        area = o.poly.buffer(1.0)
+        cs = [(ch, *_concat(ch)) for ch in _chains(mw)]
+        inside_len = [LineString(c[1]).intersection(o.poly).length for c in cs]
+        roads = [k for k, c in enumerate(cs) if c[0][0][0].carries == ROAD]
+        # Every road on the outline (both carriageways of a motorway, ramps) gets its own deck:
+        # they run at their own heights. Paths and tracks beside a road ride on its deck.
+        # Without a road, the longest chain carries the rest (parallel tracks, a footbridge).
+        spines = roads or [int(np.argmax(inside_len))]
+        primary = max(spines, key=lambda k: inside_len[k])
+        riders: dict[int, list[int]] = {k: [] for k in spines}
+        for k, c in enumerate(cs):
+            if k in spines:
+                continue
+            ls = LineString(c[1])
+            dist = {j: float(np.mean(shapely.distance(shapely.points(c[1]), LineString(cs[j][1])))) for j in spines}
+            j = min(dist, key=dist.get)
+            if roads and dist[j] > RIDER_REACH:
+                leftover.extend(w for w, _ in c[0])  # a path or track of its own beside the roads
+                continue
+            riders[j].append(k)
+        structure = structure_type(o.tags) if "bridge:structure" in o.tags else structure_type(cs[primary][0][0][0].tags)
+        material = material_of(o.tags if ("bridge:material" in o.tags or "material" in o.tags)
+                               else cs[primary][0][0][0].tags, structure)
+        for j in spines:
+            ch, p, y, nodes = cs[j]
+            spine = ch[0][0]
+            sl = LineString(p)
+            s = arclength(p)
+            nl = left_normals(p)
+            top = y - TRACK_HEIGHT if spine.carries == RAIL else y.copy()
+            own = max(w.half for w, _ in ch) + PARAPET_MARGIN
+            wl, wr = np.full(len(p), own), np.full(len(p), own)
+            group_ways = [w for w, _ in ch]
+            for k in riders[j]:
+                for w, _ in cs[k][0]:
+                    group_ways.append(w)
+                    inside = shapely.contains_xy(area, w.pts[:, 0], w.pts[:, 1])
+                    st = np.array([sl.project(shapely.Point(q)) for q in w.pts])
+                    idx = np.searchsorted(s, st).clip(0, len(s) - 1)
+                    lat = np.einsum("ij,ij->i", w.pts - p[idx], nl[idx])
+                    wy = w.y - TRACK_HEIGHT if w.carries == RAIL else w.y
+                    for m in np.nonzero(inside)[0]:
+                        i = int(idx[m])
+                        lo, hi = max(i - 1, 0), min(i + 1, len(s) - 1)
+                        if lat[m] >= 0:
+                            wl[lo:hi + 1] = np.maximum(wl[lo:hi + 1], lat[m] + w.half + PARAPET_MARGIN)
+                        else:
+                            wr[lo:hi + 1] = np.maximum(wr[lo:hi + 1], -lat[m] + w.half + PARAPET_MARGIN)
+                        if spine.carries != ROAD:
+                            # Tracks and paths side by side: the deck lies under the lowest.
+                            top[lo:hi + 1] = np.minimum(top[lo:hi + 1], wy[m])
+                    if spine.carries == ROAD and w.carries == PATH:
+                        w.y = np.where(inside, np.interp(st, s, top), w.y)  # levelled onto the road deck
+            # Never wider than the outline (where the outline is wider than the road itself).
+            owl, owr = _outline_widths(p, o.poly, np.full(len(p), own), np.full(len(p), own))
+            wl, wr = np.minimum(wl, owl), np.minimum(wr, owr)
+            kinds = {w.carries for w in group_ways}
+            carries = kinds.pop() if len(kinds) == 1 else MIXED
+            side = any(w.carries == PATH or any(w.sidewalks) for w in group_ways)
+            par = _default_parapet(carries, material, side, None)
+            d = _make_deck(o.osm_id if j == primary else spine.osm_id, OSM_WAY, structure, material, carries,
+                           max(w.layer for w in group_ways), p, top, wl, wr, par, par, nodes,
+                           frozenset(n for w in group_ways for n in w.nodes))
+            d.primary = j == primary
+            decks.append(d)
+    rest = [w for i, w in enumerate(bridges) if i not in member_of] + leftover
+    for ch in _chains(rest):
+        p, y, nodes = _concat(ch)
+        w0 = ch[0][0]
+        top = y - TRACK_HEIGHT if w0.carries == RAIL else y
+        structure = structure_type(w0.tags)
+        material = material_of(w0.tags, structure)
+        half = max(w.half for w, _ in ch) + PARAPET_MARGIN
+        sl, sr = w0.sidewalks if not ch[0][1] else w0.sidewalks[::-1]
+        decks.append(_make_deck(w0.osm_id, OSM_WAY, structure, material, w0.carries, max(w.layer for w, _ in ch), p,
+                                top, np.full(len(p), half), np.full(len(p), half),
+                                _default_parapet(w0.carries, material, sl, None),
+                                _default_parapet(w0.carries, material, sr, None), nodes, frozenset(nodes)))
+    # An end where another deck continues (a deck junction on the bridge) has no abutment.
+    on_deck: dict[int, int] = {}
+    for d in decks:
+        for n in d.nodes:
+            on_deck[n] = on_deck.get(n, 0) + 1
+    for d in decks:
+        d.open_start = on_deck.get(d.end_nodes[0], 0) > 1
+        d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
+    for d in decks:
+        _supports(d, clearance, ground)
+    return decks
+
+
+def _make_deck(osm_id, osm_type, structure, material, carries, layer, p, top, wl, wr, pl, pr, chain_nodes,
+               nodes) -> Deck:
+    L = float(arclength(p)[-1])
+    depth = np.full(len(p), deck_depth(structure, carries, L))
+    super_h = float(np.clip(L / 12.0, 3.0, 8.0)) if structure == TRUSS else 0.0
+    return Deck(osm_id, osm_type, structure, material, carries, layer, p, top, wl, wr, depth, pl, pr,
+                super_height=super_h, nodes=nodes, end_nodes=(chain_nodes[0], chain_nodes[-1]))
+
+
+def _footprint(x: float, z: float, heading: float, length: float, width: float) -> np.ndarray:
+    """Corners (4, 2) of a support's footprint; long axis along `heading` (forward = (-sin, -cos))."""
+    u = np.array([-math.sin(heading), -math.cos(heading)])  # long axis
+    v = np.array([-u[1], u[0]])
+    c = np.array([x, z])
+    return np.array([c + u * length / 2 + v * width / 2, c - u * length / 2 + v * width / 2,
+                     c - u * length / 2 - v * width / 2, c + u * length / 2 - v * width / 2])
+
+
+def _ground_min(ground, fp: np.ndarray, x: float, z: float) -> float:
+    pts = np.vstack([fp, [[x, z]]])
+    return float(np.min(ground(pts[:, 0], pts[:, 1])))
+
+
+def _supports(d: Deck, clearance: Clearance, ground) -> None:
+    """Abutments at the deck's true ends and piers in between (see module docstring)."""
+    s = arclength(d.pts)
+    L = float(s[-1])
+    nl = left_normals(d.pts)
+    # Piers stand on nothing that passes underneath, also not on a ramp branching off under the
+    # deck (ways connected to it count here, unlike for the clearance).
+    near = LineString(d.pts).buffer(float(max(d.w_left.max(), d.w_right.max())) + 60.0)
+    blocked = clearance.blocked(d.layer, (), near)
+    # Abutments sit on the approaches (connected ways), never on a road or railway passing under
+    # the deck end (a stream or path beside an abutment is normal).
+    under_ends = clearance.blocked(d.layer, d.nodes, near, LineString(d.pts), ramps_only=True)
+    spacing = PIER_SPACING.get(d.structure, PIER_SPACING[BEAM]).get(d.carries, 35.0)
+    if L > LONG_BRIDGE:
+        spacing = max(spacing, min(L / 3.5, MAX_LONG_SPAN))  # big river bridges: 3-4 spans
+    sup: list[Support] = []
+
+    def across(i):  # heading of the axis across the deck at point i (forward = (-sin, -cos))
+        n = nl[i]
+        return math.atan2(-n[0], -n[1])
+
+    def at(st):
+        i = int(np.clip(np.searchsorted(s, st), 1, len(s) - 1))
+        t = (st - s[i - 1]) / max(s[i] - s[i - 1], 1e-9)
+        p = d.pts[i - 1] + (d.pts[i] - d.pts[i - 1]) * t
+        return i, p, d.y[i - 1] + (d.y[i] - d.y[i - 1]) * t, d.depth[i - 1] + (d.depth[i] - d.depth[i - 1]) * t
+
+    # Abutments inside the deck ends, their front face where the span's ground cut begins.
+    abut_w = 2.0 if d.carries != PATH else 1.5
+    inset = END_ZONE - abut_w / 2
+    for st, is_open in ((min(inset, L / 2), d.open_start), (max(L - inset, L / 2), d.open_end)):
+        if is_open or L < 3.0:
+            continue
+        i, p, y, dep = at(st)
+        length = float(d.w_left[i] + d.w_right[i])
+        fp = _footprint(p[0], p[1], across(i), length, abut_w)
+        if under_ends is not None and under_ends.intersects(Polygon(fp)):
+            continue  # the end stands right at a way below: the game draws the end face only
+        top = y - dep
+        bottom = min(_ground_min(ground, fp, p[0], p[1]) - 0.5, top - 0.2)
+        sup.append(Support(ABUTMENT, CONCRETE if d.material not in (STONE, BRICK) else d.material,
+                           float(p[0]), float(top), float(p[1]), float(bottom), across(i), length, abut_w, float(st)))
+    # Piers.
+    if L >= 1.3 * spacing:
+        m = int(math.ceil(L / spacing)) - 1
+        big = L > 150.0
+        for k in range(1, m + 1):
+            target = L * k / (m + 1)
+            for off in [0.0] + [sgn * j for j in range(1, int(spacing * 0.35) + 1) for sgn in (1, -1)]:
+                st = target + off
+                if st < 5.0 or st > L - 5.0:
+                    continue
+                i, p, y, dep = at(st)
+                total = float(d.w_left[i] + d.w_right[i])
+                wide = total > 12.0 or d.carries == RAIL or big
+                kind = WALL_PIER if wide else COLUMN
+                width = 3.0 if big else (2.0 if d.carries == RAIL else (0.6 if d.carries == PATH else 1.2))
+                length = 0.8 * total if kind == WALL_PIER else width
+                # Centre under the deck centre between the edges.
+                c = p + nl[i] * (d.w_left[i] - d.w_right[i]) / 2
+                fp = _footprint(c[0], c[1], across(i), length, width)
+                if blocked is not None and blocked.intersects(Polygon(fp)):
+                    continue
+                g = _ground_min(ground, fp, c[0], c[1])
+                if y - dep - g < MIN_PIER_HEIGHT:
+                    continue
+                sup.append(Support(kind, CONCRETE if d.material not in (STONE, BRICK) else d.material,
+                                   float(c[0]), float(y - dep), float(c[1]), float(g - 0.5), across(i), length, width,
+                                   float(st)))
+                break
+    sup.sort(key=lambda u: u.station)
+    d.supports = sup
+    if d.structure == ARCH:
+        _arch_or_tied(d, ground)
+    if d.structure in (CABLE_STAYED, SUSPENSION):
+        if d.primary:
+            _pylons(d, ground, at, across, nl)
+        else:
+            d.structure = BEAM  # approach ramps and side decks of a cable-stayed bridge
+
+
+
+def _arch_or_tied(d: Deck, ground) -> None:
+    """bridge:structure=arch says nothing about where the arch is. If the deck is too low above
+    the ground for an arch under its longest span (rise span/6), the arches stand above the deck:
+    a tied arch with super_height; otherwise the soffit is shaped as an arch."""
+    s = arclength(d.pts)
+    stations = [0.0] + [u.station for u in d.supports if u.kind != ABUTMENT] + [float(s[-1])]
+    spans = np.diff(stations)
+    k = int(np.argmax(spans))
+    sel = (s >= stations[k]) & (s <= stations[k + 1])
+    room = float(np.median(d.y[sel] - ground(d.pts[sel, 0], d.pts[sel, 1]))) if sel.any() else 0.0
+    span = float(spans[k])
+    if room < span / 6.0 + float(np.min(d.depth)):
+        d.structure = TIED_ARCH
+        d.super_height = float(np.clip(span / 6.5, 6.0, 30.0))
+        d.material = STEEL if d.material == CONCRETE else d.material
+        return
+    _arch_soffit(d, ground)
+
+
+def _pylons(d: Deck, ground, at, across, nl) -> None:
+    """Cable-stayed: one pylon (at the pier nearest mid-span), suspension: two (nearest a quarter
+    from each end); a pier there becomes the pylon, else one is added. super_height = pylon
+    height above the deck."""
+    L = d.length
+    targets = [L / 2] if d.structure == CABLE_STAYED else [L / 4, 3 * L / 4]
+    d.super_height = float(np.clip(L * 0.15, 15.0, 80.0))
+    for t in targets:
+        piers = [u for u in d.supports if u.kind in (COLUMN, WALL_PIER)]
+        near = min(piers, key=lambda u: abs(u.station - t), default=None)
+        if near is not None and abs(near.station - t) <= 0.25 * L:
+            near.kind, near.width = PYLON, max(near.width, 3.0)
+            continue
+        i, p, y, dep = at(t)
+        length = float(d.w_left[i] + d.w_right[i])
+        c = p + nl[i] * (d.w_left[i] - d.w_right[i]) / 2
+        fp = _footprint(c[0], c[1], across(i), length, 3.0)
+        g = _ground_min(ground, fp, c[0], c[1])
+        d.supports.append(Support(PYLON, CONCRETE, float(c[0]), float(y - dep), float(c[1]),
+                                  float(min(g - 0.5, y - dep - 0.2)), across(i), length, 3.0, float(t)))
+    d.supports.sort(key=lambda u: u.station)
+
+
+def _arch_soffit(d: Deck, ground) -> None:
+    """Arch bridges: deep at the supports, thin at the crown of every span (soffit kept above
+    the ground)."""
+    s = arclength(d.pts)
+    stations = [0.0] + [u.station for u in d.supports if u.kind != ABUTMENT] + [float(s[-1])]
+    crown = float(np.min(d.depth))
+    g = ground(d.pts[:, 0], d.pts[:, 1])
+    depth = d.depth.copy()
+    for a, b in zip(stations[:-1], stations[1:]):
+        span = b - a
+        if span <= 1.0:
+            continue
+        sel = (s >= a) & (s <= b)
+        u = (s[sel] - a) / span
+        rise = min(span / 6.0, 15.0)
+        depth[sel] = crown + rise * (2 * u - 1) ** 2
+    depth = np.minimum(depth, d.y - g - 0.3)
+    d.depth = np.clip(depth, 0.2, 30.0)
+
+
+# ---------------------------------------------------------------------------------------------
+# Tunnels
+
+
+def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
+                end_margin: Callable[[StructureWay], float]) -> tuple[list[Tube], list[np.ndarray], list]:
+    """Tubes, portal holes (polygons (n, 2), working frame) and open cuttings (points, ys,
+    half) for the tunnel ways (profiles already decided).
+
+    A tube runs where the ground covers it (clear height + MIN_COVER above the floor, judged on
+    the lowest ground across the tube); the first `end_margin(way)` metres at each end are always
+    open (the approach road's carve flattens them). The carve of a cutting flattens that far
+    around its points too, so a cutting stops `end_margin` before the portal; the portal hole
+    reaches out over the gap."""
+    tubes, holes, cuttings = [], [], []
+    tunnels = [w for w in ways if w.tunnel]
+    tunnel_nodes: dict[int, int] = {}
+    for w in tunnels:
+        for n in w.nodes:
+            tunnel_nodes[n] = tunnel_nodes.get(n, 0) + 1
+    for ch in _chains(tunnels):
+        p, y, nodes = _concat(ch)
+        w0 = ch[0][0]
+        if len(p) < 2:
+            continue
+        s = arclength(p)
+        # An end where another tunnel way continues (a junction underground, a split way) is
+        # inside the tunnel: no portal, no approach zone, the tube runs on to it.
+        inner = (tunnel_nodes.get(nodes[0], 0) > 1, tunnel_nodes.get(nodes[-1], 0) > 1)
+        if w0.carries == WATER:
+            width = max(min(w0.half * 2, 6.0), 0.3)
+            height = max(min(width, 2.0), 0.3)
+            tubes.append(Tube(w0.osm_id, PIPE if width <= 2.5 else BOX, WATER, 0, p, y, width, height,
+                              not inner[0], not inner[1]))
+            continue
+        floor = y - TRACK_HEIGHT if w0.carries == RAIL else y
+        width = max(2.0 * w0.half + 1.0, 3.0)
+        height = tube_height(w0.tags, w0.carries)
+        nl = left_normals(p)
+        half = width / 2
+        g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * half, p - nl * half)])
+        margin = end_margin(w0)
+        covered = g >= floor + height + MIN_COVER
+        covered &= (s >= margin) | inner[0]
+        covered &= (s <= s[-1] - margin) | inner[1]
+        if inner[0]:
+            covered[0] = True
+        if inner[1]:
+            covered[-1] = True
+        runs = covered_runs(s, covered)
+        if runs:
+            # One tube from the first to the last covered stretch: where the cover dips in
+            # between (a street above a shallow tunnel) the tube shows, rather than portals
+            # opening mid-tunnel.
+            runs = [(runs[0][0], runs[-1][1])]
+            if inner[0]:
+                runs = [(0, runs[0][1])]
+            if inner[1]:
+                runs = [(runs[0][0], len(s) - 1)]
+        flags = UNLIT if w0.tags.get("lit") == "no" else 0
+        shape = BOX if w0.tags.get("tunnel") == "covered" or s[-1] < 60.0 else ARCHED
+        # Cuttings are carved like roads (ground = surface - 0.25 m); rail cuts to the formation.
+        cut_y = floor + CUT_BELOW_SURFACE if w0.carries == RAIL else y
+
+        def cutting(a, b, extend_start=False, extend_end=False):
+            sel = (s >= a) & (s <= b)
+            if sel.sum() < 2:
+                return
+            q, qy = p[sel], cut_y[sel]
+            # Rail and paths have no approach road carving in front of the OSM end: carry the
+            # cutting on beyond it, straight, at the end level.
+            if extend_start and w0.carries != ROAD:
+                d0 = (q[0] - q[1]) / max(float(np.linalg.norm(q[0] - q[1])), 1e-9)
+                q, qy = np.vstack([q[0] + d0 * CUT_EXTENSION, q]), np.concatenate([[qy[0]], qy])
+            if extend_end and w0.carries != ROAD:
+                d1 = (q[-1] - q[-2]) / max(float(np.linalg.norm(q[-1] - q[-2])), 1e-9)
+                q, qy = np.vstack([q, q[-1] + d1 * CUT_EXTENSION]), np.concatenate([qy, [qy[-1]]])
+            qd = densify(q, DECK_STEP)
+            cuttings.append((qd, np.interp(arclength(qd), arclength(q), qy), w0.half))
+
+        if not runs:
+            if not any(inner):
+                cutting(0.0, s[-1], True, True)
+            continue
+        i, j = runs[0]
+        tp = densify_with(p[i:j + 1], floor[i:j + 1], TUNNEL_STEP)
+        tubes.append(Tube(w0.osm_id, shape, w0.carries, flags, tp[0], tp[1], width, height,
+                          not (inner[0] and i == 0), not (inner[1] and j == len(s) - 1)))
+        for k, inward, is_inner in ((i, 1, inner[0] and i == 0), (j, -1, inner[1] and j == len(s) - 1)):
+            if not is_inner:
+                holes.append(_portal_hole(p, s, floor, g, k, inward, half + HOLE_MARGIN, height,
+                                          max(HOLE_OUTWARD, margin + 2.0)))
+        if not inner[0]:
+            cutting(0.0, s[i] - margin, extend_start=True)
+        if not inner[1]:
+            cutting(s[j] + margin, s[-1], extend_end=True)
+    return tubes, holes, cuttings
+
+
+def densify_with(p: np.ndarray, y: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
+    """Keep points of a dense polyline so consecutive kept points are <= `step` apart."""
+    s = arclength(p)
+    keep = [0]
+    for i in range(1, len(p)):
+        if s[i] - s[keep[-1]] > step:
+            keep.append(i - 1 if i - 1 > keep[-1] else i)
+    if keep[-1] != len(p) - 1:
+        keep.append(len(p) - 1)
+    keep = sorted(set(keep))
+    return p[keep], y[keep]
+
+
+def _portal_hole(p, s, floor, g, k, inward, half, height, outward) -> np.ndarray:
+    """Terrain hole at the portal at index k: from `outward` metres outside the portal to where
+    the ground is PORTAL_COVER above the crown (at least a few metres), across the tube + margin."""
+    s0 = s[k]
+    crown = floor + height + PORTAL_COVER
+    deep = s0 + inward * 6.0
+    idx = range(k, len(s)) if inward > 0 else range(k, -1, -1)
+    for i in idx:
+        if g[i] >= crown[i] and abs(s[i] - s0) >= 3.0:
+            deep = s[i]
+            break
+        deep = s[i]
+        if abs(s[i] - s0) > 40.0:
+            break
+    a, b = sorted((s0 - inward * outward, deep))
+    st = np.concatenate([[a], s[(s > a) & (s < b)], [b]])
+    xs = np.interp(st, s, p[:, 0])
+    zs = np.interp(st, s, p[:, 1])
+    # Extend straight beyond the ends of the way where needed.
+    q = np.column_stack([xs, zs])
+    for end, sv in ((0, a), (-1, b)):
+        if sv < 0 or sv > s[-1]:
+            i0, i1 = (0, 1) if sv < 0 else (-2, -1)
+            dvec = p[i1] - p[i0]
+            dvec /= max(float(np.linalg.norm(dvec)), 1e-9)
+            q[end] = (p[0] + dvec * sv) if sv < 0 else (p[-1] + dvec * (sv - s[-1]))
+    nl = left_normals(q) if len(q) >= 2 else np.array([[1.0, 0.0]])
+    return np.vstack([q + nl * half, (q - nl * half)[::-1]])
+
+
+# ---------------------------------------------------------------------------------------------
+# Tile split and packing
+
+
+@dataclass
+class Piece:
+    owner: int
+    pts: np.ndarray  # (n, 3) working frame x, y, z
+    attrs: np.ndarray  # (n, k) per-point attributes, interpolated at cut points
+    s: np.ndarray  # stations of the points along the whole polyline
+    open_start: bool
+    open_end: bool
+
+
+def split_by_owner(pts3: np.ndarray, attrs: np.ndarray, owners, tol: float = 1e-3) -> list[Piece]:
+    """Cut a polyline (working frame, (n, 3)) where its owner tile changes. The cut point lies on
+    the segment (bisection to `tol`) and ends one piece and starts the next, both flagged open
+    there. Parts outside the region (owner -1) are dropped (their neighbours are open)."""
+    pts3 = np.asarray(pts3, float)
+    attrs = np.asarray(attrs, float).reshape(len(pts3), -1)
+    s = arclength(pts3[:, [0, 2]])
+    own = owners(pts3)
+    pieces: list[list] = [[int(own[0]), [pts3[0]], [attrs[0]], [s[0]]]]
+    for i in range(len(pts3) - 1):
+        a, b = pts3[i], pts3[i + 1]
+        ta = 0.0
+        while int(own[i + 1]) != pieces[-1][0]:
+            cur = pieces[-1][0]
+            lo, hi = ta, 1.0
+            while (hi - lo) * float(np.linalg.norm(b - a)) > tol:
+                mid = (lo + hi) / 2
+                if int(owners((a + (b - a) * mid)[None])[0]) == cur:
+                    lo = mid
+                else:
+                    hi = mid
+            t = (lo + hi) / 2
+            p = a + (b - a) * t
+            at = attrs[i] + (attrs[i + 1] - attrs[i]) * t
+            st = s[i] + (s[i + 1] - s[i]) * t
+            nxt = int(owners((a + (b - a) * hi)[None])[0])
+            pieces[-1][1].append(p)
+            pieces[-1][2].append(at)
+            pieces[-1][3].append(st)
+            pieces.append([nxt, [p], [at], [st]])
+            ta = hi
+            if ta >= 1.0:
+                break
+        pieces[-1][1].append(b)
+        pieces[-1][2].append(attrs[i + 1])
+        pieces[-1][3].append(s[i + 1])
+    out = []
+    for k, (o, p, at, st) in enumerate(pieces):
+        if o < 0 or len(p) < 2 or st[-1] - st[0] < 1e-6:
+            continue
+        out.append(Piece(o, np.array(p), np.array(at), np.array(st), k > 0, k < len(pieces) - 1))
+    return out
+
+
+def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> bytes:
+    """structures.bin for one tile.
+
+    decks: (structure, material, carries, flags, parapet_left, parapet_right, osm_type, osm_id,
+            parapet_height_left, parapet_height_right, super_height, points (n, 6), supports (m, 9)
+            as kind, material, x, y_top, z, y_bottom, heading, length, width)
+    tunnels: (shape, carries, flags, osm_type, osm_id, width, height, points (n, 3))
+    holes: (n, 2) x, z polygons."""
+    out = [struct.pack("<4sIIII", MAGIC, PART_VERSION, len(decks), len(tunnels), len(holes))]
+    for (structure, material, carries, flags, pl, pr, osm_type, osm_id, phl, phr, sup_h, pts, sups) in decks:
+        pts = np.asarray(pts, "<f4").reshape(-1, 6)
+        out.append(struct.pack("<8BIQfff", structure, material, carries, flags, pl, pr, osm_type, 0, len(pts),
+                               osm_id, phl, phr, sup_h))
+        out.append(pts.tobytes())
+        out.append(struct.pack("<I", len(sups)))
+        for kind, mat, *vals in sups:
+            out.append(struct.pack("<BBH7f", int(kind), int(mat), 0, *[float(v) for v in vals]))
+    for (shape, carries, flags, osm_type, osm_id, width, height, pts) in tunnels:
+        pts = np.asarray(pts, "<f4").reshape(-1, 3)
+        out.append(struct.pack("<4BIQffI", shape, carries, flags, osm_type, len(pts), osm_id, width, height, 0))
+        out.append(pts.tobytes())
+    for h in holes:
+        h = np.asarray(h, "<f4").reshape(-1, 2)
+        out.append(struct.pack("<I", len(h)))
+        out.append(h.tobytes())
+    return b"".join(out)
+
+
+def unpack(raw: bytes) -> dict:
+    """Inverse of `pack` (for tests and tools): {'decks': [...], 'tunnels': [...], 'holes': [...]}."""
+    magic, version, nd, nt, nh = struct.unpack_from("<4sIIII", raw, 0)
+    if magic != MAGIC or version != PART_VERSION:
+        raise ValueError("not an OBST v1 part")
+    o = 20
+    decks, tunnels, holes = [], [], []
+    for _ in range(nd):
+        (structure, material, carries, flags, pl, pr, osm_type, _r, n, osm_id, phl, phr,
+         sup_h) = struct.unpack_from("<8BIQfff", raw, o)
+        o += 32
+        pts = np.frombuffer(raw, "<f4", n * 6, o).reshape(n, 6)
+        o += n * 24
+        (m,) = struct.unpack_from("<I", raw, o)
+        o += 4
+        sups = []
+        for _ in range(m):
+            kind, mat, _res, *vals = struct.unpack_from("<BBH7f", raw, o)
+            o += 32
+            sups.append((kind, mat, *vals))
+        decks.append({"structure": structure, "material": material, "carries": carries, "flags": flags,
+                      "parapet_left": pl, "parapet_right": pr, "osm_type": osm_type, "osm_id": osm_id,
+                      "parapet_height_left": phl, "parapet_height_right": phr, "super_height": sup_h,
+                      "points": pts, "supports": sups})
+    for _ in range(nt):
+        shape, carries, flags, osm_type, n, osm_id, width, height, _r = struct.unpack_from("<4BIQffI", raw, o)
+        o += 28
+        pts = np.frombuffer(raw, "<f4", n * 3, o).reshape(n, 3)
+        o += n * 12
+        tunnels.append({"shape": shape, "carries": carries, "flags": flags, "osm_type": osm_type,
+                        "osm_id": osm_id, "width": width, "height": height, "points": pts})
+    for _ in range(nh):
+        (n,) = struct.unpack_from("<I", raw, o)
+        o += 4
+        holes.append(np.frombuffer(raw, "<f4", n * 2, o).reshape(n, 2))
+        o += n * 8
+    if o != len(raw):
+        raise ValueError(f"structures.bin has {len(raw) - o} trailing bytes")
+    return {"decks": decks, "tunnels": tunnels, "holes": holes}
+
+
+# ---------------------------------------------------------------------------------------------
+# Terrain
+
+
+def carve(terrain, decks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> None:
+    """Structures carve pass for bridges: ground higher than `below` under the deck top is cut
+    down to it (Deck.carve_below: the underside plus a margin in the spans); ground lower than
+    that stays as it is.
+
+    decks: (points (n, 2), top y, w_left, w_right, below) in the tile frame."""
+    h = terrain.h
+    sp = terrain.spacing
+    for pts, ys, wl, wr, below in decks:
+        nl = left_normals(pts) if len(pts) >= 2 else np.zeros_like(pts)
+        for k in range(len(pts)):
+            x, z = pts[k]
+            reach = max(wl[k], wr[k]) + sp
+            c0 = max(int(np.floor((x - reach - terrain.min_x) / sp)), 0)
+            c1 = min(int(np.ceil((x + reach - terrain.min_x) / sp)), h.shape[1] - 1)
+            r0 = max(int(np.floor((z - reach - terrain.min_z) / sp)), 0)
+            r1 = min(int(np.ceil((z + reach - terrain.min_z) / sp)), h.shape[0] - 1)
+            if c0 > c1 or r0 > r1:
+                continue
+            cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
+            dx = terrain.min_x + cc * sp - x
+            dz = terrain.min_z + rr * sp - z
+            lat = dx * nl[k, 0] + dz * nl[k, 1]  # left positive
+            along = dx * -nl[k, 1] + dz * nl[k, 0]  # forward positive
+            # Each point carves its own stretch of the deck (half way to its neighbours + half a
+            # sample), never beyond the deck's ends.
+            back = 0.5 * sp + (0.5 * float(np.linalg.norm(pts[k] - pts[k - 1])) if k > 0 else 0.0)
+            ahead = 0.5 * sp + (0.5 * float(np.linalg.norm(pts[k + 1] - pts[k])) if k < len(pts) - 1 else 0.0)
+            seg = (lat <= wl[k] + sp) & (lat >= -wr[k] - sp) & (along >= -back) & (along <= ahead)
+            limit = ys[k] - below[k]
+            sub = h[rr[seg], cc[seg]]
+            h[rr[seg], cc[seg]] = np.minimum(sub, limit).astype(h.dtype)
+
+
+# ---------------------------------------------------------------------------------------------
+# OSM input besides the roads, and profiles of ways outside the road network
+
+
+@dataclass
+class RawWay:
+    osm_id: int
+    nodes: list[int]
+    xz: np.ndarray  # (n, 2) working frame
+    tags: dict
+    carries: int
+    half: float
+    layer: int
+    bridge: bool
+    tunnel: str | None
+    raised: bool = False  # path: separately mapped sidewalk (kerb height)
+
+
+@dataclass
+class OsmExtras:
+    rails: list[RawWay] = field(default_factory=list)  # every railway line (ground and structures)
+    waterways: list[RawWay] = field(default_factory=list)  # waterway lines (ground and culverts)
+    outlines: list[Outline] = field(default_factory=list)  # man_made=bridge areas (closed ways)
+
+
+RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
+
+
+def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
+    """Railway lines, waterway lines and bridge outlines inside the region box."""
+    import osmium
+
+    out = OsmExtras()
+    for w in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
+        if not w.is_way():
+            continue
+        tags = w.tags
+        rw, ww, mm = tags.get("railway"), tags.get("waterway"), tags.get("man_made")
+        if rw not in RAILWAYS and ww not in WATERWAY_WIDTH and mm != "bridge":
+            continue
+        nodes = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
+        if len(nodes) < 2:
+            continue
+        ids, lo, la = zip(*nodes)
+        x, z = to_w(np.array(lo), np.array(la))
+        xz = np.column_stack([x, z])
+        if mm == "bridge":
+            if len(nodes) >= 4 and ids[0] == ids[-1]:
+                poly = Polygon(xz)
+                if poly.is_valid and poly.area > 1.0 and poly.intersects(region_box):
+                    out.outlines.append(Outline(w.id, poly, dict(tags)))
+            continue
+        if not LineString(xz).intersects(region_box):
+            continue
+        br = is_bridge(tags)
+        tk = tunnel_kind(tags)
+        t = dict(tags)
+        if rw in RAILWAYS:
+            if tags.get("tunnel") in ("building_passage", "passage"):
+                tk = None
+            out.rails.append(RawWay(w.id, list(ids), xz, t, RAIL, RAIL_HALF,
+                                    layer_of(tags, 1 if br else (-1 if tk else 0)), br, "tunnel" if tk else None))
+        else:
+            out.waterways.append(RawWay(w.id, list(ids), xz, t, WATER, waterway_width(tags) / 2,
+                                        layer_of(tags, -1 if tk else 0), False, "culvert" if tk else None))
+    out.outlines.sort(key=lambda o: o.osm_id)
+    return out
+
+
+def _raw_chains(ways: list[RawWay]) -> list[list[tuple[RawWay, bool]]]:
+    proxy = [StructureWay(w.osm_id, w.carries, w.nodes, w.xz, np.zeros(len(w.xz)), w.half, w.layer, w.tags,
+                          w.bridge, w.tunnel) for w in ways]
+    back = {id(p): w for p, w in zip(proxy, ways)}
+    return [[(back[id(p)], r) for p, r in ch] for ch in _chains(proxy)]
+
+
+def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clearance: Clearance | None
+               ) -> list[StructureWay]:
+    """Profiles of bridge/tunnel ways outside the road network (paths, rail, culverts): ways
+    chained end to end, then
+
+    - rail: straight between the track levels at the chain ends (ground + TRACK_HEIGHT),
+    - culverts: straight between the ground (stream bed) at the ends,
+    - path bridges: vertical curve clearing what passes underneath,
+    - path tunnels: straight, lowered to stay covered.
+
+    The ends stand on the ground (`ground(x, z)` + `lift(way)`). Bridges are added to
+    `clearance` layer by layer. Returns one StructureWay per chain (dense points)."""
+    out: list[StructureWay] = []
+    chains = []
+    for group in ([w for w in ways if w.bridge], [w for w in ways if w.tunnel and not w.bridge]):
+        chains += _raw_chains(group)
+    chains.sort(key=lambda ch: (max(w.layer for w, _ in ch), ch[0][0].osm_id))
+    for ch in chains:
+        w0 = ch[0][0]
+        pts, nodes = [], []
+        for k, (w, rev) in enumerate(ch):
+            p, n = (w.xz[::-1], w.nodes[::-1]) if rev else (w.xz, w.nodes)
+            pts.append(p if k == 0 else p[1:])
+            nodes.extend(n if k == 0 else n[1:])
+        p = densify(np.vstack(pts), DECK_STEP)
+        if len(p) < 2 or arclength(p)[-1] <= 0:
+            continue
+        s = arclength(p)
+        y0 = float(ground(p[0, 0], p[0, 1])) + lift(w0)
+        y1 = float(ground(p[-1, 0], p[-1, 1])) + lift(w0)
+        half = max(w.half for w, _ in ch)
+        layer = max(w.layer for w, _ in ch)
+        if w0.carries == WATER:
+            y = culvert_bed(p, ground, max(min(half * 2, 6.0), 0.3))
+        elif w0.carries == RAIL and w0.tunnel:
+            # Formation under the ground (coordinator rule 13:30, constants 14:15), judged on the
+            # ground at the track centre like RAIL's tunnel_profile; track = formation + TRACK_HEIGHT.
+            g = ground(p[:, 0], p[:, 1])
+            floor = tunnel_profile(s, y0 - TRACK_HEIGHT, y1 - TRACK_HEIGHT,
+                                   g - tube_height(w0.tags, RAIL) - PROFILE_COVER, tunnel_grade(w0.tags, RAIL))
+            y = floor + TRACK_HEIGHT
+        elif w0.carries == RAIL:
+            y = straight_level(p, y0, y1)
+        elif w0.bridge:
+            req = None
+            if clearance is not None:
+                req = clearance.required(p, half, layer, nodes) + deck_depth(BEAM, PATH, float(s[-1]))
+            y = deck_profile(s, y0, y1, req, MAX_GRADE[PATH])
+        else:
+            nl = left_normals(p)
+            g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * (half + 0.5), p - nl * (half + 0.5))])
+            y = tunnel_profile(s, y0, y1, g - TUBE_HEIGHT[PATH] - PROFILE_COVER, TUNNEL_GRADE[PATH])
+        sw = StructureWay(w0.osm_id, w0.carries, nodes, p, y, half, layer, w0.tags, w0.bridge, w0.tunnel,
+                          way_ids=[w.osm_id for w, _ in ch])
+        out.append(sw)
+        if w0.bridge and clearance is not None:
+            kind = "rail" if w0.carries == RAIL else "path"
+            clearance.add(p, y, half, CLEARANCE[kind], layer, nodes, ramp=kind == "rail")
+    return out
+
+
+def navigable(tags) -> bool:
+    return bool(tags.get("CEMT")) or tags.get("boat") == "yes" or tags.get("ship") == "yes"
+
+
+def own_rail_structures(rails: list[RawWay], road_structures: list[tuple[np.ndarray, float]]) -> list[RawWay]:
+    """Rail bridge/tunnel ways that are structures of their own: trams running on a road bridge
+    or through a road tunnel (at least 60 % of their length within the road's width) ride on the
+    road's deck and are left to the road (cross-pair rule: tram on a road bridge = road deck)."""
+    roads = [LineString(xz).buffer(half + 1.0) for xz, half in road_structures if len(xz) >= 2]
+    area = shapely.union_all(roads) if roads else None
+    out = []
+    for w in rails:
+        if not (w.bridge or w.tunnel):
+            continue
+        if w.tags.get("railway") == "tram" and area is not None:
+            ls = LineString(w.xz)
+            if ls.length > 0 and ls.intersection(area).length >= 0.6 * ls.length:
+                continue
+        out.append(w)
+    return out
+
+
+def culvert_bed(p: np.ndarray, ground, diameter: float) -> np.ndarray:
+    """Stream bed through a culvert: at each end the lowest ground within 12 m (the open channel, not
+    the embankment the OSM end may lie on), straight in between, and never higher than the
+    ground above minus the pipe diameter minus 0.5 m (the road or embankment over it)."""
+    ends = []
+    for q in (p[0], p[-1]):
+        ang = np.linspace(0.0, 2 * np.pi, 12, endpoint=False)
+        ring = np.vstack([q] + [q + r * np.column_stack([np.cos(ang), np.sin(ang)]) for r in (4.0, 8.0, 12.0)])
+        ends.append(float(np.min(ground(ring[:, 0], ring[:, 1]))))
+    y = straight_level(p, ends[0], ends[1])
+    return np.minimum(y, ground(p[:, 0], p[:, 1]) - diameter - 0.5)
+
+
+LIGHT_RAILWAYS = ("tram", "light_rail", "funicular")
+
+
+def tube_height(tags, carries: int) -> float:
+    """Clear height of a tube above the road / formation."""
+    if carries == RAIL and tags.get("railway") in LIGHT_RAILWAYS:
+        return TRAM_TUBE_HEIGHT
+    return TUBE_HEIGHT.get(carries, TUBE_HEIGHT[ROAD])
+
+
+def tunnel_grade(tags, carries: int) -> float:
+    """Steepest grade of a tunnel profile: road 7 %, path 8 %, tram/light rail 6 %, rail 2.5 %."""
+    if carries == RAIL:
+        return 0.06 if tags.get("railway") in LIGHT_RAILWAYS else 0.025
+    return TUNNEL_GRADE.get(carries, TUNNEL_GRADE[ROAD])
+
+
+def structure_profiles(ways: list[StructureWay]) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """OSM way id -> (points (n, 2), level (n,)) of every bridge/tunnel way outside the road
+    network, working frame. Rail: the TRACK level (formation + TRACK_HEIGHT), which RAIL lays
+    its track at on bridges and in tunnels (cross-pair rule). A chain of ways shares one profile;
+    each way id maps to it."""
+    out = {}
+    for w in ways:
+        for wid in (w.way_ids or [w.osm_id]):
+            out[wid] = (w.pts, w.y)
+    return out
