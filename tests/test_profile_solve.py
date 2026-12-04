@@ -287,3 +287,12 @@ def test_ground_stays_below_the_low_edge_of_a_tilted_end_at_the_line_end():
         for o in (-4.0, 4.0):
             q = c.p[i] + c.left[i] * o
             assert float(t.sample(q[0], q[1])) <= float(c.at_offset(o)[i]) + 1e-6  # never above the road
+
+
+def test_junctions_with_a_bridge_or_tunnel_arm_get_no_plane():
+    main = (1, [1, 2, 3], [[-150, 0], [0, 0], [150, 0]], PRIMARY)
+    side = (2, [2, 4], [[0, 0], [0, -120]], RESIDENTIAL)
+    ways = [NetWay(i, n, np.array(xz, float), p.total_half_width, False, rank=p.rank) for i, n, xz, p in (main, side)]
+    flat = [RoadLine(ways[0].nodes, ways[0].xz, ways[0].xz, np.zeros(3), PRIMARY),
+            RoadLine(ways[1].nodes, ways[1].xz, ways[1].xz, np.zeros(2), RESIDENTIAL, True)]  # tube/deck arm
+    assert junction_specs(build_junctions(flat)) == []

@@ -308,7 +308,8 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
     """Reshape terrain so it meets each road surface.
 
     `roads`: (points (m, 2), surface heights (m,), half width). Inside the half width the
-    ground is set just below the road; across the shoulder it blends back to the original.
+    ground is set just below the road (the lowest road where several reach a cell); across
+    the shoulder it blends back to the original.
     Bridges must not be passed in (they span over the ground, see `carve_under_bridges`).
     Returns the weight per cell (1 = set to the road, 0 = untouched), for later passes.
     """
@@ -335,7 +336,10 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
             d = np.hypot(terrain.min_x + cc * s - x, terrain.min_z + rr * s - z)
             wgt = np.clip(1.0 - (d - half) / shoulder, 0.0, 1.0)
             ground = y - lift - GROUND_BELOW_ROAD
-            sel = wgt > weight[rr, cc]
+            # A higher weight wins; at equal weight the lower road (order-independent): the
+            # ground never stays above any road surface whose flat zone reaches the cell.
+            w0 = weight[rr, cc]
+            sel = (wgt > w0) | ((wgt > 0) & (wgt >= w0) & (ground < target[rr, cc]))
             weight[rr[sel], cc[sel]] = wgt[sel]
             target[rr[sel], cc[sel]] = ground
     m = weight > 0

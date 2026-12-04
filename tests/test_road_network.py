@@ -96,3 +96,15 @@ def test_cap_never_becomes_a_ramp_even_with_bad_slopes():
     arms = [(np.array([1.0, 0.0]), 0.9), (np.array([0.0, 1.0]), -0.02), (np.array([-1.0, 0.0]), 0.01)]
     v, _ = planar_cap(np.array([0.0, 0.0]), 0.0, arms, radius=6.0)
     assert np.abs(v[:, 1]).max() <= 0.15 * 6.0 + 1e-9
+
+
+def test_carve_keeps_the_ground_below_every_overlapping_road_regardless_of_order():
+    t1 = Terrain(np.full((40, 40), 5.0, np.float32), 2.0, -40.0, -40.0)
+    t2 = Terrain(np.full((40, 40), 5.0, np.float32), 2.0, -40.0, -40.0)
+    pts = np.column_stack([np.zeros(20), np.arange(-20.0, 20.0, 2.0)])
+    high = (pts, np.full(20, 2.0), 3.0)
+    low = (pts + [1.0, 0.0], np.full(20, 1.5), 3.0)
+    carve(t1, [high, low], lift=0.1)
+    carve(t2, [low, high], lift=0.1)
+    assert np.array_equal(t1.h, t2.h)
+    assert float(t1.sample(0.0, 0.0)) <= 1.5 - 0.1 - GROUND_BELOW_ROAD + 1e-6
