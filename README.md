@@ -3,8 +3,8 @@
 Generates OmniaBus world tiles from open data: OpenStreetMap, elevation models
 (Copernicus DEM, national 1 m models), orthophotos and GTFS timetables.
 
-> **Status: early development.** Builds a region of z14 tiles (format 0.7: terrain + ground cover +
-> roads + buildings + trees + street lights + stops) around one or more transit lines.
+> **Status: early development.** Builds a region of z14 tiles (format 0.8: terrain + ground cover +
+> roads + buildings + trees + street lights + stops + water) around one or more transit lines.
 
 ## Design
 
@@ -42,9 +42,10 @@ and 3.13 for every push to `main` and every pull request.
 omniabus-import extract --pbf austria-latest.osm.pbf --out linz.osm.pbf --bbox 14.20 48.24 14.40 48.37
 # Inspect a line (length, stops, optional height profile from a DEM)
 omniabus-import route-info --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" --stops --dem dtm.tif
-# Build a region (format 0.7: omniabus/docs/formats/tile-v0.md)
+# Build a region (format 0.8: omniabus/docs/formats/tile-v0.md); --water-polygons only near a coast
 omniabus-import build-region --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif --ref 38 \
-    --operator "Linz Linien" --id linz38 --name Linz --out tiles/linz38
+    --operator "Linz Linien" --id linz38 --name Linz --out tiles/linz38 \
+    [--water-polygons water-polygons-split-4326/water_polygons.shp]
 # Build the line catalogue (ADR 0017; format: docs/line-catalogue.md)
 omniabus-import catalogue --pbf austria.osm.pbf --out catalogue/
 ```
@@ -70,7 +71,8 @@ terrain cells then take the height of the nearest covered cell, a warning names 
 percentage, and the stats report `dem_uncovered_fraction`. A tile with no coverage at all
 always fails.
 
-**Tile format 0.7** (ADR 0012, migration steps 0.5 + 0.7; spec: `omniabus/docs/formats/tile-v0.md`).
+**Tile format 0.8** = 0.7 (ADR 0012, migration steps 0.5 + 0.7) + the optional part `water.bin`
+(spec: `omniabus/docs/formats/tile-v0.md`; the placed objects of ADR 0012/0014 move on to 0.9).
 A region directory holds `manifest.json` (region id, grid, sources, attribution, spawn point, the
 lines with their stops and the tile of each route piece, and per tile the `sha256`, stored size
 and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd frame:
@@ -82,6 +84,7 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `groundcover.bin` | Land-use class per 4 m point sample (`uint8`, row 0 = north), indexing `groundcover.palette` in `tile.json` (`0` = `default`, no land-use area); the game owns the colours |
 | `meshes.glb` | Roads, sidewalks, kerbs, markings (street light baked into the vertex alpha) and buildings |
 | `lamps.bin`, `trees.bin` | As in 0.4; the game computes the street-light glow on the terrain from `lamps.bin` |
+| `water.bin` | Optional (only tiles with water; manifest entry with `"part_version": 1`): water areas as rings with the water-surface height per vertex, and waterways as lines in flow direction with their width (`omniabus-water-v1`) |
 
 Every tile has its own frame `enu-v1`: true East-North-Up at the Mercator tile centre, ellipsoidal
 height 0, Godot `x = E, y = U, z = −N`. The importer decides everything region-wide once (roads,
@@ -90,6 +93,32 @@ bounds, by centroid or position) and is moved into that tile's frame with an exa
 transform via ECEF. A line is split into one route piece per tile it crosses; consecutive pieces
 share their end point. The importer quantises the heights before it places buildings, trees,
 lamps and stops, so they stand exactly on the heights the game decodes.
+
+**Water.** Areas come from `natural=water`, `waterway=riverbank` and `landuse=reservoir/basin`
+(multipolygons with their islands; dry retention basins are skipped), lines from
+`waterway=river/stream/canal/ditch/drain` in their OSM direction (= flow direction), without
+culverts and other underground parts. A line inside an area only gives the area its flow direction
+(flag `IN_AREA`); outside it is a strip of its `width` (default river 10 m, stream 2 m, canal 8 m,
+ditch 1 m). The water surface comes from the DEM, which shows water as its surface: a low
+percentile of samples a few metres inside the shore. Standing water is level; rivers (and water
+connected to them, e.g. harbour basins) and strips follow a profile along their centreline that
+never rises downstream. The terrain is lowered below the surface inside the water (0.3 m at the
+shore, 0.1 m deeper per metre, at most 1–5 m by kind), kept just above it right outside the shore,
+and strips get sloped banks; this runs after the road carving. Per tile, areas are clipped to the
+tile's geodetic edges (32 points per edge, the same for both neighbours, so the surfaces meet
+exactly) and lines are cut where they cross them.
+
+The **sea** comes from the coastline water polygons of osmdata.openstreetmap.de (ODbL, © OpenStreetMap
+contributors), the split WGS84 variant (shapefile, ~800 MB):
+
+```sh
+curl -fLO -A "omniabus-importer" https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip
+unzip water-polygons-split-4326.zip   # -> water-polygons-split-4326/water_polygons.shp
+```
+
+Only the `.shp` file is read (records outside the region are skipped by their bounds), its `.prj`
+must be WGS84. The sea surface is orthometric height 0 (the geoid). A coastal tile also needs DEM
+data over the sea (nodata there counts as uncovered, see `--min-dem-coverage`).
 
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
 

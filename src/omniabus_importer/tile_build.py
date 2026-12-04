@@ -1,4 +1,6 @@
-"""Build a region of OmniaBus world tiles (tile format 0.7, see omniabus/docs/formats/tile-v0.md).
+"""Build a region of OmniaBus world tiles (tile format 0.8, see omniabus/docs/formats/tile-v0.md).
+
+Format 0.8 = 0.7 + the optional part water.bin (water.py; listed with its own "part_version").
 
 Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipped together:
 - The region is a set of Web-Mercator tiles (z14 for the world; see grid.py). Each tile has
@@ -19,7 +21,8 @@ Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipp
 - The output is deterministic: the same inputs give byte-identical files.
 
 Roads are ribbons draped over the terrain, cut back at junctions, which get their own polygons
-(see junctions.py); bridges are straight decks, tunnels are left out.
+(see junctions.py); bridges are straight decks, tunnels are left out. Terrain carving order per
+tile: roads, then water.
 """
 
 from __future__ import annotations
@@ -62,8 +65,9 @@ from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, su
 from .styles import DEFAULT as STYLE
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
                          tree_kind, tree_row)
+from . import water as water_mod
 
-FORMAT_VERSION = "0.7"
+FORMAT_VERSION = "0.8"
 MIN_MESHER = 1  # game mesher version the tiles need
 ROAD_LIFT = 0.10  # m, road surface above the terrain under it
 GROUNDCOVER_SPACING = 4.0  # m between ground-cover samples
@@ -109,6 +113,8 @@ class RegionConfig:
     max_tiles: int = MAX_TILES
     dem_attribution: str = "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0"
     geoid_attribution: str = "Geoid: BEV – Bundesamt für Eich- und Vermessungswesen, GEOID_GRS80_Oesterreich, CC BY 4.0"
+    # Sea: an ESRI shapefile of water polygons in WGS84 (osmdata.openstreetmap.de, ODbL); None = no sea.
+    water_polygons: str | None = None
 
     def __post_init__(self):
         if not 0.0 <= self.min_dem_coverage <= 1.0:  # also rejects NaN
@@ -812,6 +818,38 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
     return np.array(records, float), np.array(feet, float)
 
 
+class _SeaLevel:
+    """Stands in for the DEM where the ground is orthometric height 0 (the sea surface)."""
+
+    def sample(self, lon, lat) -> np.ndarray:
+        return np.zeros(np.shape(np.atleast_1d(np.asarray(lon, float))))
+
+    def covered(self, lon, lat) -> np.ndarray:
+        return np.ones(np.shape(np.atleast_1d(np.asarray(lon, float))), bool)
+
+
+def _water(cfg: RegionConfig, tile_ids: list[TileId], to_w, region_box, surf: Surface, sea: Surface) -> water_mod.Water:
+    """Water areas, waterways and (with `cfg.water_polygons`) the sea of the region."""
+    areas, lines = water_mod.read_osm(cfg.pbf, to_w, region_box)
+    if cfg.water_polygons:
+        bounds = [t.bounds() for t in tile_ids]
+        bbox = (min(b[0] for b in bounds) - 0.01, min(b[1] for b in bounds) - 0.01,
+                max(b[2] for b in bounds) + 0.01, max(b[3] for b in bounds) + 0.01)
+        try:
+            polys = water_mod.read_water_polygons(cfg.water_polygons, bbox)
+        except (OSError, ValueError) as e:
+            raise RegionError(f"cannot read the water polygons {cfg.water_polygons}: {e}") from e
+        ring = lambda r: np.column_stack(to_w(*np.asarray(r.coords).T))  # noqa: E731
+        # One union: the dataset splits the sea into records, their split lines are no coast.
+        sea_w = shapely.union_all([Polygon(ring(p.exterior), [ring(h) for h in p.interiors]).buffer(0)
+                                   for p in polys]) if polys else None
+        if sea_w is not None:
+            for piece in water_mod._polygons(sea_w.intersection(region_box)):
+                if piece.area >= water_mod.MIN_AREA:
+                    areas.append(water_mod.Area(water_mod.OSM_NONE, 0, water_mod.SEA, 0, piece))
+    return water_mod.Water(areas, lines, surf.sample, sea.sample, region_box)
+
+
 def _heading_in(m: np.ndarray, heading: np.ndarray) -> np.ndarray:
     """Headings (rad about +y; forward = (-sin, -cos) in x, z) moved into another frame."""
     d = np.column_stack([-np.sin(heading), np.zeros_like(heading), -np.cos(heading)]) @ m[:3, :3].T
@@ -995,6 +1033,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         attribution.append(cfg.geoid_attribution)
     else:
         sources.append({"id": "geoid", "constant": float(cfg.geoid)})
+    if cfg.water_polygons:
+        sources.append(_source("water-polygons", cfg.water_polygons, "ODbL-1.0"))
 
     west = min(t.bounds()[0] for t in tile_ids)
     south = min(t.bounds()[1] for t in tile_ids)
@@ -1040,6 +1080,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     min_x, min_z = extent[:, 0].min() - 60.0, extent[:, 2].min() - 60.0
     max_x, max_z = extent[:, 0].max() + 60.0, extent[:, 2].max() + 60.0
     region_box = box(min_x, min_z, max_x, max_z)
+    say("water")
+    water = _water(cfg, tile_ids, to_w, region_box, surf, Surface(work, _SeaLevel(), geoid, h_ref))
+    cells = water_mod.cell_polygons(tile_ids, to_w)
     quads_w = [Polygon(apply(t.to_w, np.column_stack([t.corners[:, 0], np.full(4, h_ref), t.corners[:, 1]]))[:, [0, 2]])
                for t in tiles]
 
@@ -1164,6 +1207,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
         carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
         carve_under_bridges(t.terrain, moved([bridge_lines[k] for k in near(bridge_box)]))
+        water.carve(t.terrain, t.to_w, t.from_w)
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
         q, t.offset, t.step = heightfield.encode(t.terrain.h)
@@ -1175,9 +1219,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union)
 
     say("vegetation and ground cover")
+    water_polys = water.cover_polygons()
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable] +
-                                building_polys)
+                                building_polys + water_polys)
     trees, ground_areas = _vegetation(cfg, to_w, region_box, blocked)
+    ground_areas += [("water", p) for p in water_polys]
     tree_arr = np.array([[tr.x, tr.z, tr.height, tr.kind] for tr in trees], float).reshape(-1, 4)
     tree_pos = np.column_stack([tree_arr[:, 0], surf.sample(tree_arr[:, 0], tree_arr[:, 1]), tree_arr[:, 1]]) \
         if len(tree_arr) else np.zeros((0, 3))
@@ -1264,7 +1310,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         b_by_owner.setdefault(b.owner, []).append(b)
 
     manifest_tiles = {}
-    totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "bytes": 0}
+    totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "bytes": 0, "water_areas": 0,
+              "water_lines": 0}
     for ti, t in enumerate(tiles):
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         for name, rgba, v, f, alpha, own in buckets:
@@ -1350,6 +1397,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "stops": stops,
             "routes": route_pieces[ti],
         }
+        try:
+            tile_water = water.tile(cells[t.id], t.from_w)
+        except ValueError as e:  # a contract limit (vertices, rings) exceeded
+            raise RegionError(f"tile {t.id}: {e}") from e
+        if tile_water is not None:
+            meta["water"] = {"encoding": water_mod.ENCODING, "areas": tile_water.areas, "lines": tile_water.lines}
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
             "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),
@@ -1358,6 +1411,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "lamps.bin": _part(out, t.id, "lamps.bin", lamp_bin.tobytes()),
             "trees.bin": _part(out, t.id, "trees.bin", tree_bin.tobytes()),
         }
+        if tile_water is not None:
+            parts["water.bin"] = {**_part(out, t.id, "water.bin", tile_water.data), "part_version": water_mod.VERSION}
+            totals["water_areas"] += tile_water.areas
+            totals["water_lines"] += tile_water.lines
         w_, s_, e_, n_ = t.id.bounds()
         manifest_tiles[str(t.id)] = {"format_version": FORMAT_VERSION, "min_mesher": MIN_MESHER,
                                      "origin": {"lon": o_lon, "lat": o_lat}, "bounds_lonlat": [w_, s_, e_, n_],
@@ -1390,4 +1447,5 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     return {"tiles": len(tiles), "roads": len(road_meta), "buildings": totals["buildings"],
             "shop_buildings": n_shopfronts, "trees": totals["trees"], "lamps": totals["lamps"],
             "stops": totals["stops"], "triangles": totals["triangles"], "bytes": totals["bytes"],
+            "water_areas": totals["water_areas"], "water_lines": totals["water_lines"],
             "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles)}
