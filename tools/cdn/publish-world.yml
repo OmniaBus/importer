@@ -1,0 +1,137 @@
+# PHASE-1 TEMPLATE (ADR 0016 §0: no signing yet) — not wired into any workflow of this
+# repository. Copy it to .github/workflows/publish-world.yml of the repository that owns world
+# releases (importer now, `world` later) and replace the build step. Copy tools/cdn/ along (same path): the steps call
+# tools/cdn/* from the release repository's own checkout. Needs the environment
+# `publish` (deployment branches: main only) with secrets CDN_ACCESS_KEY_ID,
+# CDN_SECRET_ACCESS_KEY and variables CDN_PROVIDER, CDN_ENDPOINT, CDN_BUCKET
+# (setup: tools/cdn/README.md). Phase 2 replaces it with publish-world-signed.yml.
+#
+# Jobs:
+#   build    no secrets; builds the release into an artifact (content tree + release index
+#            + .objects list). Only on main: never consumes anything from pull_request runs.
+#   publish  environment `publish`; uploads content (idempotent), checks completeness, writes
+#            the head and switches latest/world-<major>.json LAST.
+name: publish-world
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Data release number (must be higher than the live one)
+        required: true
+        type: number
+      first_release:
+        description: Nothing has been published yet (only for the very first release)
+        type: boolean
+        default: false
+      recover:
+        description: The live pointer cannot be trusted (leaked token) - compare with seen_release instead
+        type: boolean
+        default: false
+      seen_release:
+        description: With recover - the highest release players saw
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cdn-publish-omniabus-cdn
+  cancel-in-progress: false
+
+env:
+  MAJOR: "1"
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Build the release (placeholder)
+        run: |
+          # Replace with the importer run. It must produce:
+          #   out/cdn/...                       content tree in the bucket layout (ADR 0016 §2)
+          #   out/release.json                  release index (release-v0)
+          #   out/release.objects               every bucket key this release needs, one per line
+          #                                     (including its releases/... and sources/... keys)
+          echo "no importer wired into this template" >&2
+          exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: world-release
+          path: out/
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: publish
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+      RELEASE: ${{ inputs.release }}
+      FIRST_RELEASE: ${{ inputs.first_release }}
+      RECOVER: ${{ inputs.recover }}
+      SEEN_RELEASE: ${{ inputs.seen_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: world-release
+          path: out
+      - name: Install rclone
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rclone
+      - name: Refuse a release that is not newer than the live one
+        run: |
+          # Listing errors abort; only a pointer that is really absent counts as "nothing live".
+          # (Listings are captured outside conditions so that an error stops the step.)
+          live=0
+          set --
+          top=$(rclone lsf --s3-no-check-bucket --dirs-only "$BUCKET")
+          names=""
+          if printf '%s\n' "$top" | grep -qx 'latest/'; then
+            names=$(rclone lsf --s3-no-check-bucket --files-only "$BUCKET/latest/")
+          fi
+          if printf '%s\n' "$names" | grep -qx "world-$MAJOR.json"; then
+            set -- --pointer
+            # Not read under recover: the pointer is exactly what cannot be trusted then.
+            if [ "$RECOVER" != true ]; then
+              live=$(rclone cat --s3-no-check-bucket "$BUCKET/latest/world-$MAJOR.json" \
+                | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["release"]))')
+            fi
+          fi
+          [ "$FIRST_RELEASE" != true ] || set -- "$@" --first-release
+          [ "$RECOVER" != true ] || set -- "$@" --recover --seen "$SEEN_RELEASE"
+          # Bounded: 1..2e9, at most +100 (clients refuse larger jumps); unit-tested in omnia_cdn.py.
+          python3 tools/cdn/omnia_cdn.py release-check --release "$RELEASE" --live "$live" "$@"
+      - name: Place the release index and its objects list
+        run: |
+          sha=$(sha256sum out/release.json | cut -d' ' -f1)
+          mkdir -p "out/cdn/releases/$MAJOR"
+          cp out/release.json "out/cdn/releases/$MAJOR/$sha.json"
+          cp out/release.objects "out/cdn/releases/$MAJOR/$sha.objects"
+      - name: Check that the objects list covers every reference (GC keeps only what it lists)
+        run: python3 tools/cdn/omnia_cdn.py check-objects --release-index out/release.json --objects out/release.objects --content out/cdn
+      - name: Upload content (immutable, idempotent)
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object of the release is present
+        run: tools/cdn/upload.sh check out/release.objects "$BUCKET"
+      - name: Write the head
+        run: |
+          mkdir -p head
+          python3 tools/cdn/omnia_cdn.py head --release-index out/release.json --release "$RELEASE" \
+            --major "$MAJOR" --mirrors tools/cdn/mirrors.json --out head/head.json
+      - name: Upload the head, then switch the pointer (last)
+        run: tools/cdn/switch_head.sh head "$BUCKET" json

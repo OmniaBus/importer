@@ -42,3 +42,25 @@ jobs:
           name: coverage-xml
           path: coverage.xml
           retention-days: 7
+
+  # tools/cdn is a copy of OmniaBus/omniabus tools/cdn (ADR 0016): run its own tests here too,
+  # with rclone and cryptography installed so that nothing is skipped.
+  cdn-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install rclone and cryptography
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+          pip install --require-hashes --no-deps -r tools/cdn/requirements.txt
+      - name: CDN tool tests (no skips)
+        run: |
+          python -B -m unittest discover -s tools/cdn -p 'test_*.py' 2>&1 | tee cdn-tests.log
+          test "${PIPESTATUS[0]}" -eq 0
+          ! grep -q 'skipped=' cdn-tests.log

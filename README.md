@@ -46,6 +46,11 @@ omniabus-import route-info --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" 
 omniabus-import build-region --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif --ref 38 \
     --operator "Linz Linien" --id linz38 --name Linz --out tiles/linz38 \
     [--water-polygons water-polygons-split-4326/water_polygons.shp]
+# Cut the DEM window a region needs out of a remote cloud-optimised GeoTIFF (range requests)
+omniabus-import dem-window --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" --out dtm.tif \
+    --src /vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif
+# Package built regions as a world release in the CDN layout (ADR 0016)
+omniabus-import cdn-release --region tiles/linz38 --release 1 --out release/ --sources inputs/
 # Build the line catalogue (ADR 0017; format: docs/line-catalogue.md)
 omniabus-import catalogue --pbf austria.osm.pbf --out catalogue/
 ```
@@ -148,6 +153,66 @@ must be WGS84. The sea surface is orthometric height 0 (the geoid). A coastal ti
 data over the sea (nodata there counts as uncovered, see `--min-dem-coverage`).
 
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
+
+## World releases (CDN, ADR 0016/0017)
+
+The curated regions (ADR 0017: built eagerly; today only `linz38`) are published to
+`https://cdn.omniabus.org/` by `.github/workflows/publish-world.yml`, phase 1 of ADR 0016
+(sha256 + HTTPS, no signing):
+
+- **build** (no secrets): `ci/build_curated.py` builds every region of `ci/curated.toml` from
+  public inputs and packages them with `cdn-release` into the bucket layout of ADR 0016 §2:
+  `tiles/1/<z>/<x>/<y>/<sha256>.<file>`, the region manifest (`manifest.json` verbatim) under
+  `manifests/1/8/<x>/<y>/<sha256>.json`, the release index (`release-v0`, with the extension
+  `curated: [{id, name, region}]` so the game can install a region by id) and
+  `sources/world/1/<release>/` (the OSM cut, DEM window and geoid the manifests name — ODbL
+  §4.6 —, attribution and release note). Phase 1 allows one curated region per z8 cell.
+- **simulate** (no secrets, also on pull requests that touch the pipeline): the same publish
+  steps (`tools/cdn/upload.sh`, `switch_head.sh`, `omnia_cdn.py`) into a local rclone remote,
+  then `ci/verify_world.py` walks pointer → head → release index → manifests → parts like the
+  game and checks every hash. This is the dry run.
+- **publish** (environment `publish`): only on a manual dispatch on `main` without `dry-run`.
+  A merge publishes nothing: every release needs a higher number, which is a decision. Order:
+  refuse a release not above the live one → upload content (immutable, idempotent) → check
+  completeness → head → pointer `latest/world-1.json` **last** → verify
+  `https://cdn.omniabus.org/`. Without any of the five CDN names it is a dry run, with some of
+  them it fails.
+
+**How CI gets the inputs** (decision): the build runs entirely in CI from public sources, as
+ADR 0016 §4 requires (only GitHub Actions on `main` publish, never a developer machine), and
+needs no stored inputs:
+
+- OSM: the Geofabrik Austria extract (~0.8 GB, md5-checked; "latest" resolves to the dated
+  file, whose date goes into the cut's file name), cut to each region's `bbox`.
+- DEM: `dem-window` reads only the region's window (+250 m) of the BEV ALS DTM 1 m
+  cloud-optimised GeoTIFF over HTTPS (~150 MB for linz38, about a minute), no resampling.
+- Geoid: the BEV geoid from the PROJ CDN, pinned by sha256 in `ci/curated.toml`.
+
+A build takes ~15 minutes for linz38. Its OSM data is that day's snapshot, so two releases of
+the same code differ; the release note and the published inputs make each one reproducible.
+Adding a region is an entry in `ci/curated.toml` (outside Austria with another extract URL and
+DEM source).
+
+**Publishing a release** (maintainer or coordinator): Actions → *publish-world* → *Run
+workflow* on `main` with `release` = the next number (the first one: `1` with
+`first_release`), or `gh workflow run publish-world.yml -f release=1 -f first_release=true`.
+`dry-run` builds and simulates only.
+
+**Maintainer setup** (once; details in `tools/cdn/README.md` §1–§4):
+
+1. Cloudflare → R2: bucket `omniabus-cdn` (location Automatic, Standard, no jurisdiction),
+   r2.dev URL disabled, no lifecycle rules except the default multipart abort.
+2. Bucket → Settings → Custom Domains: `cdn.omniabus.org` (proxied); Bot Fight Mode off.
+3. R2 → Manage API tokens: `gh-world-publish`, *Object Read & Write*, only bucket
+   `omniabus-cdn`, TTL one year. (Bucket-scoped tokens cannot create buckets: the workflow sets
+   `RCLONE_CONFIG_CDN_NO_CHECK_BUCKET`.)
+4. GitHub `OmniaBus/importer` → Settings → Environments → `publish`, deployment branches:
+   `main` only, no required reviewer. Secrets `CDN_ACCESS_KEY_ID`, `CDN_SECRET_ACCESS_KEY` (the
+   token); variables `CDN_PROVIDER=Cloudflare`,
+   `CDN_ENDPOINT=https://<account id>.r2.cloudflarestorage.com`, `CDN_BUCKET=omniabus-cdn`.
+
+`tools/cdn/` is a copy of `OmniaBus/omniabus` `tools/cdn/` (templates, runbook, tests run by
+the `cdn-tools` job); update it together with that directory.
 
 ## License
 

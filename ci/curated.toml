@@ -1,0 +1,24 @@
+# Curated regions (ADR 0017: built eagerly and published as one world release by
+# .github/workflows/publish-world.yml through ci/build_curated.py). Phase 1 (ADR 0016): one
+# region per z8 cell. Every input is fetched at build time; nothing here is a local path.
+
+# OpenStreetMap: one Geofabrik extract per run, checked against its .md5. The regions are cut
+# out of it (`omniabus-import extract`) and that cut is published with the release (ODbL).
+[osm]
+url = "https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf"
+
+# Geoid undulation rasters by name (PROJ CDN, CC BY 4.0), pinned by sha256.
+[geoid.at_bev_GEOID_GRS80_Oesterreich]
+url = "https://cdn.proj.org/at_bev_GEOID_GRS80_Oesterreich.tif"
+sha256 = "68682d850399d8d21a606a1b56b9d7372c06aa71c0de55379a48dff57f810377"
+
+# MVP line 38 (Linz Linien), Rudolfstraße <-> Jäger im Tal. The DEM window is read from the
+# BEV ALS DTM 1 m cloud-optimised GeoTIFF (EPSG:3035, 50 km tiles) by range requests.
+[[region]]
+id = "linz38"
+name = "Linz"
+refs = ["38"]
+operator = "Linz Linien"
+bbox = [14.20, 48.24, 14.40, 48.37]
+dem = ["/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif"]
+geoid = "at_bev_GEOID_GRS80_Oesterreich"

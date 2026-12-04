@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__, cli_catalogue
+from . import __version__, cli_catalogue, cli_cdn
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
 from .heightfield import HeightRangeError
@@ -138,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)
+    cli_cdn.register(sub, _int_range)
 
     args = parser.parse_args(argv)
     return args.func(args)

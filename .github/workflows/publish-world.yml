@@ -1,0 +1,261 @@
+# World release publishing, phase 1 (ADR 0016 §0/§4, ADR 0017: curated regions built eagerly).
+# Adapted from tools/cdn/publish-world.yml (copied from OmniaBus/omniabus; update together).
+#
+#   build     no secrets. Builds the curated regions of ci/curated.toml from public inputs
+#             (Geofabrik extract, BEV DTM window over HTTPS, PROJ geoid) and packages them as a
+#             release: artifact world-release = cdn/ tree, release.json, release.objects.
+#   simulate  no secrets. Runs the exact publish steps (tools/cdn) into a LOCAL rclone remote,
+#             walks the result like the game does (ci/verify_world.py) and attaches nothing
+#             else. This is the dry run; pull requests that touch the pipeline run it too.
+#   publish   environment `publish` (secrets CDN_ACCESS_KEY_ID / CDN_SECRET_ACCESS_KEY,
+#             variables CDN_PROVIDER / CDN_ENDPOINT / CDN_BUCKET; deployment branch main).
+#             Only on a manual dispatch on main without `dry-run`: refuses a release that is not
+#             newer than the live one, uploads content (immutable, idempotent), checks
+#             completeness, writes the head and switches latest/world-1.json LAST, then
+#             verifies https://cdn.omniabus.org/ like the game.
+#
+# Never publishes on push: a release number is a decision (it must rise), so a merge to main
+# publishes nothing. Without CDN configuration (none of the five names) publish is a dry run as
+# well; a partial configuration fails. Setup: tools/cdn/README.md and README.md "World releases".
+name: publish-world
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Data release number (must be higher than the live one)
+        required: true
+        type: number
+      dry-run:
+        description: Build and simulate only; upload nothing
+        type: boolean
+        default: false
+      first_release:
+        description: Nothing has been published yet (only for the very first release)
+        type: boolean
+        default: false
+      recover:
+        description: The live pointer cannot be trusted (leaked token) - compare with seen_release instead
+        type: boolean
+        default: false
+      seen_release:
+        description: With recover - the highest release players saw
+        type: number
+        default: 0
+  pull_request:
+    paths:
+      - .github/workflows/publish-world.yml
+      - ci/**
+      - tools/cdn/**
+      - src/omniabus_importer/cdn_release.py
+      - src/omniabus_importer/dem_window.py
+
+permissions:
+  contents: read
+
+concurrency:
+  # Publishing runs never overlap or cancel (they race the pointer); PR dry runs cancel older ones.
+  group: ${{ github.event_name == 'pull_request' && format('publish-world-pr-{0}', github.ref) || 'cdn-publish-omniabus-cdn' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MAJOR: "1"
+  # A dispatch carries the release number; a pull request simulates release 1.
+  RELEASE: ${{ inputs.release || 1 }}
+
+jobs:
+  build:
+    # Dispatches only from main; pull requests build in their own run and never reach publish.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GDAL_HTTP_USERAGENT: omniabus-importer-ci (+https://github.com/OmniaBus/importer)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Build the curated regions and package the release
+        run: |
+          python ci/build_curated.py --release "$RELEASE" --work "$RUNNER_TEMP/work" --out out \
+            --commit "$GITHUB_SHA"
+      - name: Check that the objects list covers every reference (GC keeps only what it lists)
+        run: python tools/cdn/omnia_cdn.py check-objects --release-index out/release.json --objects out/release.objects --content out/cdn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: world-release
+          path: out/
+          retention-days: 7
+
+  simulate:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # A local directory as the "bucket": the same scripts, no credentials, nothing leaves the runner.
+      RCLONE_CONFIG_CDN_TYPE: local
+      BUCKET: cdn:${{ github.workspace }}/bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer and rclone
+        run: |
+          python -m pip install -e .
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: world-release
+          path: out
+      - name: Place the release index and its objects list
+        run: |
+          sha=$(sha256sum out/release.json | cut -d' ' -f1)
+          mkdir -p "out/cdn/releases/$MAJOR"
+          cp out/release.json "out/cdn/releases/$MAJOR/$sha.json"
+          cp out/release.objects "out/cdn/releases/$MAJOR/$sha.objects"
+      - name: Publish into the local bucket (same steps as publish)
+        run: |
+          python tools/cdn/omnia_cdn.py release-check --release "$RELEASE" --live 0 --first-release
+          tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+          tools/cdn/upload.sh check out/release.objects "$BUCKET"
+          mkdir -p head
+          python tools/cdn/omnia_cdn.py head --release-index out/release.json --release "$RELEASE" \
+            --major "$MAJOR" --mirrors tools/cdn/mirrors.json --out head/head.json
+          tools/cdn/switch_head.sh head "$BUCKET" json
+          # Re-running resumes: a second content upload must change nothing.
+          tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Walk the release like the game and check every hash
+        run: python ci/verify_world.py bucket --major "$MAJOR" --release "$RELEASE"
+      - name: Summary
+        run: |
+          {
+            echo "### World release $RELEASE (simulated)"
+            echo
+            echo '```'
+            echo "objects: $(wc -l < out/release.objects), bytes: $(du -sb out/cdn | cut -f1)"
+            cat out/release.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [build, simulate]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.dry-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: publish
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+      # The bucket exists already. Without this rclone sends CreateBucket before uploads into a
+      # bucket it has not listed in the same run, which a bucket-scoped "Object Read & Write"
+      # token is denied (403 AccessDenied; mod-index#4).
+      RCLONE_CONFIG_CDN_NO_CHECK_BUCKET: "true"
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+      FIRST_RELEASE: ${{ inputs.first_release }}
+      RECOVER: ${{ inputs.recover }}
+      SEEN_RELEASE: ${{ inputs.seen_release }}
+    steps:
+      # Only names are printed, never values.
+      - name: CDN configuration
+        id: cdn
+        env:
+          HAS_PROVIDER: ${{ vars.CDN_PROVIDER != '' }}
+          HAS_ENDPOINT: ${{ vars.CDN_ENDPOINT != '' }}
+          HAS_BUCKET: ${{ vars.CDN_BUCKET != '' }}
+          HAS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.CDN_SECRET_ACCESS_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_PROVIDER" = true ] || missing+=("variable CDN_PROVIDER")
+          [ "$HAS_ENDPOINT" = true ] || missing+=("variable CDN_ENDPOINT")
+          [ "$HAS_BUCKET" = true ] || missing+=("variable CDN_BUCKET")
+          [ "$HAS_KEY_ID" = true ] || missing+=("secret CDN_ACCESS_KEY_ID")
+          [ "$HAS_SECRET" = true ] || missing+=("secret CDN_SECRET_ACCESS_KEY")
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice title=CDN not configured, dry run::Environment 'publish' has none of the CDN variables and secrets; nothing is uploaded (the simulate job already checked the release). Setup: tools/cdn/README.md."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            printf -v list '%s, ' "${missing[@]}"
+            echo "::error title=CDN partly configured::Environment 'publish' lacks ${list%, }. Set all five or none (tools/cdn/README.md)."
+            exit 1
+          else
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          name: world-release
+          path: out
+      - name: Install the importer and rclone
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          python -m pip install -e .
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - name: Refuse a release that is not newer than the live one
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          # Listing errors abort; only a pointer that is really absent counts as "nothing live".
+          # (Listings are captured outside conditions so that an error stops the step.)
+          live=0
+          set --
+          top=$(rclone lsf --dirs-only "$BUCKET")
+          names=""
+          if printf '%s\n' "$top" | grep -qx 'latest/'; then
+            names=$(rclone lsf --files-only "$BUCKET/latest/")
+          fi
+          if printf '%s\n' "$names" | grep -qx "world-$MAJOR.json"; then
+            set -- --pointer
+            # Not read under recover: the pointer is exactly what cannot be trusted then.
+            if [ "$RECOVER" != true ]; then
+              live=$(rclone cat "$BUCKET/latest/world-$MAJOR.json" \
+                | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["release"]))')
+            fi
+          fi
+          [ "$FIRST_RELEASE" != true ] || set -- "$@" --first-release
+          [ "$RECOVER" != true ] || set -- "$@" --recover --seen "$SEEN_RELEASE"
+          # Bounded: 1..2e9, at most +100 (clients refuse larger jumps); unit-tested in omnia_cdn.py.
+          python3 tools/cdn/omnia_cdn.py release-check --release "$RELEASE" --live "$live" "$@"
+      - name: Place the release index and its objects list
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          sha=$(sha256sum out/release.json | cut -d' ' -f1)
+          mkdir -p "out/cdn/releases/$MAJOR"
+          cp out/release.json "out/cdn/releases/$MAJOR/$sha.json"
+          cp out/release.objects "out/cdn/releases/$MAJOR/$sha.objects"
+      - name: Upload content (immutable, idempotent)
+        if: steps.cdn.outputs.live == 'true'
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object of the release is present
+        if: steps.cdn.outputs.live == 'true'
+        run: tools/cdn/upload.sh check out/release.objects "$BUCKET"
+      - name: Write the head
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          mkdir -p head
+          python3 tools/cdn/omnia_cdn.py head --release-index out/release.json --release "$RELEASE" \
+            --major "$MAJOR" --mirrors tools/cdn/mirrors.json --out head/head.json
+      - name: Upload the head, then switch the pointer (last)
+        if: steps.cdn.outputs.live == 'true'
+        run: tools/cdn/switch_head.sh head "$BUCKET" json
+      - name: Verify https://cdn.omniabus.org/ like the game
+        if: steps.cdn.outputs.live == 'true'
+        run: python ci/verify_world.py https://cdn.omniabus.org/ --major "$MAJOR" --release "$RELEASE"

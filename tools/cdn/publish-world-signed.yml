@@ -1,0 +1,264 @@
+# PHASE-2 TEMPLATE (ADR 0016 §0: signed heads) — not wired into any workflow of this
+# repository. Replaces publish-world.yml when signing starts. Copy it to
+# .github/workflows/publish-world.yml of the repository that owns world releases (importer now,
+# `world` later) and replace the build step. Copy tools/cdn/ along (same path): the steps call
+# tools/cdn/* from the release repository's own checkout. Needs the environment `publish` (deployment
+# branches: main only; no required reviewer — the daily `resign` job uses it unattended) with
+# secrets CDN_ACCESS_KEY_ID, CDN_SECRET_ACCESS_KEY, OMNIA_WORLD_SIGNING_KEY and variables
+# CDN_PROVIDER, CDN_ENDPOINT, CDN_BUCKET; and keys/world-cert.json, keys/root.pub (+
+# keys/revocations.json once a key was revoked) committed (setup: tools/cdn/README.md).
+#
+# Jobs:
+#   build    no secrets; builds the release into an artifact (content tree + release index
+#            + .objects list). Only on main: never consumes anything from pull_request runs.
+#   publish  environment `publish`; uploads content (idempotent), checks completeness, signs
+#            a new head and switches latest/world-<major>.sig LAST.
+#   resign   daily: a new head for the same release (fresh 7-day expiry).
+#
+# Trust (live_head.sh): what is live = the newest head that verifies against keys/root.pub
+# among (a) the `world-head` artifact of this workflow's last schedule/dispatch run on main
+# and (b) the head the bucket's pointer names. Forged heads fail verification; replayed older
+# ones never win; pull_request runs never supply the artifact. So neither an R2 token nor a
+# pull request can make this workflow sign a stale or planted head. A pointer that does not
+# name the newest valid head is restored and reported (red run).
+#
+# GitHub disables scheduled workflows in public repositories after 60 days without commits:
+# keep the repository active (or re-enable the workflow) — otherwise heads expire after 7 days.
+#
+# Switching from phase 1: the first signed release has no signed predecessor — dispatch it
+# with first_release: true and a release number above the last unsigned one
+# (latest/world-<major>.json); clients from then on accept only the .sig pointer.
+#
+# Concurrency: publish and resign share one group, so they never race the pointer. GitHub
+# cancels a *pending* run when another one queues in the same group: if a dispatched release
+# shows "cancelled" (the 03:17 re-sign queued behind it), dispatch it again.
+name: publish-world
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Data release number (must be higher than the live one)
+        required: true
+        type: number
+      first_release:
+        description: Nothing has been published yet (only for the very first release)
+        type: boolean
+        default: false
+      recover:
+        description: No valid signed head is live (current key revoked) - compare with seen_release (README 5e)
+        type: boolean
+        default: false
+      seen_release:
+        description: With recover - the highest release players saw
+        type: number
+        default: 0
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cdn-publish-omniabus-cdn
+  cancel-in-progress: false
+
+env:
+  MAJOR: "1"
+  CDN_URL: https://cdn.omniabus.org
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Build the release (placeholder)
+        run: |
+          # Replace with the importer run. It must produce:
+          #   out/cdn/...                       content tree in the bucket layout (ADR 0016 §2)
+          #   out/release.json                  release index (release-v0)
+          #   out/release.objects               every bucket key this release needs, one per line
+          #                                     (including its releases/... and sources/... keys)
+          echo "no importer wired into this template" >&2
+          exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: world-release
+          path: out/
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: publish
+    permissions:
+      contents: read
+      actions: read  # download the previous world-head artifact
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+      RELEASE: ${{ inputs.release }}
+      FIRST_RELEASE: ${{ inputs.first_release }}
+      RECOVER: ${{ inputs.recover }}
+      SEEN_RELEASE: ${{ inputs.seen_release }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: world-release
+          path: out
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: Install rclone and cryptography
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends rclone
+          pip install --require-hashes --no-deps -r tools/cdn/requirements.txt
+      - name: Refuse a release that is not newer than the live one
+        run: |
+          tools/cdn/live_head.sh state "$BUCKET"
+          live=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' state/floor.json)
+          set -- --live "$live" --unsigned "$(cat state/unsigned_release)" --own "$(cat state/own_release_raw)"
+          [ "$(cat state/pointer)" != 1 ] || set -- "$@" --pointer
+          [ "$FIRST_RELEASE" != true ] || set -- "$@" --first-release
+          if [ "$RECOVER" = true ]; then
+            echo "::warning::recovery: the bucket's head claims release $(cat state/live_release_raw); players saw $SEEN_RELEASE"
+            set -- "$@" --recover --seen "$SEEN_RELEASE"
+          fi
+          # Bounded: 1..2e9, at most +100 (clients refuse larger jumps); unit-tested in omnia_cdn.py.
+          python3 tools/cdn/omnia_cdn.py release-check --release "$RELEASE" "$@"
+      - name: Place the release index and its objects list
+        run: |
+          sha=$(sha256sum out/release.json | cut -d' ' -f1)
+          mkdir -p "out/cdn/releases/$MAJOR"
+          cp out/release.json "out/cdn/releases/$MAJOR/$sha.json"
+          cp out/release.objects "out/cdn/releases/$MAJOR/$sha.objects"
+      - name: Check that the objects list covers every reference (GC keeps only what it lists)
+        run: python3 tools/cdn/omnia_cdn.py check-objects --release-index out/release.json --objects out/release.objects --content out/cdn
+      - name: Upload content (immutable, idempotent)
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object of the release is present
+        run: tools/cdn/upload.sh check out/release.objects "$BUCKET"
+      - name: Sign a new head
+        env:
+          OMNIA_SIGNING_KEY: ${{ secrets.OMNIA_WORLD_SIGNING_KEY }}
+        run: |
+          mkdir -p head
+          python3 tools/cdn/omnia_cdn.py head --release-index out/release.json --release "$RELEASE" \
+            --major "$MAJOR" --mirrors tools/cdn/mirrors.json --out head/head.json
+          python3 tools/cdn/omnia_cdn.py sign head/head.json --cert keys/world-cert.json
+      - name: Upload the head, then switch the pointer (last)
+        run: tools/cdn/switch_head.sh head "$BUCKET" sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: world-head
+          path: head/
+          retention-days: 90
+
+  resign:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: publish
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: Install rclone and cryptography
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends rclone
+          pip install --require-hashes --no-deps -r tools/cdn/requirements.txt
+      # The maintainer commits keys/revocations.json (signed offline); publishing it here keeps
+      # R2 write credentials off the maintainer's machine. First and independent of the head
+      # lookup, so revoking the current key cannot block its own publication.
+      - name: Verify and publish the revocation list
+        if: hashFiles('keys/revocations.json') != ''
+        run: |
+          mkdir -p state
+          top=$(rclone lsf --s3-no-check-bucket --dirs-only "$BUCKET")
+          names=""
+          if printf '%s\n' "$top" | grep -qx 'keys/'; then
+            names=$(rclone lsf --s3-no-check-bucket --files-only "$BUCKET/keys/")
+          fi
+          set -- --list keys/revocations.json --root-key "$(cat keys/root.pub)"
+          if printf '%s\n' "$names" | grep -qx 'revocations.json'; then
+            rclone copyto --s3-no-check-bucket "$BUCKET/keys/revocations.json" state/published-revocations.json
+            set -- "$@" --published state/published-revocations.json
+          fi
+          rc=0
+          python3 tools/cdn/omnia_cdn.py revocations-check "$@" || rc=$?
+          # 3 = the published list is forged or corrupt: replace it, and fail the run at the end.
+          if [ "$rc" = 3 ]; then echo "TAMPERED=1" >> "$GITHUB_ENV"; elif [ "$rc" != 0 ]; then exit "$rc"; fi
+          tools/cdn/upload.sh --apply pointer keys/revocations.json "$BUCKET/keys/revocations.json"
+      - name: Find the live head (newest validly signed of own artifact and bucket pointer)
+        run: |
+          tools/cdn/live_head.sh state "$BUCKET"
+          file=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["file"] or "")' state/floor.json)
+          if [ -z "$file" ]; then
+            if [ "$(cat state/pointer)" = 1 ]; then
+              echo "::error::a pointer exists, but no validly signed head was found: after revoking the current key, publish with recover (tools/cdn/README.md §5e)" >&2
+              exit 1
+            fi
+            echo "::notice::nothing published yet"
+            exit 0
+          fi
+          echo "SOURCE_HEAD=$file" >> "$GITHUB_ENV"
+          # The pointer must name the newest valid head; anything else is restored and reported.
+          if [ "$file" != state/live/head.json ] && ! cmp -s "$file" state/live/head.json; then
+            echo "::error::latest/world-$MAJOR.sig does not name the newest signed head: restored now; rotate the R2 token and check (tools/cdn/README.md §5e)"
+            echo "TAMPERED=1" >> "$GITHUB_ENV"
+          fi
+          # A bucket head newer than our own: normal after a lost artifact upload (+1), else odd.
+          if [ "$file" = state/live/head.json ] && [ -f state/artifact/head.json ] \
+              && ! cmp -s state/artifact/head.json state/live/head.json; then
+            echo "::warning::the bucket's head (release $(cat state/live_release_raw)) is newer than the workflow's own last head (release $(cat state/own_release_raw)): check that it was published by this workflow"
+          fi
+      - name: Sign a new head for the same release
+        if: env.SOURCE_HEAD != ''
+        env:
+          OMNIA_SIGNING_KEY: ${{ secrets.OMNIA_WORLD_SIGNING_KEY }}
+        run: |
+          mkdir -p head
+          python3 tools/cdn/omnia_cdn.py head --from-head "$SOURCE_HEAD" --mirrors tools/cdn/mirrors.json \
+            --out head/head.json
+          python3 tools/cdn/omnia_cdn.py sign head/head.json --cert keys/world-cert.json
+      - name: Upload the head, then switch the pointer (last)
+        if: env.SOURCE_HEAD != ''
+        run: tools/cdn/switch_head.sh head "$BUCKET" sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: hashFiles('head/head.json') != ''
+        with:
+          name: world-head
+          path: head/
+          retention-days: 90
+      # Last, so a warning never stops the re-sign itself; a red run notifies the maintainer.
+      - name: Fail on a tampered pointer or a signing certificate that expires soon
+        run: |
+          python3 tools/cdn/omnia_cdn.py cert-status --cert keys/world-cert.json --warn-days 21
+          [ "${TAMPERED:-0}" = 0 ]
