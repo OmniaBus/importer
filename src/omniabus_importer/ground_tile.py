@@ -113,7 +113,8 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
     layer-0 ground faces (see not_ground);
     paths: (vertices, faces, lift) in the working frame, draped here onto the tile's terrain the
     way the regular path meshes are (cross-section vertex pairs 2k, 2k+1);
-    areas_w: (class, polygon) in the working frame, later ones win; holes_w: (n, 2) rings."""
+    areas_w: (class, polygon) in the working frame, later ones win; holes_w: (n, 3) rings
+    (x, y, z, with their ground heights; as for structures.bin)."""
     t0 = time.perf_counter()
     terrain = tile.terrain
     soups = {}
@@ -144,9 +145,10 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
             areas += [(cls, q) for q in _valid(p)]
     holes = []
     for ring in holes_w:
-        if Polygon(ring).intersects(quad_w):
-            p = Polygon(_to_tile(tile.from_w, np.asarray(ring, float), h_ref))
-            holes += _valid(p)
+        ring = np.asarray(ring, float)
+        if Polygon(ring[:, [0, 2]]).intersects(quad_w):
+            # At their real heights, exactly as structures.bin maps its portal holes.
+            holes += _valid(Polygon(apply(tile.from_w, ring)[:, [0, 2]]))
     part = gm.build(np.asarray(tile.corners, float), soups, areas, holes)
     t1 = time.perf_counter()
     axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]

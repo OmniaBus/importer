@@ -239,6 +239,7 @@ def test_build_tile_ground_gathers_paths_areas_and_holes():
              ("gravel", Polygon([(-20, 30), (-10, 30), (-10, 40), (-20, 40), (-20, 30), (-25, 30)]))]  # spike
     holes = [np.array([[-40, -40], [-30, -40], [-30, -30], [-40, -30]], float), np.array([[900, 900], [901, 900], [901, 901]]),
              np.array([[-40, 30], [-30, 30], [-30, 40], [-40, 40], [-40, 30], [-45, 30]], float)]  # spike: a line part
+    holes = [np.column_stack([h[:, 0], plane(h[:, 0], h[:, 1]), h[:, 1]]) for h in holes]  # (n, 3) with heights
     surfaces = {"road": (*road, np.ones(len(road[1]), bool)), "sidewalk": (*far, np.ones(1, bool))}
     g = ground_tile.build_tile_ground(tile, Polygon(QUAD), 0.0, surfaces, (path_v, path_f, lift),
                                       areas, holes)
@@ -354,3 +355,23 @@ def test_seam_faces_counts_faces_reaching_past_the_quad():
     f = np.arange(6).reshape(2, 3)
     assert ground_tile.seam_faces(tile, v, f) == 1
     assert ground_tile.seam_faces(tile, v, f[:0]) == 0
+
+
+def test_pilot_build_leaves_the_other_tiles_unchanged(town, flat_dem, tmp_path):
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import region_tiles_for_routes
+    pilot = str(region_tiles_for_routes(find_routes(town, "99"), 16, 0)[0])
+    build_town_region(town, flat_dem, tmp_path / "d")
+    build_town_region(town, flat_dem, tmp_path / "g", ground_tiles=[TileId.parse(pilot)])
+    d = json.loads((tmp_path / "d" / "manifest.json").read_text())["tiles"]
+    g = json.loads((tmp_path / "g" / "manifest.json").read_text())["tiles"]
+    assert d.keys() == g.keys()
+    for key in d:
+        sha_d = {k: v["sha256"] for k, v in d[key]["parts"].items()}
+        sha_g = {k: v["sha256"] for k, v in g[key]["parts"].items()}
+        if key != pilot:
+            assert sha_g == sha_d, key
+        else:
+            assert set(sha_g) == set(sha_d) | {"ground.bin"}
+            changed = {k for k in sha_d if sha_d[k] != sha_g[k]}
+            assert changed <= {"tile.json", "meshes.glb"}

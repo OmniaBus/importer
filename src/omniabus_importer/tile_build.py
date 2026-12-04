@@ -1463,7 +1463,7 @@ def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mesh
     # Grass paints count too: a park painted over a paved landuse is ground again.
     areas = [("ground" if c == 0 else SURFACE_PALETTE[c], p) for c, p in zip(surface_paints.classes, surface_paints.polys)]
     areas = [("rail", rail_bed)] * (rail_bed is not None) + [("water", p) for p in water_polys] + areas
-    return surfaces, paths, areas, [np.asarray(h, float) for h in holes]
+    return surfaces, paths, areas, [np.asarray(h, float) for h in holes]  # (n, 3) rings with heights
 
 
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
@@ -1897,7 +1897,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     p_owner = owners(pv[pf].mean(axis=1)) if len(pf) else np.zeros(0, int)
     deck_pieces, tube_pieces, holes_w = _structure_pieces(decks, tubes, holes, owners, surf)
     ground_inputs = _ground_inputs(cfg, carriageway, sidewalks, elevated, (pv, pf, p_lift), surface_paints,
-                                   water_polys, rail_bed, holes)
+                                   water_polys, rail_bed, holes_w)
     b_by_owner: dict[int, list[_Building]] = {}
     for b in buildings:
         b_by_owner.setdefault(b.owner, []).append(b)
