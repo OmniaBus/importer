@@ -75,6 +75,11 @@ sidewalk, path), or trailing bytes (`GroundPart.decode` does).
    - Decided faces: the ring vertices only; heights linear inside.
    - Terrain faces: plus the heightfield samples of the LOD step strictly inside the face, with
      their heightfield heights; `HEIGHTFIELD` ring vertices take the bilinear heightfield.
+   - A ring edge with at least one `HEIGHTFIELD` end is split where it crosses a grid line of
+     the LOD step (x or z of a sample), and the split points take the bilinear heightfield, so
+     long edges (chunk lines, the quad, area outlines) follow the terrain instead of a straight
+     chord. Both faces along the edge split it at the same points. Edges with two explicit ends
+     are not split (linear between them), as in the reference mesher.
 2. Where two faces meet with different heights at a shared vertex, a **vertical wall** closes the
    step along that shared edge (kerbs; path ends at a road), facing the lower side, kerb material.
 3. Faces of class `hole` are not meshed (portal openings; the tunnel tube comes from
