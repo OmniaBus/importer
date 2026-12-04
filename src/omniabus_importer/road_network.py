@@ -101,9 +101,11 @@ class RoadNetwork:
                 else:
                     new[i] = h[i]
             h = new
+        self._clear_item: dict[int, int] = {}  # ground way index -> its Clearance item
         if self.clearance is not None:
-            for w in self.ways:
+            for wi, w in enumerate(self.ways):
                 if not w.bridge and not w.tunnel:
+                    self._clear_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, st.CLEARANCE["road"], w.layer,
                                        w.nodes, ramp=True)
         self._structures(h)
@@ -191,11 +193,18 @@ class RoadNetwork:
             need = float(np.max(req[ok] - g * dist[ok]))
             rise = min(need - h[end], MAX_RAMP_RAISE)
             if rise > MIN_RAMP_RAISE:
-                self._raise(end, h[end] + rise, h, g)
+                changed = self._raise(end, h[end] + rise, h, g)
+                # Bridges solved later must clear the raised ramps, not the old ground.
+                for wi in sorted({wi for n in changed for wi in self.point_ways[n]}):
+                    k = self._clear_item.get(wi)
+                    if k is not None:
+                        self.clearance.items[k].ys = np.array([h[i] for i in self.ways[wi].sid], float)
 
-    def _raise(self, start: int, y: float, h: dict[int, float], grade: float) -> None:
-        """Lift ground point `start` to `y` and its ground neighbourhood to y - grade * distance."""
+    def _raise(self, start: int, y: float, h: dict[int, float], grade: float) -> set[int]:
+        """Lift ground point `start` to `y` and its ground neighbourhood to y - grade * distance;
+        returns the points that changed."""
         h[start] = max(h[start], y)
+        changed = {start}
         todo = [start]
         while todo:
             cur = todo.pop()
@@ -205,7 +214,9 @@ class RoadNetwork:
                 t = h[cur] - grade * float(np.linalg.norm(self.pos[n] - self.pos[cur]))
                 if t > h[n] + 1e-6:
                     h[n] = t
+                    changed.add(n)
                     todo.append(n)
+        return changed
 
     def _chain(self, comp: list[int], anchors: set[int]) -> list[int] | None:
         """The component as one ordered path anchor -> points -> anchor, if it is one."""

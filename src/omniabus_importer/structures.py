@@ -207,15 +207,13 @@ def _smooth(y: np.ndarray, s: np.ndarray, length: float, passes: int = 3) -> np.
     if len(y) < 3:
         return y
     step = max(float(np.median(np.diff(s))), 1e-3)
-    k = int(round(length / step / 2))
+    k = min(int(round(length / step / 2)), len(y) - 1)  # never wider than the series
     if k < 1:
         return y
     y = y.copy()
     for _ in range(passes):
-        kk = min(k, len(y) - 1)
         # Point reflection about the ends keeps straight ramps straight.
-        pad = np.concatenate([np.full(k - kk, y[0]), 2 * y[0] - y[kk:0:-1], y, 2 * y[-1] - y[-2:-kk - 2:-1],
-                              np.full(k - kk, y[-1])])
+        pad = np.concatenate([2 * y[0] - y[k:0:-1], y, 2 * y[-1] - y[-2:-k - 2:-1]])
         cs = np.concatenate([[0.0], np.cumsum(pad)])
         avg = (cs[2 * k + 1:] - cs[:-2 * k - 1]) / (2 * k + 1)
         avg[0], avg[-1] = y[0], y[-1]
@@ -372,7 +370,7 @@ class Clearance:
             if not near.any():
                 continue
             # Surface height of the way below at its nearest point.
-            proj = np.array([u.line.project(shapely.Point(p)) for p in pts[near]])
+            proj = shapely.line_locate_point(u.line, shapely.points(pts[near]))
             su = arclength(u.pts)
             yb = np.interp(proj, su, u.ys)
             req[near] = np.maximum(req[near], yb + u.clearance)
@@ -598,16 +596,15 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
 
     `ground(x, z)`: natural ground height (bare earth) in the working frame."""
     bridges = [w for w in ways if w.bridge]
-    # Ways on a man_made=bridge outline share one deck spanning it (the spine = the member
-    # running longest inside it; the others only drop their own deck).
+    # Ways running mostly on a man_made=bridge outline belong to it (the first outline wins).
     member_of: dict[int, int] = {}
+    lines = [LineString(w.pts) for w in bridges]
+    tree = shapely.STRtree(lines) if lines else None
     for oi, o in enumerate(outlines):
         area = o.poly.buffer(1.0)
-        for wi, w in enumerate(bridges):
-            if wi in member_of:
-                continue
-            ls = LineString(w.pts)
-            if ls.length > 0 and ls.intersection(area).length >= 0.6 * ls.length:
+        for wi in sorted(int(k) for k in tree.query(area)) if tree is not None else []:
+            ls = lines[wi]
+            if wi not in member_of and ls.length > 0 and ls.intersection(area).length >= 0.6 * ls.length:
                 member_of[wi] = oi
     decks: list[Deck] = []
     groups: dict[int, list[int]] = {}
@@ -630,7 +627,6 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         for k, c in enumerate(cs):
             if k in spines:
                 continue
-            ls = LineString(c[1])
             dist = {j: float(np.mean(shapely.distance(shapely.points(c[1]), LineString(cs[j][1])))) for j in spines}
             j = min(dist, key=dist.get)
             if roads and dist[j] > RIDER_REACH:
@@ -654,7 +650,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                 for w, _ in cs[k][0]:
                     group_ways.append(w)
                     inside = shapely.contains_xy(area, w.pts[:, 0], w.pts[:, 1])
-                    st = np.array([sl.project(shapely.Point(q)) for q in w.pts])
+                    st = shapely.line_locate_point(sl, shapely.points(w.pts))
                     idx = np.searchsorted(s, st).clip(0, len(s) - 1)
                     lat = np.einsum("ij,ij->i", w.pts - p[idx], nl[idx])
                     wy = w.y - TRACK_HEIGHT if w.carries == RAIL else w.y
@@ -905,13 +901,14 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
         # inside the tunnel: no portal, no approach zone, the tube runs on to it.
         inner = (tunnel_nodes.get(nodes[0], 0) > 1, tunnel_nodes.get(nodes[-1], 0) > 1)
         if w0.carries == WATER:
-            width = max(min(w0.half * 2, 6.0), 0.3)
+            width = max(min(max(w.half for w, _ in ch) * 2, 6.0), 0.3)
             height = max(min(width, 2.0), 0.3)
             tubes.append(Tube(w0.osm_id, PIPE if width <= 2.5 else BOX, WATER, 0, p, y, width, height,
                               not inner[0], not inner[1]))
             continue
         floor = y - TRACK_HEIGHT if w0.carries == RAIL else y
-        width = max(2.0 * w0.half + 1.0, 3.0)
+        chain_half = max(w.half for w, _ in ch)
+        width = max(2.0 * chain_half + 1.0, 3.0)
         height = tube_height(w0.tags, w0.carries)
         nl = left_normals(p)
         half = width / 2
@@ -953,7 +950,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 d1 = (q[-1] - q[-2]) / max(float(np.linalg.norm(q[-1] - q[-2])), 1e-9)
                 q, qy = np.vstack([q, q[-1] + d1 * CUT_EXTENSION]), np.concatenate([qy, [qy[-1]]])
             qd = densify(q, DECK_STEP)
-            cuttings.append((qd, np.interp(arclength(qd), arclength(q), qy), w0.half))
+            cuttings.append((qd, np.interp(arclength(qd), arclength(q), qy), chain_half))
 
         if not runs:
             if not any(inner):
@@ -1083,6 +1080,7 @@ def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> b
             as kind, material, x, y_top, z, y_bottom, heading, length, width)
     tunnels: (shape, carries, flags, osm_type, osm_id, width, height, points (n, 3))
     holes: (n, 2) x, z polygons."""
+    _check_limits(decks, tunnels, holes)
     out = [struct.pack("<4sIIII", MAGIC, PART_VERSION, len(decks), len(tunnels), len(holes))]
     for (structure, material, carries, flags, pl, pr, osm_type, osm_id, phl, phr, sup_h, pts, sups) in decks:
         pts = np.asarray(pts, "<f4").reshape(-1, 6)
@@ -1101,6 +1099,46 @@ def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> b
         out.append(struct.pack("<I", len(h)))
         out.append(h.tobytes())
     return b"".join(out)
+
+
+MAX_RECORDS = 65535  # decks, tunnels, holes per tile (contract limits)
+MAX_TOTAL = 1_000_000  # deck points, supports, tunnel points, hole vertices per tile
+MAX_COORD = 50_000.0  # m from the tile origin; heights within +-10 km
+
+
+def _check_limits(decks, tunnels, holes) -> None:
+    """The game refuses a whole tile whose structures break the contract limits: fail the build
+    instead (a bug upstream, never data to ship)."""
+    if max(len(decks), len(tunnels), len(holes)) > MAX_RECORDS:
+        raise ValueError(f"structures.bin: more than {MAX_RECORDS} decks, tunnels or holes in one tile")
+    totals = (sum(len(d[11]) for d in decks), sum(len(d[12]) for d in decks), sum(len(t[7]) for t in tunnels),
+              sum(len(h) for h in holes))
+    if max(totals) > MAX_TOTAL:
+        raise ValueError(f"structures.bin: more than {MAX_TOTAL} points/supports/vertices in one tile")
+    arrays = [np.asarray(d[11], float) for d in decks] + [np.asarray(d[12], float).reshape(-1, 9) for d in decks] + \
+        [np.asarray(t[7], float) for t in tunnels] + [np.asarray(h, float) for h in holes]
+    arrays += [np.array([d[8], d[9], d[10]], float) for d in decks] + [np.array([t[5], t[6]], float) for t in tunnels]
+    for a in arrays:
+        if a.size and not np.isfinite(a).all():
+            raise ValueError("structures.bin: non-finite value")
+    for d in decks:
+        p = np.asarray(d[11], float).reshape(-1, 6)
+        if (np.abs(p[:, [0, 2]]) > MAX_COORD).any() or (np.abs(p[:, 1]) > 10_000).any():
+            raise ValueError("structures.bin: deck point out of range")
+        if (p[:, 3:5] <= 0).any() or (p[:, 3:5] > 100).any() or (p[:, 5] < 0.2).any() or (p[:, 5] > 30).any():
+            raise ValueError("structures.bin: deck width/depth out of range")
+        if len(p) < 2:
+            raise ValueError("structures.bin: a deck needs at least two points")
+    for t in tunnels:
+        p = np.asarray(t[7], float).reshape(-1, 3)
+        lo_w, lo_h = (0.3, 0.3) if t[1] == WATER else (3.0, 2.5)
+        if len(p) < 2 or not (lo_w <= t[5] <= 60.0 and lo_h <= t[6] <= 15.0):
+            raise ValueError("structures.bin: tunnel out of range")
+        if (np.abs(p[:, [0, 2]]) > MAX_COORD).any() or (np.abs(p[:, 1]) > 10_000).any():
+            raise ValueError("structures.bin: tunnel point out of range")
+    for h in holes:
+        if len(h) < 3 or (np.abs(np.asarray(h, float)) > MAX_COORD).any():
+            raise ValueError("structures.bin: hole out of range")
 
 
 def unpack(raw: bytes) -> dict:

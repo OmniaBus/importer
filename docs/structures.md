@@ -15,7 +15,8 @@ culverts and the terrain holes at tunnel portals. Code: `src/omniabus_importer/s
 | `man_made=bridge` (closed way) | outline: gives type and material to the bridge ways running at least 60 % inside it. Every **road** on it gets its own deck (both carriageways of a motorway, ramps) at its own height; paths and tracks within 20 m of a road ride on that road's deck (widened to cover them, never wider than the outline; paths are levelled onto it). Without a road, the longest chain carries the rest (parallel tracks) |
 | `tunnel=yes|covered` on a highway or railway | tunnel (tube between portals, open cuttings where the ground is too low) |
 | `tunnel=culvert|flooded` on `waterway=*` | culvert (pipe; `carries` = water) |
-| `tunnel=building_passage|passage`, `covered=yes` | ordinary ground way, no structure |
+| `tunnel=building_passage|passage` | left out as before (not a tunnel; contract `structures`) |
+| `covered=yes` (arcades) | ordinary ground way, no structure |
 | tunnel components with fewer than two connections to ground roads | left out (underground garages, ramps) |
 
 `layer` orders crossings (default 1 on bridges, −1 in tunnels, 0 otherwise); `bridge:structure`

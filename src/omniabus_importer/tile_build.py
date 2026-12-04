@@ -1167,8 +1167,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         tags = w.tags
         if crossing_marking(tags, way=True):
             crossings.update(n.ref for n in w.nodes)
-        if tags.get("area") == "yes":
-            continue
+        if tags.get("area") == "yes" or tags.get("tunnel") in ("building_passage", "passage"):
+            continue  # building passages: left out as before (contract structures: not a tunnel)
         prof = road_profile(tags)
         pw = None if prof else path_width(tags)
         if prof is None and pw is None:

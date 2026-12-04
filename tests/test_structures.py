@@ -439,3 +439,40 @@ def test_a_sidewalk_along_the_approach_does_not_remove_the_abutment():
     c.add(np.array([[-30.0, 3.0], [4.0, 3.0]]), np.array([0.0, 0.0]), 1.0, 2.5, 0)  # sidewalk beside the approach
     d = st.build_decks([_way(1, [1, 2], [[0, 0], [40, 0]], 8.0, half=2.0)], [], c, _flat(0.0))[0]
     assert sum(1 for u in d.supports if u.kind == st.ABUTMENT) == 2
+
+
+def test_a_bridge_over_a_ramped_approach_clears_the_raised_ramp():
+    t = Terrain(np.zeros((200, 200), np.float32), 2.0, -200.0, -200.0)
+    c = st.Clearance()
+    motorway = NetWay(10, [20, 21], np.array([[0.0, -190.0], [0.0, 190.0]]), 7.0, False)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-26.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-26.0, 0.0], [26.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[26.0, 0.0], [190.0, 0.0]]), 4.0, False), motorway,
+            # A higher bridge crossing the (raised) eastern approach at x = 40.
+            NetWay(5, [30, 31], np.array([[40.0, -190.0], [40.0, -60.0]]), 3.0, False),
+            NetWay(6, [31, 32], np.array([[40.0, -60.0], [40.0, 60.0]]), 3.0, True, layer=2),
+            NetWay(7, [32, 33], np.array([[40.0, 60.0], [40.0, 190.0]]), 3.0, False)]
+    net = RoadNetwork(ways, t, 0.1, c)
+    ap, ay = net.profile(ways[2])
+    ramp_y = float(np.interp(40.0, ap[:, 0], ay))
+    assert ramp_y > 1.0, "the approach was raised"
+    bp, by = net.profile(ways[5])
+    deck = float(by[np.argmin(np.abs(bp[:, 1]))])
+    assert deck - st.deck_depth(st.BEAM, st.ROAD, 120.0) - ramp_y >= st.CLEARANCE["road"] - 0.05
+
+
+def test_smooth_keeps_a_ramp_straight_even_with_a_wide_window():
+    s = np.arange(4.0)
+    assert st._smooth(s.copy(), s, 30.0) == pytest.approx(s)
+
+
+def test_pack_refuses_non_finite_and_out_of_range_values():
+    good = np.array([[0, 0, 0, 2, 2, 1], [5, 0, 0, 2, 2, 1]], float)
+    deck = (st.BEAM, st.CONCRETE, st.ROAD, 0, 1, 1, st.OSM_WAY, 1, 0.0, 0.0, 0.0)
+    st.pack([(*deck, good, [])], [], [])
+    with pytest.raises(ValueError):
+        st.pack([(*deck, np.where(good == 5, np.nan, good), [])], [], [])
+    with pytest.raises(ValueError):
+        st.pack([(*deck, np.where(good == 1, 50.0, good), [])], [], [])  # depth > 30
+    with pytest.raises(ValueError):
+        st.pack([], [(st.BOX, st.ROAD, 0, st.OSM_WAY, 1, 2.0, 4.0, np.zeros((2, 3)))], [])  # width < 3

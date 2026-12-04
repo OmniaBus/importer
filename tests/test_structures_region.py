@@ -162,3 +162,28 @@ def test_a_route_over_a_bridge_follows_the_deck(osm, tmp_path, flat_dem):
     at = pts[np.argmin(np.abs(pts[:, 0] - 150.0) + np.abs(pts[:, 2]))]
     assert abs(at[0] - 150.0) < 1.0
     assert at[1] - view.height(150.0, 0.0) > 3.0, "the route runs on the deck, not on the ground below"
+
+
+def test_a_long_bridge_is_cut_at_tile_edges_with_shared_points_and_supports_once(osm, tmp_path, hill_dem):
+    _scene(osm)
+    for nid, dx in ((400, -700), (401, -600), (402, 600), (403, 700)):
+        osm.node(nid, dx, -160)
+    osm.way(400, [400, 401], highway="residential")
+    osm.way(401, [401, 402], highway="residential", bridge="yes", layer="1")
+    osm.way(402, [402, 403], highway="residential")
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, hill_dem, out)
+    view, decks, _, _ = _structures(out)
+    pieces = [d for d in decks if d["osm_id"] == 401]
+    assert len(pieces) >= 2, "the 1.2 km bridge crosses tile edges"
+    starts = [d["view"][0] for d in pieces if d["flags"] & st.START_OPEN]
+    ends = [d["view"][-1] for d in pieces if d["flags"] & st.END_OPEN]
+    assert len(starts) == len(ends) == len(pieces) - 1
+    for p in starts:
+        assert min(np.linalg.norm(np.asarray(ends) - p, axis=1)) < 0.01, "a cut point appears in both tiles"
+    sups = np.array([s for d in pieces for s in d.get("support_view", [])])
+    assert len(sups) >= 3
+    d = np.linalg.norm(sups[:, None, [0, 2]] - sups[None, :, [0, 2]], axis=2) + np.eye(len(sups)) * 1e9
+    assert d.min() > 1.0, "every support appears once"
+    assert sum(1 for d in pieces for s in d["supports"] if s[0] == st.ABUTMENT) == 2
