@@ -599,3 +599,28 @@ def test_mapped_give_way_beside_the_road_suppresses_the_generated_one():
     signs = place_signs(lines, layout, ["", ""], [(5, np.array([-4.0, -12.0]), {"highway": "give_way"})])
     gw = [s for s in signs if s.cls == "sign.priority.give_way"]
     assert len(gw) == 1 and "generated" not in gw[0].params
+
+
+def test_junction_with_one_bridge_arm_stays_carriageway_and_keeps_its_heads():
+    from shapely.geometry import Point
+    from omniabus_importer.roadside import Carriageways
+    lines = [line([10, 1, 11], [[-80, 0], [0, 0], [80, 0]], "secondary"),
+             line([1, 21], [[0, 0], [0, 200]], "secondary", bridge="yes")]
+    lines[1].bridge = True
+    layout = build_junctions(lines, set(), {1})
+    cw = Carriageways(lines, layout.junctions)
+    j = layout.junctions[0]
+    c = j.polygon.representative_point()
+    assert cw.clear((c.x, c.y)) is None or Point(*cw.clear((c.x, c.y))).distance(c) > 0.1  # the junction counts
+    placed, ctrls = place_signals(lines, layout, {1}, set())
+    # The bridge arm's stop line is near the ground end of the bridge: it keeps its head.
+    assert len([p for p in placed if p.cls == "traffic_light.vehicle.3aspect"]) == 3
+
+
+def test_underground_platforms_get_no_street_pole():
+    from omniabus_importer.furniture import is_stop
+    assert not is_stop({"public_transport": "platform", "tram": "yes", "level": "-2"})
+    assert not is_stop({"highway": "bus_stop", "location": "underground"})
+    assert not is_stop({"public_transport": "platform", "indoor": "yes"})
+    assert is_stop({"public_transport": "platform", "tram": "yes", "level": "0"})
+    assert is_stop({"highway": "bus_stop", "layer": "x"})  # unparseable: treated as street level

@@ -83,8 +83,24 @@ def _tags(t) -> dict:
     return {k: t.get(k) for k in _KEEP if t.get(k) is not None}
 
 
+def _underground(tags) -> bool:
+    """Below street level or indoors: no street-level pole for it."""
+    if tags.get("location") == "underground" or tags.get("indoor") == "yes" or tags.get("tunnel") == "yes":
+        return True
+    for key in ("level", "layer"):
+        v = str(tags.get(key) or "").split(";")[0].strip()
+        try:
+            if float(v) < 0:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def is_stop(tags) -> bool:
-    """A bus, trolleybus or tram stop (not a railway platform)."""
+    """A bus, trolleybus or tram stop at street level (not a railway platform, not underground)."""
+    if _underground(tags):
+        return False
     if tags.get("highway") == "bus_stop":
         return True
     road = any(tags.get(k) == "yes" for k in ("bus", "tram", "trolleybus"))

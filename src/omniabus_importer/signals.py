@@ -26,7 +26,7 @@ import numpy as np
 
 from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound
 from .objects import MAX_GROUPS, Controller, GroupRef, Placed, heading_of
-from .roadside import POLE_INSET, right_side, roadside, tangent
+from .roadside import POLE_INSET, on_deck, right_side, roadside, tangent
 
 MAST_ARM_WIDTH = 6.5  # m of inbound lanes from which the head hangs on a mast arm
 CLUSTER = 30.0  # m: signals of one road closer than this belong to one crossing controller
@@ -145,8 +145,6 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
         used.add(j.node)
         for arm in j.arms:
             ln = lines[arm.line]
-            if ln.bridge:  # heads would stand on the ground under the bridge
-                continue
             outward = arm.direction
             # Walk out along the arm: its signals and signalised crossings belong to this junction.
             k0 = next(k for l2, k in occ[j.node] if l2 == arm.line and abs(ln.node_dist[k] - arm.d0) < 1e-9)
@@ -164,7 +162,9 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
                     peds.append(t)
             lanes = _inbound(ln, arm.forward)
             inbound = -outward
-            if arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS:
+            stop_d = float(np.clip(arm.along(arm.stop), 0.0, ln.length)) if arm.stop is not None else 0.0
+            # Heads on the elevated span of a bridge would stand on the ground below it.
+            if arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS and not on_deck(ln, stop_d):
                 gid = f"g{sum(1 for g in groups if g[0] == 'g') + 1}"
                 d = float(np.clip(arm.along(arm.stop), 0.0, ln.length))
                 travel = 1 if not arm.forward else -1
@@ -173,6 +173,8 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
             for t in peds:
                 if len(groups) >= MAX_GROUPS:  # the game refuses bigger controllers
                     break
+                if on_deck(ln, float(arm.along(t))):
+                    continue
                 pid = f"p{sum(1 for g in groups if g[0] == 'p') + 1}"
                 groups[pid] = ("pedestrian", heading_of(inbound))
                 heads += _pedestrian_heads(ln, float(arm.along(t)), GroupRef(ci, pid), own)
@@ -189,9 +191,7 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
         rest.setdefault(li, []).append((float(lines[li].node_dist[k]), nid))
     for li in sorted(rest):
         ln = lines[li]
-        if ln.bridge:
-            continue
-        nodes = sorted(rest[li])
+        nodes = sorted(d_n for d_n in rest[li] if not on_deck(ln, d_n[0]))
         clusters: list[list[tuple[float, int]]] = []
         for d, nid in nodes:
             # At most MAX_GROUPS - 2 nodes (2 vehicle groups + one pedestrian group per node).

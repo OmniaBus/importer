@@ -127,8 +127,11 @@ class Carriageways:
                 parts = [shapely.ops.substring(geom, 0.0, n), shapely.ops.substring(geom, geom.length - n, geom.length)]
             polys += [g.buffer(ln.prof.width / 2 + MESH_SLACK, join_style="mitre", mitre_limit=3.0)
                       for g in parts if g.length > 0]
+        # A junction surface is meshed at ground level unless every road meeting there is a bridge
+        # (or tunnel) line; one elevated arm does not lift the whole junction.
         polys += [j.polygon.buffer(MESH_SLACK, join_style="mitre") for j in junctions
-                  if not j.bridge and j.polygon is not None and not j.polygon.is_empty]
+                  if j.polygon is not None and not j.polygon.is_empty
+                  and not all(lines[a.line].bridge for a in j.arms)]
         self.polys = [p for p in polys if p.is_valid and not p.is_empty]
         self.tree = shapely.STRtree(self.polys) if self.polys else None
 
@@ -172,6 +175,12 @@ class Carriageways:
                 return None
             p = q + out / n * (clearance + 1e-3)
         return None
+
+
+def on_deck(line: RoadLine, d: float) -> bool:
+    """Whether distance `d` along a bridge line lies on its elevated span (not within BRIDGE_END
+    of an end, where the deck is still near the ground)."""
+    return line.bridge and BRIDGE_END < d < line.length - BRIDGE_END
 
 
 def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE) -> list:
