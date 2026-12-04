@@ -13,7 +13,10 @@ from .geo import EnuFrame
 
 class ElevationModel:
     """Bilinear sampling of one raster DEM. Heights as stored in the raster
-    (Copernicus: orthometric, EGM2008 geoid)."""
+    (Copernicus: orthometric, EGM2008 geoid).
+
+    Nodata/NaN cells are filled with the height of the nearest valid cell when the raster is
+    opened, so `sample()` never returns the nodata marker; `covered()` still reports them."""
 
     def __init__(self, path: str):
         self._ds = rasterio.open(path)
@@ -22,7 +25,16 @@ class ElevationModel:
         epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
         self.nodata = self._ds.nodata
-        self._valid_cells = None  # built lazily by covered()
+        bad = ~np.isfinite(self._data)
+        if self.nodata is not None:
+            bad |= self._data == self.nodata
+        ok = ~bad
+        # Per cell: all four corners of the bilinear stencil starting here are valid data.
+        self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
+        if bad.any() and ok.any():
+            from scipy.ndimage import distance_transform_edt
+            _, (ri, ci) = distance_transform_edt(bad, return_indices=True)
+            self._data = self._data[ri, ci]
 
     def close(self) -> None:
         self._ds.close()
@@ -55,13 +67,6 @@ class ElevationModel:
         """Boolean mask: the point lies inside the raster extent and none of the four cells
         `sample()` interpolates between is nodata/NaN."""
         x, y = self._locate(lon, lat)
-        if self._valid_cells is None:
-            bad = ~np.isfinite(self._data)
-            if self.nodata is not None:
-                bad |= self._data == self.nodata
-            # Per cell: all four corners of the bilinear stencil starting here are valid data.
-            ok = ~bad
-            self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
         h, w = self._data.shape
         x = np.nan_to_num(x, nan=-1e9, posinf=-1e9, neginf=-1e9)  # non-finite -> outside, no cast warning
         y = np.nan_to_num(y, nan=-1e9, posinf=-1e9, neginf=-1e9)

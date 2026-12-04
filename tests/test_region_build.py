@@ -384,3 +384,43 @@ def test_part_and_samples_limits(town, flat_dem, tmp_path, monkeypatch):
     with pytest.raises(RegionError, match="more than the 100"):
         build_region(cfg, routes, str(tmp_path / "x"))
     assert not (tmp_path / "x").exists()
+
+
+def _holey_dem(path):
+    """300 m everywhere except a nodata block right under the fixture town's line."""
+    import rasterio
+    from rasterio.transform import from_origin
+    from conftest import LAT0, LON0
+    data = np.full((400, 400), 300.0, np.float32)
+    data[190:210, 195:205] = -9999.0  # LON0/LAT0 is pixel (200, 200); smaller than a z17 tile
+    with rasterio.open(path, "w", driver="GTiff", width=400, height=400, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001), nodata=-9999.0) as ds:
+        ds.write(data, 1)
+    return str(path)
+
+
+def test_elevation_model_fills_nodata_but_reports_it(tmp_path):
+    from conftest import LAT0, LON0
+    from omniabus_importer.elevation import ElevationModel
+    dem = ElevationModel(_holey_dem(tmp_path / "holey.tif"))
+    try:
+        assert dem.sample(LON0, LAT0)[0] == pytest.approx(300.0)
+        assert not dem.covered(LON0, LAT0)[0] and dem.covered(LON0 - 0.015, LAT0 + 0.015)[0]
+    finally:
+        dem.close()
+
+
+def test_nodata_under_roads_and_stops_is_filled_when_allowed(town, tmp_path):
+    dem = _holey_dem(tmp_path / "holey.tif")
+    routes = find_routes(town, "99")
+    tiles = region_tiles_for_routes(routes, Z, 0)
+    with pytest.raises(RegionError, match="covers only"):
+        build_region(RegionConfig("t", town, dem, tiles, geoid=0.0, samples=33), routes, str(tmp_path / "strict"))
+    out = tmp_path / "o"
+    build_region(RegionConfig("t", town, dem, tiles, geoid=0.0, samples=33, min_dem_coverage=0.0), routes, str(out))
+    m = json.loads((out / "manifest.json").read_text())
+    ys = []
+    for k in m["tiles"]:
+        meta = read_meta(out, k)
+        ys += [p[1] for r in meta["routes"] for p in r["points"]] + [s["position"][1] for s in meta["stops"]]
+    assert ys and all(280.0 < y < 310.0 for y in ys)  # ~300 m minus the curvature drop, never the -9999 marker
