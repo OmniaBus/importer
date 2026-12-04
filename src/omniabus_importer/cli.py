@@ -8,6 +8,7 @@ import sys
 from . import __version__, cli_catalogue, cli_cdn
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
+from .grid import TileId
 from .heightfield import HeightRangeError
 from .tile_build import (MAX_TILES, MAX_ZOOM, MIN_ZOOM, DemCoverageError, RegionConfig, RegionError, build_region,
                          region_tiles_for_routes)
@@ -62,7 +63,8 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         keys = [k.strip() for k in args.region_keys.split(",") if k.strip()] if args.region_keys is not None else None
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
-                           region_keys=keys, water_polygons=args.water_polygons)
+                           region_keys=keys, water_polygons=args.water_polygons,
+                           ground_tiles=args.ground_tile, ground_preview=args.ground_preview)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
@@ -72,6 +74,13 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         return 2
     print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")
     return 0
+
+
+def _tile_id(text: str) -> TileId:
+    try:
+        return TileId.parse(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _int_range(lo: int, hi: int):
@@ -135,6 +144,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--water-polygons", metavar="SHP",
                    help="sea: water-polygons-split-4326/water_polygons.shp from osmdata.openstreetmap.de (ODbL); "
                         "without it the region has no sea (lakes and rivers come from --pbf)")
+    p.add_argument("--ground-tile", type=_tile_id, action="append", default=[], metavar="Z/X/Y",
+                   help="pilot (ADR 0018 stage 2): also write the constrained ground part ground.bin for this tile "
+                        "(repeatable)")
+    p.add_argument("--ground-preview", action="store_true",
+                   help="debug: draw the --ground-tile tiles' reference ground mesh instead of their road meshes and "
+                        "sink their heightfield under it, so today's game shows the pilot")
     p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)

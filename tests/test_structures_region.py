@@ -187,3 +187,50 @@ def test_a_long_bridge_is_cut_at_tile_edges_with_shared_points_and_supports_once
     d = np.linalg.norm(sups[:, None, [0, 2]] - sups[None, :, [0, 2]], axis=2) + np.eye(len(sups)) * 1e9
     assert d.min() > 1.0, "every support appears once"
     assert sum(1 for d in pieces for s in d["supports"] if s[0] == st.ABUTMENT) == 2
+
+
+def test_ground_pilot_leaves_bridges_and_tunnels_to_structures(osm, tmp_path, hill_dem):
+    import json
+
+    import trimesh
+
+    from conftest import read_terrain
+    from omniabus_importer import ground_mesh as gm
+    from omniabus_importer.osm_routes import find_routes
+    from omniabus_importer.tile_build import region_tiles_for_routes
+    pbf = _scene(osm).write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    tiles = region_tiles_for_routes(find_routes(pbf, "99"), 16, 1)
+    log: list[str] = []
+    build_town_region(pbf, hill_dem, out, ground_tiles=tiles, ground_preview=True, progress=log.append)
+    man = json.loads((out / "manifest.json").read_text())
+    # The reference mesh of every pilot tile is closed.
+    import ast
+    stats = [ast.literal_eval(m.split(": ground ", 1)[1]) for m in log if ": ground {" in m]
+    assert len(stats) == len(tiles)
+    assert all(g["cracks"] == g["nonmanifold_edges"] == g["unmatched_vertices"] == 0 for g in stats)
+    worst, holes, elevated = 0.0, 0, 0
+    for key in man["tiles"]:
+        meta = read_meta(out, key)
+        part = gm.GroundPart.decode(read_part(out, key, "ground.bin"))
+        h = read_terrain(out, key, meta) + 3.0  # the preview sank the heightfield by 3 m
+        for f in part.faces:
+            holes += gm.CLASSES[f.cls] == "hole"
+            if gm.CLASSES[f.cls] not in gm.DECIDED:
+                continue
+            for r, hh in zip(f.rings, f.heights):
+                for (x, z), y in zip(part.xz[r] * gm.QUANT, hh * gm.QUANT):
+                    worst = max(worst, abs(y - bilinear_inside(h, meta["terrain"], x, z)))
+        names = trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry
+        elevated += sum(n.startswith("roads_elevated_") for n in names)
+        # Every road face of the tile is either ground (replaced by the ground mesh) or elevated.
+        assert not any(n.startswith("roads_") and n.split("_")[1] not in ("elevated", "ground") for n in names)
+    assert worst < 1.5, "a bridge deck or tunnel road leaked into the ground"
+    assert holes > 0, "the tunnel portals are holes of the ground"
+    assert elevated > 0, "the preview keeps the bridge surfaces"
+
+
+def bilinear_inside(h, grid, x, z):
+    from conftest import bilinear
+    n = (h.shape[0] - 1) * grid["spacing"]
+    return bilinear(h, grid, min(max(x, grid["min_x"]), grid["min_x"] + n), min(max(z, grid["min_z"]), grid["min_z"] + n))

@@ -1,0 +1,616 @@
+"""One constrained ground surface per tile (ADR 0018 stage 2 pilot): the part `ground.bin` and a
+reference mesher for it.
+
+The importer decides the ground of a tile as a planar ARRANGEMENT of faces in the tile frame:
+every point of the tile quad lies in exactly one face, and every face has a class.
+
+- Decided classes (`road`, `sidewalk`, `path`) carry an explicit height on every ring vertex,
+  taken from the stage-1 surfaces (the topmost road/sidewalk/path triangle there). Inside such a
+  face the mesher interpolates linearly over a constrained Delaunay triangulation of its rings
+  (no extra points), which reproduces the ribbons and junction planes.
+- Terrain classes (`ground`, the hard-ground classes of `surface.bin`, `rail` beds and `water`
+  beds) follow the heightfield: the mesher adds the heightfield samples (every `step`-th sample)
+  inside them. Their ring vertices shared with a decided face are pinned to that face's height
+  (so the ground meets the road edge exactly); the others carry HEIGHTFIELD.
+- `hole` faces (tunnel portals) are not meshed.
+
+Two faces that meet with different heights at a shared vertex (a kerb between road and
+sidewalk) get a vertical wall along the shared edge. Faces never cross a chunk line (multiples
+of CHUNK in the tile frame), so the game can mesh chunk by chunk.
+
+Only layer-0 ground enters: bridge decks and tunnel tubes stay with STRUCTURES.
+
+`mesh` is the reference for the game's C++ mesher. GEOS's constrained Delaunay triangulation
+takes no extra points, so it nodes every face outline together with the heightfield grid lines
+(one snap-rounded union on the millimetre lattice), triangulates the terrain pieces cell by
+cell and the decided faces (merged back from their pieces) by their rings. The game is free to
+use a CDT with the samples as points (ADR 0018 names artem-ogre/CDT) as long as it honours the
+same constraints and heights. Format and rules: docs/ground.md.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Polygon
+
+PART_VERSION = 1
+MAGIC = b"OBGD"
+QUANT = 1e-3  # m: vertex coordinates and heights are integer millimetres
+HEIGHTFIELD = -(2 ** 31)  # height sentinel: this vertex follows the heightfield
+CHUNK = 256.0  # m, faces are split at multiples of this in the tile frame
+CLASSES = ("ground", "road", "sidewalk", "path", "paved", "paving", "gravel", "sand", "rail", "water", "hole")
+DECIDED = frozenset({"road", "sidewalk", "path"})
+# Who wins where footprints overlap; area classes (surface.bin's) follow in their paint order.
+PRIORITY = ("hole", "road", "sidewalk", "path", "rail", "water")
+ENCODING = "ground-v1"
+MAX_RAW_SIZE = 64 * 1024 * 1024
+WALL = len(CLASSES)  # class index of the vertical walls in a mesh (not a face class)
+EPS_Y = 1e-3  # m, heights closer than this meet without a wall
+# Outline simplification: decided outlines keep their shape to 2 cm and a vertex at least every
+# 5 m (their heights are linear in between); terrain area outlines only change the material.
+SIMPLIFY_DECIDED = 0.02  # m
+MAX_EDGE_DECIDED = 5.0  # m
+SIMPLIFY_AREA = 0.25  # m
+BOUNDARY_TOL = 3.0  # mm: snap rounding moves points on the quad or a hole ring by up to ~1.4 mm
+
+
+@dataclass
+class Face:
+    cls: int  # index into CLASSES
+    rings: list[np.ndarray]  # vertex indices; outer ring first (positive shoelace area in x, z = clockwise
+    #                          seen from +y, since z points south), then holes (negative area)
+    heights: list[np.ndarray]  # int64 mm per ring vertex, or HEIGHTFIELD
+
+
+@dataclass
+class GroundPart:
+    """The decided arrangement of one tile (what `ground.bin` carries)."""
+
+    xz: np.ndarray  # (n, 2) int64 mm, tile frame
+    faces: list[Face] = field(default_factory=list)
+
+    def encode(self) -> bytes:
+        out = [MAGIC, struct.pack("<III", PART_VERSION, len(self.xz), len(self.faces)),
+               np.asarray(self.xz, "<i4").tobytes()]
+        for f in self.faces:
+            out.append(struct.pack("<BBH", f.cls, 0, len(f.rings)))
+            out.append(np.array([len(r) for r in f.rings], "<u4").tobytes())
+            for r, h in zip(f.rings, f.heights):
+                out.append(np.asarray(r, "<u4").tobytes())
+                out.append(np.asarray(h, "<i4").tobytes())
+        return b"".join(out)
+
+    @staticmethod
+    def decode(blob: bytes) -> GroundPart:
+        if len(blob) < 16:
+            raise ValueError("truncated ground part")
+        if blob[:4] != MAGIC:
+            raise ValueError("not a ground part")
+        version, nv, nf = struct.unpack_from("<III", blob, 4)
+        if version != PART_VERSION:
+            raise ValueError(f"ground part version {version} is not supported")
+        off = 16
+
+        def need(n: int) -> None:  # every count is checked against the bytes left before use
+            if off + n > len(blob):
+                raise ValueError("truncated ground part")
+
+        need(8 * nv)
+        xz = np.frombuffer(blob, "<i4", 2 * nv, off).reshape(-1, 2).astype(np.int64)
+        off += 8 * nv
+        faces = []
+        for _ in range(nf):
+            need(4)
+            cls, _, nr = struct.unpack_from("<BBH", blob, off)
+            off += 4
+            if cls >= len(CLASSES) or nr == 0:
+                raise ValueError(f"bad ground face (class {cls}, {nr} rings)")
+            need(4 * nr)
+            sizes = np.frombuffer(blob, "<u4", nr, off)
+            off += 4 * nr
+            rings, heights = [], []
+            for n in sizes.tolist():
+                need(8 * n)
+                r = np.frombuffer(blob, "<u4", n, off).astype(np.int64)
+                if n < 3 or r.max() >= nv:
+                    raise ValueError("bad ground ring (fewer than 3 vertices or an index out of range)")
+                rings.append(r)
+                off += 4 * n
+                heights.append(np.frombuffer(blob, "<i4", n, off).astype(np.int64))
+                off += 4 * n
+            if CLASSES[cls] in DECIDED and any(np.any(h == HEIGHTFIELD) for h in heights):
+                raise ValueError(f"ground face of class {CLASSES[cls]} with a heightfield height")
+            faces.append(Face(cls, rings, heights))
+        if off != len(blob):
+            raise ValueError("trailing bytes after the ground part")
+        return GroundPart(xz, faces)
+
+    def polygon(self, f: Face) -> Polygon:
+        c = self.xz * QUANT
+        return Polygon(c[f.rings[0]], [c[r] for r in f.rings[1:]])
+
+
+# --- the decided surfaces --------------------------------------------------------------------
+
+
+class Soup:
+    """Triangles (tile frame) of one decided class; height = the topmost triangle at a point."""
+
+    def __init__(self, verts: np.ndarray, faces: np.ndarray):
+        tri = np.asarray(verts, float)[np.asarray(faces, np.int64).reshape(-1, 3)]
+        e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+        area = e1[:, 0] * e2[:, 2] - e1[:, 2] * e2[:, 0]
+        self.tri = tri[np.abs(area) > 1e-6]  # vertical faces (kerbs) and slivers carry no surface
+        self.polys = shapely.polygons(self.tri[:, :, [0, 2]])
+        self.tree = shapely.STRtree(self.polys)
+
+    def footprint(self, grid_size: float = QUANT):
+        return shapely.union_all(self.polys, grid_size=grid_size) if len(self.polys) else Polygon()
+
+    def heights(self, pts: np.ndarray, nearest: bool = True) -> np.ndarray:
+        """Topmost surface height at the (n, 2) points; a point just outside every triangle
+        (rounding at the outline) takes the plane of the nearest one (`nearest`) or NaN."""
+        pts = np.asarray(pts, float).reshape(-1, 2)
+        out = np.full(len(pts), -np.inf)
+        if not len(pts) or not len(self.tri):
+            return np.full(len(pts), np.nan)
+        geoms = shapely.points(pts)
+        pi, ti = self.tree.query(geoms, predicate="intersects")
+        np.maximum.at(out, pi, _plane_at(self.tri[ti], pts[pi]))
+        miss = np.nonzero(~np.isfinite(out))[0]
+        if not nearest:
+            out[miss] = np.nan
+        elif len(miss):
+            mi, mt = self.tree.query_nearest(geoms[miss], all_matches=True)
+            np.maximum.at(out, miss[mi], _plane_at(self.tri[mt], pts[miss[mi]]))
+        return out
+
+
+def _plane_at(tri: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Height of each triangle's plane (k, 3, 3) at its point (k, 2) (barycentric, unclamped)."""
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    v0x, v0z = b[:, 0] - a[:, 0], b[:, 2] - a[:, 2]
+    v1x, v1z = c[:, 0] - a[:, 0], c[:, 2] - a[:, 2]
+    v2x, v2z = p[:, 0] - a[:, 0], p[:, 1] - a[:, 2]
+    den = v0x * v1z - v1x * v0z
+    den = np.where(np.abs(den) < 1e-12, 1e-12, den)
+    u = (v2x * v1z - v1x * v2z) / den
+    v = (v0x * v2z - v2x * v0z) / den
+    return a[:, 1] + u * (b[:, 1] - a[:, 1]) + v * (c[:, 1] - a[:, 1])
+
+
+# --- the arrangement -------------------------------------------------------------------------
+
+
+def _axis_lines(lo: float, hi: float, step: float) -> np.ndarray:
+    k0, k1 = math.floor(lo / step) + 1, math.ceil(hi / step) - 1
+    return np.arange(k0, k1 + 1) * step
+
+
+def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
+          holes: list[Polygon], chunk: float = CHUNK) -> GroundPart:
+    """The arrangement of the tile `quad` ((4, 2) corners, tile frame) from the decided `soups`
+    (class -> Soup), the terrain `areas` ((class, polygon); later ones win among themselves) and
+    the `holes`.
+
+    All outlines are noded together once (snap-rounded to the millimetre lattice), the faces
+    between them take the class of the highest-priority outline around them, and neighbouring
+    faces of one class (within one chunk) are merged again."""
+    quad_poly = shapely.set_precision(Polygon(quad), QUANT)
+    simple = [(c, shapely.simplify(p, SIMPLIFY_AREA)) for c, p in areas]
+    ranked: list[tuple[str, object]] = []
+    for cls in PRIORITY:
+        if cls == "hole":
+            ranked.append(("hole", shapely.union_all(holes, grid_size=QUANT) if holes else Polygon()))
+        elif cls in DECIDED:
+            if cls in soups:
+                fp = shapely.simplify(soups[cls].footprint(), SIMPLIFY_DECIDED)
+                ranked.append((cls, shapely.segmentize(fp, MAX_EDGE_DECIDED)))
+        else:
+            ranked += [(c, p) for c, p in simple if c == cls]
+    ranked += list(reversed([(c, p) for c, p in simple if c not in PRIORITY]))
+    polys, rank = [], []
+    for k, (cls, geom) in enumerate(ranked):
+        for p in shapely.get_parts(shapely.intersection(geom, quad_poly, grid_size=QUANT)):
+            if shapely.get_type_id(p) == 3 and p.area > 1e-6:
+                polys.append(p)
+                rank.append((k, CLASSES.index(cls)))
+    x0, z0, x1, z1 = quad_poly.bounds
+    lines = [quad_poly.exterior] + [g for p in polys for g in [p.exterior, *p.interiors]]
+    lines += [LineString([(x, z0 - 1), (x, z1 + 1)]) for x in _axis_lines(x0, x1, chunk)]
+    lines += [LineString([(x0 - 1, z), (x1 + 1, z)]) for z in _axis_lines(z0, z1, chunk)]
+    noded = shapely.union_all(lines, grid_size=QUANT)  # nodes every crossing, snap-rounded
+    faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
+    rep = shapely.point_on_surface(faces)
+    faces, rep = faces[shapely.within(rep, quad_poly)], rep[shapely.within(rep, quad_poly)]
+    best = np.full(len(faces), len(ranked))
+    cls_of = np.zeros(len(faces), np.int64)  # ground unless an outline holds the face
+    if polys:
+        fi, pi = shapely.STRtree(polys).query(rep, predicate="within")
+        for f, p in zip(fi, pi):
+            if rank[p][0] < best[f]:
+                best[f] = rank[p][0]
+                cls_of[f] = rank[p][1]
+    # Merge the faces of one class within one chunk (outlines of lower-ranked areas inside a
+    # road, for example, need not split it). Coverage union keeps every shared vertex.
+    cx = np.floor(shapely.get_x(rep) / chunk).astype(np.int64)
+    cz = np.floor(shapely.get_y(rep) / chunk).astype(np.int64)
+    merged, merged_cls = [], []
+    for key in sorted(set(zip(cls_of.tolist(), cx.tolist(), cz.tolist()))):
+        sel = (cls_of == key[0]) & (cx == key[1]) & (cz == key[2])
+        u = shapely.coverage_union_all(faces[sel]) if sel.sum() > 1 else faces[sel][0]
+        for p in shapely.get_parts(u):
+            if shapely.get_type_id(p) == 3:
+                merged.append(p)
+                merged_cls.append(key[0])
+    return _quantise(merged, np.array(merged_cls, np.int64), soups)
+
+
+def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup]) -> GroundPart:
+    """Faces with integer-mm vertices in canonical order, and their heights."""
+    rings_xy: list[tuple[int, list[np.ndarray]]] = []
+    for poly, c in zip(faces, cls_of):
+        rs = []
+        for k, ring in enumerate([poly.exterior, *poly.interiors]):
+            q = np.round(np.asarray(ring.coords)[:-1] / QUANT).astype(np.int64)
+            q = q[np.any(q != np.roll(q, 1, axis=0), axis=1)]  # points merged by the rounding
+            if len(q) < 3:
+                if k == 0:
+                    break
+                continue
+            area = _ring_area(q)
+            if area == 0:
+                if k == 0:
+                    break
+                continue
+            if (area > 0) != (k == 0):
+                q = q[::-1]
+            rs.append(q)
+        else:
+            rings_xy.append((int(c), rs))
+    allq = np.vstack([q for _, rs in rings_xy for q in rs]) if rings_xy else np.zeros((0, 2), np.int64)
+    xz, inverse = np.unique(allq, axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    # Heights: decided classes from their surfaces, terrain classes pinned where they touch one.
+    pos = 0
+    face_rings: list[tuple[int, list[np.ndarray]]] = []
+    for c, rs in rings_xy:
+        idx = []
+        for q in rs:
+            idx.append(inverse[pos:pos + len(q)])
+            pos += len(q)
+        face_rings.append((c, idx))
+    decided_h: dict[str, np.ndarray] = {}
+    pinned = np.full(len(xz), -np.inf)
+    for name in DECIDED:
+        users = sorted({int(v) for c, idx in face_rings if CLASSES[c] == name for r in idx for v in r})
+        if not users or name not in soups:
+            continue
+        h = np.full(len(xz), np.nan)
+        h[users] = soups[name].heights(xz[users] * QUANT)
+        decided_h[name] = h
+        np.fmax.at(pinned, users, h[users])
+    out = []
+    for c, idx in face_rings:
+        name = CLASSES[c]
+        rings, heights = [], []
+        for r in idx:
+            k = int(np.argmin(r))  # canonical start: the smallest vertex index
+            r = np.roll(r, -k)
+            if name in decided_h:
+                hm = np.round(decided_h[name][r] / QUANT).astype(np.int64)
+            else:
+                p = pinned[r]
+                hm = np.where(np.isfinite(p), np.round(np.where(np.isfinite(p), p, 0.0) / QUANT), HEIGHTFIELD)
+                hm = hm.astype(np.int64)
+            rings.append(r)
+            heights.append(hm)
+        hole_order = sorted(range(1, len(rings)), key=lambda i: int(rings[i][0]))
+        rings = [rings[0]] + [rings[i] for i in hole_order]
+        heights = [heights[0]] + [heights[i] for i in hole_order]
+        out.append(Face(c, rings, heights))
+    out.sort(key=lambda f: (int(f.rings[0][0]), f.cls))
+    return GroundPart(xz, out)
+
+
+def _ring_area(q: np.ndarray) -> int:
+    x, z = q[:, 0], q[:, 1]
+    return int(np.sum(x * np.roll(z, -1) - np.roll(x, -1) * z))
+
+
+# --- the reference mesher --------------------------------------------------------------------
+
+
+@dataclass
+class GroundMesh:
+    verts: np.ndarray  # (n, 3) tile frame
+    tris: np.ndarray  # (m, 3) facing +y (glTF winding, like tile_build's meshes); walls face the lower side
+    cls: np.ndarray  # (m,) class index; WALL for the vertical walls
+    stats: dict = field(default_factory=dict)
+
+
+def _pack(q) -> np.ndarray:
+    """One int64 key per integer-mm (x, z) point."""
+    q = np.asarray(q, np.int64)
+    return (q[..., 0] + 2 ** 30) * 2 ** 31 + (q[..., 1] + 2 ** 30)
+
+
+def mesh(part: GroundPart, terrain: Callable[[np.ndarray, np.ndarray], np.ndarray], grid_x: np.ndarray,
+         grid_z: np.ndarray) -> GroundMesh:
+    """Triangulate the arrangement: terrain faces cut along the heightfield grid lines `grid_x` /
+    `grid_z` (tile frame) with heights from `terrain(x, z)` except where the part pins them;
+    decided faces by their rings alone (plus the points where grid lines meet their outline, so
+    neighbours share every vertex). Vertical walls where neighbouring faces differ in height."""
+    stats = {"pieces": 0, "grid_cells": 0, "repaired_t_junctions": 0, "unmatched_vertices": 0}
+    if not part.faces:
+        return GroundMesh(np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.int64),
+                          {**stats, "cracks": 0, "nonmanifold_edges": 0, "walls": 0})
+    polys = np.array([part.polygon(f) for f in part.faces], dtype=object)
+    cls = np.array([f.cls for f in part.faces], np.int64)
+    decided = np.isin(cls, [CLASSES.index(c) for c in DECIDED])
+    hole = cls == CLASSES.index("hole")
+    # One noding of every face outline and the grid lines (the same snap rounding for all).
+    c = part.xz * QUANT
+    x0, z0 = c.min(axis=0)
+    x1, z1 = c.max(axis=0)
+    gx = np.asarray(grid_x, float)
+    gz = np.asarray(grid_z, float)
+    gx, gz = gx[(gx > x0) & (gx < x1)], gz[(gz > z0) & (gz < z1)]
+    lines = [LineString(np.vstack([c[r], c[r[:1]]])) for f in part.faces for r in f.rings]
+    lines += [LineString([(x, z0), (x, z1)]) for x in gx] + [LineString([(x0, z), (x1, z)]) for z in gz]
+    noded = shapely.union_all(lines, grid_size=QUANT)
+    pieces = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
+    rep = shapely.point_on_surface(pieces)
+    pi, fi = shapely.STRtree(polys).query(rep, predicate="within")
+    parent = np.full(len(pieces), -1)
+    parent[pi[::-1]] = fi[::-1]  # the first match wins (faces do not overlap)
+    ok = (parent >= 0)
+    ok[ok] &= ~hole[parent[ok]]
+    pieces, parent = pieces[ok], parent[ok]
+    stats["pieces"] = len(pieces)
+    # Decided faces: their pieces merged again (the outline keeps the grid crossings).
+    on_decided = decided[parent]
+    cdt_polys, cdt_face = [], []
+    for fidx in np.unique(parent[on_decided]):
+        sel = parent == fidx
+        u = shapely.coverage_union_all(pieces[sel]) if sel.sum() > 1 else pieces[sel][0]
+        for p in shapely.get_parts(u):
+            if shapely.get_type_id(p) == 3:
+                cdt_polys.append(p)
+                cdt_face.append(fidx)
+    # Terrain pieces: whole grid cells as two triangles, the rest by CDT.
+    tp, tf = pieces[~on_decided], parent[~on_decided]
+    n_coords = shapely.get_num_coordinates(tp)
+    b = shapely.bounds(tp)
+    rect = (n_coords == 5) & np.isclose(shapely.area(tp), (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1]), rtol=0, atol=1e-9)
+    stats["grid_cells"] = int(rect.sum())
+    cdt_polys += list(tp[~rect])
+    cdt_face += list(tf[~rect])
+    tris, faces_of = [], []
+    if rect.any():
+        q = np.round(shapely.get_coordinates(tp[rect]).reshape(-1, 5, 2)[:, :4] / QUANT).astype(np.int64)
+        tris += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
+        faces_of += [tf[rect], tf[rect]]
+    if cdt_polys:
+        coll = shapely.constrained_delaunay_triangles(np.array(cdt_polys, dtype=object))
+        parts, idx = shapely.get_parts(coll, return_index=True)
+        if len(parts):
+            tris.append(np.round(shapely.get_coordinates(parts).reshape(-1, 4, 2)[:, :3] / QUANT).astype(np.int64))
+            faces_of.append(np.asarray(cdt_face)[idx])
+    t = np.vstack(tris) if tris else np.zeros((0, 3, 2), np.int64)
+    f = np.concatenate(faces_of) if faces_of else np.zeros(0, np.int64)
+    area = (t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1])
+    t, f, area = t[area != 0], f[area != 0], area[area != 0]
+    t[area > 0] = t[area > 0][:, [0, 2, 1]]  # negative x/z area = facing +y (like tile_build's meshes)
+    h = _heights(part, t, f, decided, terrain, stats)
+    return _assemble(t, h, cls[f], part, stats)
+
+
+def _heights(part: GroundPart, t: np.ndarray, f: np.ndarray, decided: np.ndarray, terrain, stats: dict) -> np.ndarray:
+    """Height of every triangle corner: the face's own ring height; else linear along the face
+    edge it lies on, if that edge belongs to a decided face (a terrain edge elsewhere, e.g. a
+    chunk line between two roads, follows the terrain even with pinned ends); else the heightfield."""
+    ring: dict[tuple[int, int], float] = {}
+    ea, eb, eha, ehb, ef = [], [], [], [], []
+    decided_edges = set()
+    for k, face in enumerate(part.faces):
+        if decided[k]:
+            for r in face.rings:
+                pa, pb = _pack(part.xz[r]), _pack(part.xz[np.roll(r, -1)])
+                decided_edges.update(zip(np.minimum(pa, pb).tolist(), np.maximum(pa, pb).tolist()))
+    for k, face in enumerate(part.faces):
+        for r, hh in zip(face.rings, face.heights):
+            hm = np.where(hh == HEIGHTFIELD, np.nan, hh * QUANT)
+            for key, v in zip(_pack(part.xz[r]).tolist(), hm.tolist()):
+                ring[(k, key)] = v
+            ea.append(part.xz[r])
+            eb.append(part.xz[np.roll(r, -1)])
+            eha.append(hm)
+            ehb.append(np.roll(hm, -1))
+            ef.append(np.full(len(r), k))
+    keys = _pack(t).ravel()
+    ff = np.repeat(f, 3)
+    # Look up each distinct (face, point) once.
+    pairs = np.unique(np.column_stack([ff, keys]), axis=0, return_inverse=True)
+    uniq, inverse = pairs[0], pairs[1].ravel()
+    hu = np.full(len(uniq), np.nan)
+    in_ring = np.zeros(len(uniq), bool)
+    for i, (fk, key) in enumerate(uniq.tolist()):
+        v = ring.get((fk, key))
+        if v is not None:  # NaN = a ring vertex that follows the heightfield
+            in_ring[i] = True
+            hu[i] = v
+    rest = np.nonzero(~in_ring)[0]
+    if len(rest):
+        ea_, eb_ = np.vstack(ea).astype(float), np.vstack(eb).astype(float)
+        eha_, ehb_, ef_ = np.concatenate(eha), np.concatenate(ehb), np.concatenate(ef)
+        tree = shapely.STRtree(shapely.linestrings(np.stack([ea_, eb_], axis=1)))
+        pts = np.column_stack([(uniq[rest, 1] // 2 ** 31) - 2 ** 30, (uniq[rest, 1] % 2 ** 31) - 2 ** 30]).astype(float)
+        qi, ei = tree.query(shapely.points(pts), predicate="dwithin", distance=1.0)
+        same = ef_[ei] == uniq[rest[qi], 0]
+        qi, ei = qi[same], ei[same]
+        d = eb_[ei] - ea_[ei]
+        tt = np.clip(np.einsum("ij,ij->i", pts[qi] - ea_[ei], d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-18), 0, 1)
+        val = eha_[ei] + tt * (ehb_[ei] - eha_[ei])
+        ka, kb = _pack(ea_[ei].astype(np.int64)), _pack(eb_[ei].astype(np.int64))
+        linear = np.array([(min(x, y), max(x, y)) in decided_edges for x, y in zip(ka.tolist(), kb.tolist())], bool)
+        val = np.where(linear, val, np.nan)  # NaN: the heightfield
+        matched = np.zeros(len(rest), bool)
+        order = np.argsort(qi, kind="stable")[::-1]  # the first edge found wins
+        hu[rest[qi[order]]] = val[order]
+        matched[qi] = True
+        lost = rest[~matched & decided[uniq[rest, 0]]]
+        stats["unmatched_vertices"] = int(len(lost))
+    h = hu[inverse].reshape(-1, 3)
+    need = np.isnan(h)
+    if need.any():
+        p = t[need] * QUANT
+        h[need] = np.asarray(terrain(p[:, 0], p[:, 1]), float)
+    return h
+
+
+def _assemble(t: np.ndarray, h: np.ndarray, tcls: np.ndarray, part: GroundPart, stats: dict) -> GroundMesh:
+    """Shared vertices, T-junction repair, vertical walls where neighbours differ in height, and
+    the crack count (edges with one triangle that are not on the quad or a hole)."""
+    boundary = _Boundary(part)
+    t, h, tcls = _repair_t_junctions(t, h, tcls, boundary, stats)
+    p = _pack(t)
+    a, b = p, np.roll(p, -1, axis=1)
+    ha, hb = h, np.roll(h, -1, axis=1)
+    swap = a > b
+    lo, hi = np.where(swap, b, a).ravel(), np.where(swap, a, b).ravel()
+    hlo, hhi = np.where(swap, hb, ha).ravel(), np.where(swap, ha, hb).ravel()
+    tri_of = np.repeat(np.arange(len(t)), 3)
+    _, inverse, counts = np.unique(np.column_stack([lo, hi]), axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.ravel()
+    order = np.argsort(inverse, kind="stable")
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    lonely = order[starts[counts == 1]]
+    mids = (_unpack(lo[lonely]) + _unpack(hi[lonely])) / 2
+    stats["cracks"] = int((~boundary.contains(mids)).sum()) if len(lonely) else 0
+    stats["nonmanifold_edges"] = int((counts > 2).sum())
+    two = starts[counts == 2]
+    e0, e1 = order[two], order[two + 1]
+    differ = (np.abs(hlo[e0] - hlo[e1]) > EPS_Y) | (np.abs(hhi[e0] - hhi[e1]) > EPS_Y)
+    e0, e1 = e0[differ], e1[differ]
+    stats["walls"] = int(len(e0))
+    # Vertices: (x, z, y in mm) rows; the walls add their top and bottom corners.
+    rows = np.column_stack([t.reshape(-1, 2), np.round(h.ravel() / QUANT).astype(np.int64)])
+    wall_rows = []
+    wall_faces = []
+    if len(e0):
+        la, lb = _unpack(lo[e0]), _unpack(hi[e0])
+        top_a, bot_a = np.maximum(hlo[e0], hlo[e1]), np.minimum(hlo[e0], hlo[e1])
+        top_b, bot_b = np.maximum(hhi[e0], hhi[e1]), np.minimum(hhi[e0], hhi[e1])
+        low_tri = np.where(hlo[e0] + hhi[e0] < hlo[e1] + hhi[e1], tri_of[e0], tri_of[e1])
+        cen = t[low_tri].mean(axis=1)
+        d = (lb - la).astype(float)
+        side = d[:, 0] * (cen[:, 1] - la[:, 1]) - d[:, 1] * (cen[:, 0] - la[:, 0])
+        n = len(e0)
+        corners = np.stack([np.column_stack([la, np.round(bot_a / QUANT)]), np.column_stack([lb, np.round(bot_b / QUANT)]),
+                            np.column_stack([lb, np.round(top_b / QUANT)]), np.column_stack([la, np.round(top_a / QUANT)])],
+                           axis=1).astype(np.int64)  # bottom a, bottom b, top b, top a
+        # Seen from the low side the quad must run counter-clockwise.
+        corners[side < 0] = corners[side < 0][:, [1, 0, 3, 2]]
+        wall_rows.append(corners.reshape(-1, 3))
+        base = len(rows) + np.arange(n)[:, None] * 4
+        wall_faces = np.vstack([np.hstack([base, base + 1, base + 2]), np.hstack([base, base + 2, base + 3])])
+    allrows = np.vstack([rows] + wall_rows)
+    uniq, inv = np.unique(allrows, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    faces = inv[np.arange(len(rows)).reshape(-1, 3)]
+    fcls = tcls
+    if len(e0):
+        wf = inv[wall_faces]
+        good = (wf[:, 0] != wf[:, 1]) & (wf[:, 1] != wf[:, 2]) & (wf[:, 0] != wf[:, 2])
+        faces = np.vstack([faces, wf[good]])
+        fcls = np.concatenate([tcls, np.full(int(good.sum()), WALL)])
+    verts = np.column_stack([uniq[:, 0] * QUANT, uniq[:, 2] * QUANT, uniq[:, 1] * QUANT])
+    return GroundMesh(verts, faces.astype(np.int64), fcls.astype(np.int64), stats)
+
+
+def _unpack(k: np.ndarray) -> np.ndarray:
+    k = np.asarray(k, np.int64)
+    return np.column_stack([k // 2 ** 31 - 2 ** 30, k % 2 ** 31 - 2 ** 30])
+
+
+class _Boundary:
+    """Where an edge may have a triangle on one side only: on the tile quad's outline (the hull
+    of the arrangement) or on a hole's ring (within BOUNDARY_TOL; coordinates in mm)."""
+
+    def __init__(self, part: GroundPart):
+        lines = []
+        if len(part.xz) >= 3:
+            hull = shapely.convex_hull(shapely.multipoints(part.xz.astype(float)))
+            if hull.geom_type == "Polygon":
+                lines.append(hull.exterior)
+        for f in part.faces:
+            if CLASSES[f.cls] == "hole":
+                lines += [LineString(np.vstack([part.xz[r], part.xz[r[:1]]]).astype(float)) for r in f.rings]
+        self.lines = shapely.union_all(lines) if lines else None
+
+    def contains(self, mids: np.ndarray) -> np.ndarray:
+        if self.lines is None or not len(mids):
+            return np.zeros(len(mids), bool)
+        return shapely.distance(self.lines, shapely.points(np.asarray(mids, float))) <= BOUNDARY_TOL
+
+
+def _repair_t_junctions(t: np.ndarray, h: np.ndarray, c: np.ndarray, boundary: _Boundary, stats: dict):
+    """Split triangles whose edge passes through another triangle's vertex (a T-junction left by
+    rounding): the vertex gets this triangle's interpolated height."""
+    p = _pack(t)
+    a, b = p, np.roll(p, -1, axis=1)
+    lo, hi = np.minimum(a, b).ravel(), np.maximum(a, b).ravel()
+    _, inverse, counts = np.unique(np.column_stack([lo, hi]), axis=0, return_inverse=True, return_counts=True)
+    lone = counts[inverse.ravel()] == 1
+    if lone.any():
+        mids = (_unpack(lo[lone]) + _unpack(hi[lone])) / 2
+        idx = np.nonzero(lone)[0]
+        lone[idx[boundary.contains(mids)]] = False
+    if not lone.any():
+        return t, h, c
+    lone = lone.reshape(-1, 3)
+    pts = np.unique(np.vstack([_unpack(lo.reshape(-1, 3)[lone]), _unpack(hi.reshape(-1, 3)[lone])]), axis=0)
+    tree = shapely.STRtree(shapely.points(pts.astype(float)))
+    keep = ~lone.any(axis=1)
+    out_t, out_h, out_c = [t[keep]], [h[keep]], [c[keep]]
+    for k in np.nonzero(~keep)[0]:
+        for tt, hh in _split(t[k], h[k], tuple(lone[k]), pts, tree, stats, 0):
+            out_t.append(tt[None])
+            out_h.append(hh[None])
+            out_c.append(c[k:k + 1])
+    return np.vstack(out_t), np.vstack(out_h), np.concatenate(out_c)
+
+
+def _split(t: np.ndarray, h: np.ndarray, check, pts: np.ndarray, tree, stats: dict, depth: int) -> list:
+    """Split `t` at every lattice point in `pts` that lies on one of its edges flagged in `check`
+    (the edges with one triangle; after a split, the parts of those edges)."""
+    if depth > 16:
+        return [(t, h)]
+    for i in range(3):
+        if not check[i]:
+            continue
+        a, b = t[i], t[(i + 1) % 3]
+        d = (b - a).astype(float)
+        dd = float(np.dot(d, d))
+        if dd == 0:
+            continue
+        for q in pts[tree.query(LineString([a.astype(float), b.astype(float)]), predicate="dwithin", distance=0.75)]:
+            s = float(np.dot(q - a, d) / dd)
+            if 1e-9 < s < 1 - 1e-9 and abs(d[0] * (q[1] - a[1]) - d[1] * (q[0] - a[0])) <= 0.75 * math.sqrt(dd):
+                j, k = (i + 1) % 3, (i + 2) % 3
+                hq = h[i] + s * (h[j] - h[i])
+                stats["repaired_t_junctions"] += 1
+                # Halves (t[i], q, t[k]) and (q, t[j], t[k]): the split edge's parts stay checked,
+                # the new inner edge q-t[k] is not, the other edges keep their flags.
+                return (_split(np.array([t[i], q, t[k]]), np.array([h[i], hq, h[k]]), (True, False, check[k]), pts,
+                               tree, stats, depth + 1) +
+                        _split(np.array([q, t[j], t[k]]), np.array([hq, h[j], h[k]]), (True, check[j], False), pts,
+                               tree, stats, depth + 1))
+    return [(t, h)]
