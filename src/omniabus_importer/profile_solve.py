@@ -204,16 +204,29 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
                     has_data[k] = True  # a deck end no other way reaches: its abutment
     left = np.column_stack([dirs[:, 1], -dirs[:, 0]])
     samples = [terrain.sample(q[:, 0], q[:, 1]) for q in (pos, pos + left * half[:, None], pos - left * half[:, None])]
-    z = np.median(np.vstack(samples), axis=0) + lift
+    with np.errstate(all="ignore"):
+        z = np.nanmedian(np.vstack(samples), axis=0) + lift  # (all-NaN columns warn: handled below)
     bad = ~np.isfinite(z)  # no terrain there: such points follow the smoothness only
     has_data &= ~bad
-    z[bad] = 0.0
     # A bare-earth model has no bridge decks: under every unmapped culvert or underpass the road
     # would dive into the gap. A morphological closing over the road graph (dilate, then erode,
     # `GAP_HOPS` support points each way) fills such narrow dips and keeps everything wider.
     edges = np.vstack([np.column_stack([sl[:-1], sl[1:]]) for wi, sl in enumerate(slots) if len(sl) > 1 and not deck[wi]]
                       or [np.zeros((0, 2), int)])
-    edges = edges[~bad[edges].any(axis=1)]
+    if bad.any():  # placeholder heights from the nearest points with terrain (for ranges and walls)
+        z[bad] = np.nan
+        for _ in range(len(z)):
+            todo = np.isnan(z)
+            if not todo.any():
+                break
+            vals = np.full(n, np.nan)
+            for a, b in ((edges[:, 0], edges[:, 1]), (edges[:, 1], edges[:, 0])):
+                ok = todo[a] & ~np.isnan(z[b])
+                vals[a[ok]] = z[b[ok]]
+            if np.isnan(vals[todo]).all():
+                break
+            z[todo] = vals[todo]
+        z[np.isnan(z)] = np.nanmedian(z) if np.isfinite(z).any() else lift
     both = np.vstack([edges, edges[:, ::-1]])
     for op in (np.maximum, np.minimum):
         for _ in range(GAP_HOPS):
@@ -586,8 +599,8 @@ def fade_along(dist: np.ndarray, length: float, ends: list[tuple[float, float, i
             t = d - dist
         lo, hi = min(d, node), max(d, node)
         inside = (dist >= lo - 1e-9) & (dist <= hi + 1e-9) & (t < 0)
-        if sign < 0:  # the node itself belongs to the forward arm (a road through counts once)
-            inside &= np.abs(dist - node) > 1e-9
+        if sign < 0 and any(s2 > 0 and abs(n2 - node) < 1e-9 for _, _, s2, n2 in ends):
+            inside &= np.abs(dist - node) > 1e-9  # a road through: its node counts once (forward arm)
         out += np.where(inside, b, b * np.clip(1.0 - t / run, 0.0, 1.0) * (t >= 0))
     return out
 

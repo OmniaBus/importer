@@ -226,3 +226,32 @@ def test_terrain_without_data_does_not_poison_the_network():
     y = np.array([net.height[s] for s in ways[0].sid])
     assert np.all(np.isfinite(y))
     assert np.abs(y[np.abs(ways[0].sxz[:, 0]) > 20] - (0.01 * ways[0].sxz[np.abs(ways[0].sxz[:, 0]) > 20, 0] + 0.1)).max() < 0.1
+
+
+def test_fade_keeps_the_node_of_a_road_ending_at_a_junction():
+    # A line ending at the junction node (backward arm only): its node keeps the value.
+    v = fade_along(np.array([95.0, 99.9, 100.0]), 100.0, [(94.0, 0.05, -1, 100.0)], [(94.0, 100.0)])
+    assert np.allclose(v, 0.05)
+
+
+def test_missing_terrain_takes_its_neighbours_height_not_zero():
+    def holey(x, z):
+        h = 300.0 + 0.01 * x
+        return np.where((np.abs(x) < 5) & (np.abs(z) < 2), np.nan, h)
+    road = (1, [1, 2], [[-150, 0], [150, 0]], RESIDENTIAL)
+    net, ways, _ = _network(_terrain(holey), [road], junctions=False)
+    y = np.array([net.height[s] for s in ways[0].sid])
+    assert np.all(np.abs(y - (300.1 + 0.01 * ways[0].sxz[:, 0])) < 0.1)
+    assert np.isnan(net.deviation).sum() <= 4  # only the points over the hole
+
+
+def test_banked_carve_strips_stay_below_the_tilted_road_without_a_deep_trench():
+    from omniabus_importer.tile_build import _banked_carve, _centreline_from
+    pts = np.column_stack([np.linspace(0, 20, 11), np.zeros(11)])
+    c = _centreline_from(pts, np.full(11, 10.0), np.full(11, 0.06))
+    strips = _banked_carve(c, 4.0)
+    assert [float(np.mean(y)) for _, y, _ in strips] == sorted(float(np.mean(y)) for _, y, _ in strips)
+    for p, y, half in strips:
+        o = float((p[0] - pts[0]) @ c.left[0])  # strip centre offset
+        assert np.all(y <= 10.0 + 0.06 * (o - half) + 1e-9)  # never above the road over the strip
+        assert np.all(y >= 10.0 + 0.06 * (o - half) - 1e-9)

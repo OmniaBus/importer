@@ -273,6 +273,21 @@ def _centreline_from(p: np.ndarray, y: np.ndarray, bank: np.ndarray | None = Non
     return Centreline(p, left, y, dist, bank)
 
 
+BANK_CARVE_STRIPS = 4
+
+
+def _banked_carve(c: Centreline, half: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Carve lines (points, heights, half width) for a road whose cross-section tilts (`c.bank`):
+    lateral strips, each at the lower of its two edges, lowest first (`carve` keeps the first
+    line at full weight), so the ground stays below the road without a deep trench beside it."""
+    out = []
+    w = 2 * half / BANK_CARVE_STRIPS
+    for k in range(BANK_CARVE_STRIPS):
+        o0, o1 = -half + k * w, -half + (k + 1) * w
+        out.append((c.p + c.left * ((o0 + o1) / 2), np.minimum(c.at_offset(o0), c.at_offset(o1)), w / 2))
+    return sorted(out, key=lambda line: float(np.mean(line[1])))
+
+
 def _strip(c: Centreline, o1: float, o2: float, dy: float = 0.0, mask: np.ndarray | None = None):
     """Horizontal band between lateral offsets o1 < o2 (left positive), facing up.
 
@@ -1487,10 +1502,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         ends = bank_ends.get(li)
         return None if not ends else fade_along(dist, lines[li].length, ends, layout.cuts.get(li, []))
 
-    # Tilted road ends: the ground goes below the lower edge.
-    carve_lines = [(ln.pts, ln.ys - np.abs(b) * ln.prof.total_half_width if (b := bank(li, ln.dist)) is not None
-                    else ln.ys, profiles[li][0].half_width) for li, ln in enumerate(lines) if not ln.bridge] + \
-        layout.carve_lines()
+    carve_lines = []
+    for li, ln in enumerate(lines):
+        if ln.bridge:
+            continue
+        b = bank(li, ln.dist)
+        if b is None:
+            carve_lines.append((ln.pts, ln.ys, profiles[li][0].half_width))
+        else:  # a tilted road end: carved in lateral strips, each below its own lower edge
+            carve_lines += _banked_carve(_centreline_from(ln.pts, ln.ys, b), profiles[li][0].half_width)
+    carve_lines += layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
     # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).
