@@ -239,7 +239,8 @@ def test_build_tile_ground_gathers_paths_areas_and_holes():
              ("gravel", Polygon([(-20, 30), (-10, 30), (-10, 40), (-20, 40), (-20, 30), (-25, 30)]))]  # spike
     holes = [np.array([[-40, -40], [-30, -40], [-30, -30], [-40, -30]], float), np.array([[900, 900], [901, 900], [901, 901]]),
              np.array([[-40, 30], [-30, 30], [-30, 40], [-40, 40], [-40, 30], [-45, 30]], float)]  # spike: a line part
-    g = ground_tile.build_tile_ground(tile, Polygon(QUAD), 0.0, {"road": road, "sidewalk": far}, (path_v, path_f, lift),
+    surfaces = {"road": (*road, np.ones(len(road[1]), bool)), "sidewalk": (*far, np.ones(1, bool))}
+    g = ground_tile.build_tile_ground(tile, Polygon(QUAD), 0.0, surfaces, (path_v, path_f, lift),
                                       areas, holes)
     names = {gm.CLASSES[f.cls] for f in g.part.faces}
     assert {"road", "path", "paved", "hole", "ground"} <= names
@@ -326,3 +327,21 @@ def test_near_keeps_big_triangles_reaching_into_the_tile():
     v = np.array([[-20, 0, -20], [-20, 0, 20], [2, 0, 0], [500, 0, 500], [501, 0, 500], [500, 0, 501]], float)
     f = np.array([[0, 1, 2], [3, 4, 5]])
     assert ground_tile._near(v, f, box(0, 0, 100, 100)).tolist() == [True, False]
+
+
+def test_not_ground_takes_elevated_parts_and_faces_off_the_terrain():
+    from types import SimpleNamespace
+
+    from omniabus_importer.tile_build import Terrain
+    axis = np.arange(-60, 60.01, 1.6)
+    gx, gz = np.meshgrid(axis, axis)
+    tile = SimpleNamespace(from_w=np.eye(4), terrain=Terrain(plane(gx, gz), 1.6, -60.0, -60.0))
+    v = np.array([[x, plane(x, z) + dy, z] for dy in (0.1, 3.0, 0.1) for x, z in ((0, 0), (5, 0), (0, 5))], float)
+    f = np.arange(9).reshape(3, 3)
+    ng = ground_tile.not_ground(tile, v, f, np.array([False, False, True]), Polygon(QUAD))
+    assert ng.tolist() == [False, True, True]  # on the ground / 3 m up (a cap at a bridge) / a bridge part
+
+
+def test_decode_rejects_a_truncated_header():
+    with pytest.raises(ValueError, match="truncated"):
+        gm.GroundPart.decode(b"OBGD\x01\x00")

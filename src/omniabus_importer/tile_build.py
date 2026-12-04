@@ -1457,11 +1457,9 @@ def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mesh
     """The ground pilot's inputs (working frame), shared by every pilot tile (ground_tile)."""
     if not cfg.ground_tiles:
         return ()
-    surfaces = {}
-    for name, bucket in (("road", carriageway), ("sidewalk", sidewalks)):
-        kept = _MeshBucket()
-        kept.parts = [p for k, p in enumerate(bucket.parts) if k not in elevated[name + "s"]]
-        surfaces[name] = _bucket_arrays(kept)
+    # The same arrays as the tile meshes (_bucket_arrays), with the faces of the bridge/tunnel parts.
+    surfaces = {name: (*_bucket_arrays(bucket), _part_faces(bucket, elevated[name + "s"]))
+                for name, bucket in (("road", carriageway), ("sidewalk", sidewalks))}
     # Grass paints count too: a park painted over a paved landuse is ground again.
     areas = [("ground" if c == 0 else SURFACE_PALETTE[c], p) for c, p in zip(surface_paints.classes, surface_paints.polys)]
     areas = [("rail", rail_bed)] * (rail_bed is not None) + [("water", p) for p in water_polys] + areas
@@ -1909,8 +1907,24 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
               "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
     for ti, t in enumerate(tiles):
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
+        ground, not_ground = None, {}
+        if t.id in cfg.ground_tiles:
+            # Faces that are not ground (bridges, tunnels, and what lies off the terrain next to
+            # them) stay meshes of their own, *_elevated_*, on a ground tile (docs/ground.md).
+            for name, _, v, f, _, _ in buckets:
+                if name in elevated:
+                    not_ground[name] = ground_tile.not_ground(t, v, f, _part_faces(bucket_of[name], elevated[name]),
+                                                              quads_w[ti])
+            surfaces, *rest = ground_inputs
+            surfaces = {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in surfaces.items()}
+            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest)
+            say(f"tile {t.id}: ground {ground.stats}")
         for name, rgba, v, f, alpha, own in buckets:
             sel = own == ti
+            if name in not_ground:
+                used, nf, _ = _select(v, f, sel & not_ground[name])
+                _chunk(f"{name}_elevated", apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
+                sel = sel & ~not_ground[name]
             if name == "sidewalks" and len(pf):
                 # Paths: drape each cross-section (vertex pairs 2k, 2k+1) flat onto this tile's terrain.
                 used, nf, _ = _select(pv, pf, p_owner == ti)
@@ -1928,24 +1942,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             used, nf, _ = _select(v, f, sel)
             _chunk(name, apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
         n_buildings = _building_chunks(b_by_owner.get(ti, []), t, cfg.chunk_size, nodes)
-        ground = None
-        if t.id in cfg.ground_tiles:
-            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, *ground_inputs)
-            say(f"tile {t.id}: ground {ground.stats}")
-            if cfg.ground_preview:
-                for key in [k for k in nodes if k.startswith(("roads_", "sidewalks_", "kerbs_"))]:
-                    del nodes[key]
-                # Bridges and tunnels are not ground: they keep their own surfaces.
-                for name, rgba, v, f, alpha, own in buckets:
-                    if name in elevated:
-                        used, nf, _ = _select(v, f, (own == ti) & _part_faces(bucket_of[name], elevated[name]))
-                        _chunk(f"{name}_elevated", apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
-                def cover_at(v, t=t):
-                    w = apply(t.to_w, np.asarray(v, float))
-                    return [GROUND_PALETTE[k] for k in rasterize_ground(ground_areas, w[:, 0:1], w[:, 2:3]).ravel()]
-                nodes.update(ground_tile.preview_nodes(ground.mesh, cfg.chunk_size, _chunk, cover_at))
-                q, t.offset, t.step = heightfield.encode(t.terrain.h - ground_tile.PREVIEW_DROP)
-                t.stats["terrain"] = heightfield.residual_bytes(q)
+        if ground is not None and cfg.ground_preview:
+            # The ground replaces the regular road/sidewalk/kerb meshes; *_elevated_* stay.
+            for key in [k for k in nodes if k.split("_")[0] in elevated and k.split("_")[1] != "elevated"]:
+                del nodes[key]
+            def cover_at(v, t=t):
+                w = apply(t.to_w, np.asarray(v, float))
+                return [GROUND_PALETTE[k] for k in rasterize_ground(ground_areas, w[:, 0:1], w[:, 2:3]).ravel()]
+            nodes.update(ground_tile.preview_nodes(ground.mesh, cfg.chunk_size, _chunk, cover_at))
+            q, t.offset, t.step = heightfield.encode(t.terrain.h - ground_tile.PREVIEW_DROP)
+            t.stats["terrain"] = heightfield.residual_bytes(q)
         if nodes:
             scene = trimesh.Scene()
             for key in sorted(nodes):

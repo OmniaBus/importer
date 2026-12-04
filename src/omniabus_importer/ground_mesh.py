@@ -88,6 +88,8 @@ class GroundPart:
 
     @staticmethod
     def decode(blob: bytes) -> GroundPart:
+        if len(blob) < 16:
+            raise ValueError("truncated ground part")
         if blob[:4] != MAGIC:
             raise ValueError("not a ground part")
         version, nv, nf = struct.unpack_from("<III", blob, 4)

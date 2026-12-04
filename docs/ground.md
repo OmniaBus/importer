@@ -88,8 +88,11 @@ sidewalk, path), or trailing bytes (`GroundPart.decode` does).
    structures.bin).
 4. The same triangles are the collision of the tile (per chunk near the bus); the heightfield
    collision and terrain meshes of that tile are not built, nor the `roads_*`, `sidewalks_*`
-   and `kerbs_*` nodes of meshes.glb (they stay in the file for older games). Markings,
-   buildings, objects etc. are unchanged.
+   and `kerbs_*` nodes of meshes.glb (they stay in the file for older games) — **except** the
+   `*_elevated_*` nodes: on a ground tile the importer moves every road/sidewalk/kerb face that
+   is not layer-0 ground (bridges, tunnels, and junction surfaces off the terrain next to them)
+   into `roads_elevated_*`, `sidewalks_elevated_*`, `kerbs_elevated_*`, and those are still drawn
+   and collided. Markings, buildings, objects etc. are unchanged.
 5. CDT: deterministic for the fixed input order with exact predicates; ADR 0018 names
    artem-ogre/CDT (header-only C++, MPL-2.0). No extra points on decided faces, no FMA.
 6. LOD (pilot: LOD 0 only, 4.8 m = every 3rd sample). Proposal for stage 3: LOD 1/2 take every

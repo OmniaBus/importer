@@ -76,30 +76,38 @@ def _near(verts_w: np.ndarray, faces: np.ndarray, quad_w: Polygon) -> np.ndarray
     return (hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 2] >= z0) & (lo[:, 2] <= z1)
 
 
-def build_tile_ground(tile, quad_w: Polygon, h_ref: float, surfaces: dict[str, tuple[np.ndarray, np.ndarray]],
+def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarray, quad_w: Polygon) -> np.ndarray:
+    """Faces (of a road/sidewalk/kerb bucket, working frame) that are not layer-0 ground near the
+    tile: the bridge/tunnel parts (`elevated`), and near the tile everything farther than LAYER0
+    from the carved terrain (junction surfaces and caps at bridge and tunnel nodes are not marked
+    as elevated; the carve keeps every ground road within a few decimetres of the terrain)."""
+    out = np.asarray(elevated, bool).copy()
+    near = _near(verts_w, faces, quad_w) & ~out
+    if near.any():
+        c = apply(tile.from_w, verts_w[faces[near]].mean(axis=1))
+        out[np.nonzero(near)[0]] = np.abs(c[:, 1] - tile.terrain.sample(c[:, 0], c[:, 2])) >= LAYER0
+    return out
+
+
+def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
+                      surfaces: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
                       paths: tuple[np.ndarray, np.ndarray, np.ndarray], areas_w: list[tuple[str, Polygon]],
                       holes_w: list[np.ndarray], step: int = 3) -> TileGround:
     """The ground part and its reference mesh for `tile` (a tile_build._Tile with its final,
     quantised terrain).
 
-    surfaces: class -> (vertices, faces) in the working frame (layer-0 ground only);
+    surfaces: class -> (vertices, faces, ground) in the working frame; `ground` selects the
+    layer-0 ground faces (see not_ground);
     paths: (vertices, faces, lift) in the working frame, draped here onto the tile's terrain the
     way the regular path meshes are (cross-section vertex pairs 2k, 2k+1);
     areas_w: (class, polygon) in the working frame, later ones win; holes_w: (n, 2) rings."""
     t0 = time.perf_counter()
     terrain = tile.terrain
     soups = {}
-    for name, (v, f) in surfaces.items():
-        sel = _near(v, f, quad_w)
-        if not sel.any():
-            continue
-        vt = apply(tile.from_w, v)
-        # Layer 0 only: junction surfaces and caps at bridge and tunnel nodes are not marked as
-        # elevated; the carve keeps every ground road within a few decimetres of the terrain.
-        c = vt[f[sel]].mean(axis=1)
-        sel[sel] = np.abs(c[:, 1] - terrain.sample(c[:, 0], c[:, 2])) < LAYER0
+    for name, (v, f, keep) in surfaces.items():
+        sel = _near(v, f, quad_w) & keep
         if sel.any():
-            soups[name] = gm.Soup(vt, f[sel])
+            soups[name] = gm.Soup(apply(tile.from_w, v), f[sel])
     pv, pf, lift = paths
     sel = _near(pv, pf, quad_w)
     if sel.any():

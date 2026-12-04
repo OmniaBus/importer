@@ -217,6 +217,8 @@ def test_ground_pilot_leaves_bridges_and_tunnels_to_structures(osm, tmp_path, hi
                     worst = max(worst, abs(y - bilinear_inside(h, meta["terrain"], x, z)))
         names = trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry
         elevated += sum(n.startswith("roads_elevated_") for n in names)
+        # Every road face of the tile is either ground (replaced by the ground mesh) or elevated.
+        assert not any(n.startswith("roads_") and n.split("_")[1] not in ("elevated", "ground") for n in names)
     assert worst < 1.5, "a bridge deck or tunnel road leaked into the ground"
     assert holes > 0, "the tunnel portals are holes of the ground"
     assert elevated > 0, "the preview keeps the bridge surfaces"
