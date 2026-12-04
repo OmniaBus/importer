@@ -56,11 +56,6 @@ TRACK_SPACING = {RAIL: 4.0, LIGHT_RAIL: 3.2, TRAM: 3.0, NARROW_GAUGE: 3.0, SUBWA
 EMBED_TOLERANCE = 1.0  # m beyond the carriageway edge that still counts as in the road (mapping offsets)
 STREET_MARGIN = 2.5  # m beyond a road's sidewalks: a tram there runs in the street (paved, not ballast)
 PATH_MARGIN = 1.0  # m beyond a footway/pedestrian street: a tram on it is paved
-# Tunnels (coordinator rule, shared with the structures module): tube floor = formation =
-# min(straight between the portals, terrain - clear height - cover), grade-limited with ramps.
-TUNNEL_COVER = 1.5  # m of ground above the crown
-TUNNEL_CLEAR_HEIGHT = {"rail": 6.5, "tram": 5.0}  # m, tube floor (formation) to crown
-TUNNEL_MAX_GRADE = {"rail": 0.025, "tram": 0.06}  # tram/light rail vs heavy rail
 GROUND_ROAD_TOLERANCE = 1.5  # m, a ground track only rides on road surfaces this close to the terrain
 BRIDGE_ROAD_CLEARANCE = 1.5  # m, a bridge track only rides on road decks this high above the terrain
 
@@ -280,6 +275,7 @@ class RoadRef:
     half_width: float  # carriageway
     bridge: bool
     corridor: float = 0.0  # half width with sidewalks (0: same as the carriageway)
+    tunnel: bool = False
 
 
 @dataclass
@@ -428,7 +424,7 @@ class _RoadIndex:
         self.polys = [ln.buffer(r.half_width + EMBED_TOLERANCE, cap_style="flat") for ln, r in zip(self.lines, self.roads)]
         self.tree = shapely.STRtree(self.polys) if self.polys else None
         streets = [ln.buffer(max(r.corridor, r.half_width) + STREET_MARGIN) for ln, r in zip(self.lines, self.roads)
-                   if not r.bridge]
+                   if not (r.bridge or r.tunnel)]
         self.street_tree = shapely.STRtree(streets) if streets else None
         self.cum = [np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(r.pts, axis=0), axis=1))])
                     for r in self.roads]
@@ -438,8 +434,11 @@ class _RoadIndex:
             self.tris = v[f]  # (n, 3, 3)
             self.tri_tree = shapely.STRtree(shapely.polygons(self.tris[:, :, [0, 2]]))
 
-    def classify(self, pts: np.ndarray, terrain: np.ndarray, bridge: bool) -> tuple[np.ndarray, np.ndarray]:
-        """(road osm id or 0, surface height or nan) per point."""
+    def classify(self, pts: np.ndarray, terrain: np.ndarray, bridge: bool, tunnel: bool = False
+                 ) -> tuple[np.ndarray, np.ndarray]:
+        """(road osm id or 0, surface height or nan) per point. Bridge tracks ride only on road
+        bridges, tunnel tracks only on road tunnels (trams in a road tunnel), ground tracks only
+        on ground roads."""
         road = np.zeros(len(pts), np.int64)
         ys = np.full(len(pts), np.nan)
         if self.tree is None or len(pts) == 0:
@@ -449,14 +448,14 @@ class _RoadIndex:
         best = np.full(len(pts), np.inf)
         for p, r in zip(pi.tolist(), ri.tolist()):
             rr = self.roads[r]
-            if rr.bridge != bridge:
+            if rr.bridge != bridge or rr.tunnel != tunnel:
                 continue
             d = float(self.lines[r].project(geoms[p]))
             y = float(np.interp(d, self.cum[r], rr.ys))
             above = y - terrain[p]
             if bridge and above < BRIDGE_ROAD_CLEARANCE:
                 continue
-            if not bridge and abs(above) > GROUND_ROAD_TOLERANCE:
+            if not bridge and not tunnel and abs(above) > GROUND_ROAD_TOLERANCE:
                 continue
             dist = float(self.lines[r].distance(geoms[p]))
             if dist < best[p] or (dist == best[p] and rr.osm_id < road[p]):
@@ -501,16 +500,25 @@ def _tri_height(tri: np.ndarray, p: np.ndarray) -> float | None:
 
 def build_tracks(data: RailData, ground, roads: list[RoadRef],
                  carriageway: tuple[np.ndarray, np.ndarray] | None = None,
-                 paths: list[tuple[np.ndarray, float]] = ()) -> RailPlan:
+                 paths: list[tuple[np.ndarray, float]] = (),
+                 structure_levels: dict[int, tuple[np.ndarray, np.ndarray]] | None = None) -> RailPlan:
     """Tracks with beds and heights, switches and level crossings (no overhead line yet).
 
     `ground(x, z)` -> bare-earth height (working frame). `paths`: footways and pedestrian
     streets (centre line (m, 2), width). Trams in streets (beside a road, on a footway or
-    pedestrian street, on a square) get a paved bed instead of ballast."""
+    pedestrian street, on a square) get a paved bed instead of ballast. `structure_levels`:
+    OSM way id -> (points (n, 2), track level (n,)) of rail bridges and tunnels from the
+    structures module (`structures.structure_profiles`)."""
     plan = RailPlan()
     index = _RoadIndex(roads, carriageway)
     paved_geoms = [LineString(p).buffer(w / 2 + PATH_MARGIN) for p, w in paths if len(p) >= 2] + list(data.squares)
     paved_tree = shapely.STRtree(paved_geoms) if paved_geoms else None
+    levels = {}
+    for wid, (lp, ly) in (structure_levels or {}).items():
+        lp = np.asarray(lp, float)
+        if len(lp) >= 2:
+            levels[wid] = (LineString(lp), np.asarray(ly, float),
+                           np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(lp, axis=0), axis=1))]))
     next_key = -1
     for w in data.ways:
         dense, orig = _densify(w.xz)
@@ -530,10 +538,14 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                     keys[i] = next_key
                     next_key -= 1
             tt = w.tags
-            if tt.tunnel:
-                road, rys = np.zeros(len(pts), np.int64), np.full(len(pts), np.nan)
-            else:
-                road, rys = index.classify(pts, ground(pts[:, 0], pts[:, 1]), tt.bridge)
+            road, rys = index.classify(pts, ground(pts[:, 0], pts[:, 1]), tt.bridge, tt.tunnel)
+            if (tt.bridge or tt.tunnel) and w.osm_id in levels:
+                # The structures module owns bridge and tunnel profiles (cross-pair rule): the
+                # track lies at its level (formation = level - FORMATION_DEPTH).
+                lp, ly, lcum = levels[w.osm_id]
+                d = shapely.line_locate_point(lp, shapely.points(pts))
+                own = road == 0
+                rys = np.where(own, np.interp(d, lcum, ly), rys)
             own_bed = np.full(len(pts), DECK if (tt.bridge or tt.tunnel) else tt.bed)
             if tt.kind in (TRAM, LIGHT_RAIL) and not (tt.bridge or tt.tunnel) and tt.bed == BALLAST:
                 street = _in_any(index.street_tree, pts) | _in_any(paved_tree, pts)
@@ -621,14 +633,6 @@ def _pin_path_crossings(tracks: list[Track], data: RailData, ground) -> None:
             t.y[i] = float(ground(t.pts[i:i + 1, 0], t.pts[i:i + 1, 1])[0]) + PATH_SURFACE_LIFT
 
 
-def _key_pos(tracks: list[Track], key: int) -> np.ndarray:
-    for t in tracks:
-        hit = np.nonzero(t.keys == key)[0]
-        if len(hit):
-            return t.pts[hit[0]]
-    raise KeyError(key)
-
-
 def _solve_heights(tracks: list[Track], ground) -> None:
     """Rail top per point: embedded points keep their road height (pinned); ground points are
     smoothed over the track graph; bridge/tunnel-only points follow `structure_heights`."""
@@ -642,21 +646,10 @@ def _solve_heights(tracks: list[Track], ground) -> None:
     on_ground = np.zeros(n, bool)
     lift = np.zeros(n)
     rows, cols = [], []
-    tunnel = np.zeros(n, bool)
-    clear = np.zeros(n)
-    t_rows, t_cols, t_w = [], [], []
     for t in tracks:
         ii = np.array([idx[int(k)] for k in t.keys.tolist()])
-        if t.tags.tunnel:
-            sys_ = "tram" if t.tags.kind in (TRAM, LIGHT_RAIL, FUNICULAR) else "rail"
-            tunnel[ii] = True
-            clear[ii] = np.maximum(clear[ii], TUNNEL_CLEAR_HEIGHT[sys_])
-            seg = np.linalg.norm(np.diff(t.pts, axis=0), axis=1) * TUNNEL_MAX_GRADE[sys_]
-            t_rows += ii[:-1].tolist() + ii[1:].tolist()
-            t_cols += ii[1:].tolist() + ii[:-1].tolist()
-            t_w += seg.tolist() * 2
         pos[ii] = t.pts
-        emb = ~np.isnan(t.y)  # embedded points and path crossings
+        emb = ~np.isnan(t.y)  # embedded points, path crossings, bridge/tunnel profiles
         pinned[ii[emb]] = t.y[emb]
         g = (t.bed != DECK) & ~emb
         on_ground[ii[g]] = True
@@ -667,11 +660,6 @@ def _solve_heights(tracks: list[Track], ground) -> None:
             if k in idx:
                 rows += [int(ii[i]), idx[k]]
                 cols += [idx[k], int(ii[i])]
-                if t.tags.tunnel:  # the OSM end node is this copy's portal
-                    gap = float(np.linalg.norm(t.pts[i] - _key_pos(tracks, k)))
-                    t_rows += [int(ii[i]), idx[k]]
-                    t_cols += [idx[k], int(ii[i])]
-                    t_w += [max(gap, 1e-3) * TUNNEL_MAX_GRADE[sys_]] * 2
     adj = sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
     adj.data[:] = 1.0  # duplicate edges count once
     known = ~np.isnan(pinned)
@@ -690,58 +678,14 @@ def _solve_heights(tracks: list[Track], ground) -> None:
             yg = np.where(fg, 0.5 * yg + 0.5 * nb, yg)
         y[graph] = yg
     structure_heights(y, ~graph, adj, pos, ground)
-    todo = tunnel & ~graph
-    if todo.any():
-        floor = ground(pos[todo, 0], pos[todo, 1]) - clear[todo] - TUNNEL_COVER
-        target = y.copy()
-        target[todo] = np.minimum(y[todo], floor + FORMATION_DEPTH)
-        w = sparse.csr_matrix((t_w, (t_rows, t_cols)), shape=(n, n))
-        tunnel_profile(y, todo, target, w)
     for t in tracks:
         t.y = y[[idx[int(k)] for k in t.keys.tolist()]]
 
 
-def tunnel_profile(y: np.ndarray, todo: np.ndarray, target: np.ndarray, grade_len) -> None:
-    """Grade-limited tunnel profile (coordinator rule, same as the structures module).
-
-    `target`: the straight line between the portals, lowered to keep cover under the terrain.
-    `grade_len`: symmetric edge weights = segment length x maximum grade. Points outside `todo`
-    (portals, ground beyond) keep their heights. Result: the highest profile at or below the
-    target whose grade never exceeds the limit, lifted where needed to ramp up to the portals:
-    y = max(min_u target(u) + grade x d(u, v), max_p y(p) - grade x d(p, v)).
-    """
-    from scipy.sparse.csgraph import dijkstra
-    w = grade_len.tocsr()
-    nodes = np.nonzero(todo | (np.asarray(w.sum(axis=1)).ravel() > 0))[0]
-    if not todo.any() or len(nodes) == 0:
-        return
-    sub = w[nodes][:, nodes].tocoo()
-    m = len(nodes)
-
-    def envelope(cost: np.ndarray) -> np.ndarray:
-        """min over sources u (finite cost) of cost(u) + d(u, v), via a virtual source."""
-        j = np.nonzero(np.isfinite(cost))[0]
-        base = float(cost[j].min())
-        g = sparse.csr_matrix((np.concatenate([sub.data, cost[j] - base + 1e-9]),  # +eps: 0 = no edge
-                               (np.concatenate([sub.row, np.full(len(j), m)]), np.concatenate([sub.col, j]))),
-                              shape=(m + 1, m + 1))
-        return dijkstra(g, directed=True, indices=m)[:m] - 1e-9 + base
-
-    tgt = np.where(np.isnan(target[nodes]), np.inf, target[nodes])
-    if not np.isfinite(tgt).any():
-        return
-    below = envelope(tgt)
-    portal = ~todo[nodes] & ~np.isnan(y[nodes])
-    ramp = -envelope(np.where(portal, -y[nodes], np.inf)) if portal.any() else np.full(m, -np.inf)
-    res = np.maximum(below, ramp)
-    keep = todo[nodes] & np.isfinite(res)
-    y[nodes[keep]] = res[keep]
-
-
 def structure_heights(y: np.ndarray, todo: np.ndarray, adj, pos: np.ndarray, ground) -> None:
-    """Heights of bridge and tunnel points: a straight line between the ground-track heights at
-    the structure's ends (its two nearest anchors). Same rule as the structures module, which
-    builds decks and tubes to these heights (formation = rail top - FORMATION_DEPTH).
+    """Fallback for bridge and tunnel points without a structures profile (normally every rail
+    bridge/tunnel has one, see `build_tracks`): a straight line between the ground-track
+    heights at the structure's ends (its two nearest anchors).
     A structure without any ground neighbour is anchored on the terrain at its two most distant
     points. `y` is filled in place for the `todo` points."""
     if not todo.any():
@@ -879,7 +823,7 @@ class _Clearance:
             return (shapely.STRtree(lines) if lines else None), (shapely.STRtree(polys) if polys else None)
 
         # Tunnels run below the ground: they do not keep surface poles away.
-        self.track_tree, self.road_tree = trees(lambda t: not t.tags.tunnel, lambda r: True)
+        self.track_tree, self.road_tree = trees(lambda t: not t.tags.tunnel, lambda r: not r.tunnel)
         self.road_lines = {r.osm_id: (LineString(r.pts), max(r.corridor, r.half_width)) for r in roads
                            if len(r.pts) >= 2}
         # On a bridge deck only what runs on bridges is in the way (not the roads/tracks below).

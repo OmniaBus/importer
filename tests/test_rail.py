@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 from conftest import RegionView, build_town_region, make_town, read_part
-from omniabus_importer import rail
+from omniabus_importer import rail, structures
 from omniabus_importer.tile_build import FORMAT_VERSION, Terrain
 
 TRAM, MAIN, SIDING, CROSSING_ROAD = 200, 210, 214, 105
@@ -381,51 +381,20 @@ def test_carve_keeps_footway_ground():
     assert t.h[22, 20] == pytest.approx(10.0)  # its half width
 
 
-def test_tunnel_profile_keeps_cover_and_grade():
-    from scipy import sparse
-    n = 61
-    pos = np.column_stack([np.arange(n) * 10.0, np.zeros(n)])  # 600 m tunnel, 10 m steps
-    y = np.full(n, 100.0)  # straight between two portals at 100 m
-    todo = np.ones(n, bool)
-    todo[[0, -1]] = False
-    target = y.copy()
-    target[20:41] = 90.0  # the terrain demands a floor 10 m lower in the middle
-    rows = list(range(n - 1)) + list(range(1, n))
-    cols = list(range(1, n)) + list(range(n - 1))
-    w = sparse.csr_matrix((np.full(2 * (n - 1), 10.0 * 0.06), (rows, cols)), shape=(n, n))
-    rail.tunnel_profile(y, todo, target, w)
-    assert y[0] == y[-1] == 100.0  # portals stay
-    assert np.abs(np.diff(y)).max() <= 0.6 + 1e-6  # 6 % over 10 m
-    assert (y[17:44] <= target[17:44] + 1e-6).all()  # cover wherever the ramps allow it
-    assert y[30] == pytest.approx(90.0)
-    assert y[1] == 100.0 and y[19] == pytest.approx(90.6)  # straight until cover needs it, then 6 % down
-    assert pos.shape == (n, 2)
-
-
-def test_tunnel_profile_too_short_for_full_cover_ramps_from_both_portals():
-    from scipy import sparse
-    n = 21
-    y = np.full(n, 100.0)
-    todo = np.ones(n, bool)
-    todo[[0, -1]] = False
-    target = np.full(n, 90.0)
-    target[[0, -1]] = 100.0
-    rows = list(range(n - 1)) + list(range(1, n))
-    cols = list(range(1, n)) + list(range(n - 1))
-    rail.tunnel_profile(y, todo, target, sparse.csr_matrix((np.full(2 * (n - 1), 0.6), (rows, cols)), shape=(n, n)))
-    assert y[10] == pytest.approx(94.0)  # V-shaped: as deep as the grade allows
-    assert np.abs(np.diff(y)).max() <= 0.6 + 1e-6
-
-
 def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0)):
     """build_tracks on a tiny OSM file (`build(OsmBuilder)`), working frame = fixture metres (z = -north)."""
     from conftest import OsmBuilder
     b = OsmBuilder()
     build(b)
     pbf = b.write(tmp_path / "t.osm.pbf")
-    data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0, -(np.asarray(lat) - 48.3) * 111_200.0),
-                     box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
-    return rail.build_tracks(data, ground, [])
+    to_w = lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0, -(np.asarray(lat) - 48.3) * 111_200.0)  # noqa: E731
+    region = box(-1e4, -1e4, 1e4, 1e4)
+    data = rail.read(pbf, to_w, region, lambda tags: (None, None))
+    # Bridge/tunnel track levels come from the structures module, as in tile_build.
+    extras = structures.scan_osm(pbf, to_w, region)
+    ways = structures.standalone(structures.own_rail_structures(extras.rails, []), ground,
+                                 lambda w: structures.TRACK_HEIGHT, None)
+    return rail.build_tracks(data, ground, [], structure_levels=structures.structure_profiles(ways))
 
 
 def _tunnel_line(b, **tunnel_tags):
@@ -436,15 +405,22 @@ def _tunnel_line(b, **tunnel_tags):
     b.way(12, [3, 4], railway="tram", gauge="900")
 
 
-def test_tram_tunnel_runs_under_the_terrain(tmp_path):
-    """A tram tunnel between two ground tracks dips below the terrain (cover + clear height)."""
+PORTAL = 300.0 + structures.TRACK_HEIGHT  # track level at a portal on flat 300 m ground (structures)
+
+
+def test_tram_tunnel_follows_the_structures_profile(tmp_path):
+    """A tram tunnel lies at the structures module's tunnel level (one profile owner): below the
+    terrain by clear height + cover, grade-limited, and the ground tracks meet it at the portals."""
     plan = _plan(tmp_path, _tunnel_line)
     t = next(t for t in plan.tracks if t.way.osm_id == 11)
-    clear = rail.TUNNEL_CLEAR_HEIGHT["tram"] + rail.TUNNEL_COVER
+    clear = structures.TRAM_TUBE_HEIGHT + structures.PROFILE_COVER
     mid = len(t.y) // 2
     assert t.y[mid] - rail.FORMATION_DEPTH == pytest.approx(300.0 - clear, abs=0.01)
-    assert np.abs(np.diff(t.y)).max() <= rail.DENSIFY * rail.TUNNEL_MAX_GRADE["tram"] + 1e-6
-    assert t.y[0] == pytest.approx(300.0 + rail.LIFT[rail.BALLAST], abs=0.01)  # portal on the ground track
+    assert np.abs(np.diff(t.y)).max() <= rail.DENSIFY * 0.06 + 1e-6
+    assert t.y[0] == pytest.approx(PORTAL, abs=0.01) and t.y[-1] == pytest.approx(PORTAL, abs=0.01)
+    ground = [u for u in plan.tracks if u.way.osm_id in (10, 12)]
+    ends = [u.y[-1] if u.way.osm_id == 10 else u.y[0] for u in ground]
+    assert ends == pytest.approx([PORTAL, PORTAL], abs=1e-6)  # shared portal nodes: no step
 
 
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
@@ -452,10 +428,9 @@ def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
     plan = _plan(tmp_path, lambda b: _tunnel_line(b, tracks="2"))
     copies = [t for t in plan.tracks if t.way.osm_id == 11]
     assert len(copies) == 2
-    portal = 300.0 + rail.LIFT[rail.BALLAST]
     for t in copies:
-        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
-        assert t.y[len(t.y) // 2] < portal - 5
+        assert t.y[0] == pytest.approx(PORTAL, abs=0.2) and t.y[-1] == pytest.approx(PORTAL, abs=0.2)
+        assert t.y[len(t.y) // 2] < PORTAL - 5
 
 
 def test_path_crossing_pins_only_flat_beds(tmp_path):
@@ -485,12 +460,11 @@ def test_parallel_ways_join_copy_by_copy(tmp_path):
         b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", tracks="2")
         b.way(12, [4, 3], railway="tram", gauge="900", tracks="2")  # reversed: copies swap sides
     plan = _plan(tmp_path, build)
-    portal = 300.0 + rail.LIFT[rail.BALLAST]
     for t in (t for t in plan.tracks if t.way.osm_id == 11):
-        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
-        assert t.y[len(t.y) // 2] < portal - 5
-    for t in (t for t in plan.tracks if t.way.osm_id in (10, 12)):
-        assert t.y == pytest.approx(portal, abs=0.2)
+        assert t.y[0] == pytest.approx(PORTAL, abs=0.2) and t.y[-1] == pytest.approx(PORTAL, abs=0.2)
+        assert t.y[len(t.y) // 2] < PORTAL - 5
+    for t in (t for t in plan.tracks if t.way.osm_id in (10, 12)):  # smoothed into the portal level
+        assert t.y == pytest.approx(PORTAL, abs=0.35)
 
 
 def test_bridge_masts_stand_on_the_deck(tmp_path):
@@ -580,9 +554,16 @@ def test_parallel_ways_join_at_sharp_joints(tmp_path, bend):
         b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", tracks="2")
         b.way(12, [3, 4], railway="tram", gauge="900", tracks="2")
     plan = _plan(tmp_path, build)
-    portal = 300.0 + rail.LIFT[rail.BALLAST]
-    for t in (t for t in plan.tracks if t.way.osm_id == 11):
-        assert t.y[0] == pytest.approx(portal, abs=0.2) and t.y[-1] == pytest.approx(portal, abs=0.2)
+    tunnel = [t for t in plan.tracks if t.way.osm_id == 11]
+    for t in tunnel:
+        assert t.y[0] == pytest.approx(PORTAL, abs=0.01) and t.y[-1] == pytest.approx(PORTAL, abs=0.01)
+    # Each ground copy ends next to a tunnel copy end and is tied to it: no step at the portal.
+    ends = [(t.pts[i], t.y[i]) for t in tunnel for i in (0, -1)]
+    for g in (t for t in plan.tracks if t.way.osm_id in (10, 12)):
+        i = -1 if g.way.osm_id == 10 else 0
+        p, y = min(ends, key=lambda e: float(np.hypot(*(e[0] - g.pts[i]))))
+        assert float(np.hypot(*(p - g.pts[i]))) < rail.TRACK_SPACING[rail.TRAM] / 2
+        assert g.y[i] == pytest.approx(y, abs=0.15)
 
 
 def test_rail_carve_spares_water_beds(tmp_path):

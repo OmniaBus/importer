@@ -68,11 +68,13 @@ can be deleted once no build is running.
 (not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel
 tracks (tied to the way's end nodes; switches and crossings are only detected on single-track ways). Every point lying on a road carriageway of the importer's own road mesh (trams in streets,
 level crossings) is *embedded*: its rail top is the road surface there, and the track record names
-the road's OSM way. Bridges and tunnels run straight between the ground-track heights at their ends
-(the structure is built to the track, formation = rail top − 0.65 m); other tracks follow the terrain,
-smoothed over the track graph so ways meeting at a node stay continuous. Ballast beds are carved
-into the terrain after the roads (never under road surfaces) to the formation level, with about 1:1.5
-slopes. Switches (tagged `railway=switch|railway_crossing`, or any node where three or more track
+the road's OSM way (also trams on road bridges and in road tunnels). On rail bridges and in rail
+tunnels the track lies at the level the structures module decides for that way (`structures.py`:
+straight over bridges; in tunnels below the terrain by clear height + 1.5 m cover, grade-limited;
+formation = rail top − 0.65 m); other tracks follow the terrain, smoothed over the track graph so
+ways meeting at a node (and the structure ends) stay continuous. Ballast beds are carved into the
+terrain after roads and water (never under road surfaces or water beds), before the structures pass,
+to the formation level, with about 1:1.5 slopes. Switches (tagged `railway=switch|railway_crossing`, or any node where three or more track
 branches meet) and level crossings (`railway=level_crossing|crossing|tram_level_crossing|tram_crossing`
 with the road through the node) are emitted per tile by position. Electrified tracks
 (`electrified=contact_line`) get generated supports (rail ~55 m, tram ~32 m apart, shorter in curves;
@@ -103,6 +105,7 @@ and raw size of every part) and `<z>/<x>/<y>/<part>.zst`, each part one zstd fra
 | `meshes.glb` | Roads, sidewalks, kerbs, markings (street light baked into the vertex alpha) and buildings |
 | `lamps.bin`, `trees.bin` | As in 0.4; the game computes the street-light glow on the terrain from `lamps.bin` |
 | `water.bin` | Optional (only tiles with water; manifest entry with `"part_version": 1`): water areas as rings with the water-surface height per vertex, and waterways as lines in flow direction with their width (`omniabus-water-v1`) |
+| `structures.bin` | Optional (`part_version` 1, contract `structures`): bridge decks with parapets and supports, tunnel tubes, culverts and terrain holes at tunnel portals; see [docs/structures.md](docs/structures.md) |
 | `rail.bin` (optional) | Railway and tram tracks, switches, level crossings, overhead-line supports and contact wires (`"part_version": 1` in the manifest; layout: contract rail v0.1, see below) |
 
 Every tile has its own frame `enu-v1`: true East-North-Up at the Mercator tile centre, ellipsoidal

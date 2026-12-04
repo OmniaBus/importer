@@ -65,7 +65,7 @@ def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
     _, view, _ = _build(osm, tmp_path, flat_dem, extra)
     roads = view.roads()
     assert roads[130]["bridge"] is True
-    assert 131 not in roads, "tunnels are skipped (documented v0 limitation)"
+    assert 131 not in roads, "a tunnel without connections to ground roads (an underground dead end) is left out"
 
 
 def test_tree_row_and_sidewalk_ways(tmp_path, flat_dem):
