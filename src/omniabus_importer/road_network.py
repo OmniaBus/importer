@@ -3,12 +3,13 @@
 Real roads do not follow every bump of the ground: they have smooth longitudinal profiles,
 are cut into slopes or built up on embankments. The importer therefore
 1. inserts support points every few metres along every way,
-2. decides one height per point from the terrain under the centre line,
-3. smooths those heights over the network graph (shared OSM nodes keep ways continuous),
-4. lets bridge decks follow a vertical curve between their anchors (clearing what passes
+2. decides the ground heights of all points together (`profile_solve`): close to the terrain,
+   smooth along every way (bridge decks and tunnels join their approaches smoothly), major
+   roads first, one plane per junction,
+3. lets bridge decks follow a vertical curve between their anchors (clearing what passes
    underneath) and runs tunnels straight between their portals, lowered where the ground would
    not cover the tube (see structures.py), and
-5. reshapes the terrain under and beside each road to meet the road surface (`carve`).
+4. reshapes the terrain under and beside each road to meet the road surface (`carve`).
 """
 
 from __future__ import annotations
@@ -18,11 +19,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import structures as st
+from .profile_solve import SUPPORT_SPACING, JunctionSpec, Plane, solve_profiles
 
-SUPPORT_SPACING = 10.0  # m between support points along a way
 FLAT_MARGIN = 2.0  # m of flat ground beside the road edge
 GROUND_BELOW_ROAD = 0.15  # m, shaped ground under the road surface
-SMOOTH_ITERATIONS = 12
 MAX_RAMP_RAISE = 8.0  # m an overpass may lift its approaches to clear what passes underneath
 MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical curve
 
@@ -36,6 +36,7 @@ class NetWay:
     bridge: bool
     tunnel: bool = False  # runs in a tube (tunnel=yes|covered)
     layer: int = 0
+    rank: int = 0  # road class (road_profile.DRAW_RANK): higher classes win at junctions
     # Filled by RoadNetwork: support point ids/positions along the way.
     sid: list[int] = field(default_factory=list)
     sxz: np.ndarray | None = None
@@ -46,14 +47,20 @@ class RoadNetwork:
 
     `clearance` (structures.Clearance, optional): ways a bridge must clear. The network adds its
     own ground roads and, layer by layer, its bridges to it. Tunnel components with fewer than
-    two connections to ground roads (underground garages) are listed in `dropped` (way ids)."""
+    two connections to ground roads (underground garages) are listed in `dropped` (way ids).
+    `junctions`: junction specs with `JunctionArm.way` indexing `ways`; each gets a plane
+    (`self.planes`, by junction node)."""
 
-    def __init__(self, ways: list[NetWay], terrain, lift: float, clearance: st.Clearance | None = None):
+    def __init__(self, ways: list[NetWay], terrain, lift: float, clearance: st.Clearance | None = None,
+                 junctions: list[JunctionSpec] = ()):
         self.ways = ways
         self.terrain = terrain
         self.lift = lift
         self.clearance = clearance
         self.dropped: set[int] = set()
+        self.junctions = list(junctions)
+        self.planes: dict[int, Plane] = {}
+        self.deviation = np.zeros(0)  # m each ground support point moved from the terrain + lift
         self.pos: dict[int, np.ndarray] = {}
         self.neighbours: dict[int, set[int]] = {}
         self.ground: set[int] = set()
@@ -86,21 +93,15 @@ class RoadNetwork:
         self.height = self._solve()
 
     def _solve(self) -> dict[int, float]:
-        ids = list(self.ground)
-        if not ids:
+        if not self.ways:
             return {}
-        p = np.array([self.pos[i] for i in ids])
-        h = dict(zip(ids, (self.terrain.sample(p[:, 0], p[:, 1]) + self.lift).tolist()))
-        # Laplacian smoothing over ground points (bridge points do not pull on the ground).
-        for _ in range(SMOOTH_ITERATIONS):
-            new = {}
-            for i in ids:
-                nb = [n for n in self.neighbours[i] if n in h]
-                if nb:
-                    new[i] = 0.5 * h[i] + 0.5 * sum(h[n] for n in nb) / len(nb)
-                else:
-                    new[i] = h[i]
-            h = new
+        # The ground is solved with decks and tubes as smooth links between their approaches
+        # (no terrain on them); their own heights are decided below (`_structures`).
+        solved, self.planes, self.deviation = solve_profiles(
+            self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
+            [w.bridge or w.tunnel for w in self.ways])
+        h = {s: y for s, y in solved.items() if s in self.ground}
+        first = dict(h)
         self._clear_item: dict[int, int] = {}  # ground way index -> its Clearance item
         if self.clearance is not None:
             for wi, w in enumerate(self.ways):
@@ -109,6 +110,16 @@ class RoadNetwork:
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, st.CLEARANCE["road"], w.layer,
                                        w.nodes, ramp=True)
         self._structures(h)
+        # Second pass: decks, tubes and the approaches they raised are fixed now; the rest of
+        # the ground is solved again so it meets them smoothly.
+        fixed = {s: y for s, y in h.items() if s not in self.ground or abs(y - first[s]) > 1e-6}
+        if any(s not in self.ground for s in fixed):
+            solved, self.planes, self.deviation = solve_profiles(
+                self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
+                [w.bridge or w.tunnel for w in self.ways], fixed)
+            h = {s: solved[s] for s in h}
+            for wi, item in self._clear_item.items():  # what passes under the decks, as built
+                self.clearance.items[item].ys = np.array([h[i] for i in self.ways[wi].sid])
         return h
 
     def _structures(self, h: dict[int, float]) -> None:
@@ -297,7 +308,8 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
     """Reshape terrain so it meets each road surface.
 
     `roads`: (points (m, 2), surface heights (m,), half width). Inside the half width the
-    ground is set just below the road; across the shoulder it blends back to the original.
+    ground is set just below the road (the lowest road where several reach a cell); across
+    the shoulder it blends back to the original.
     Bridges must not be passed in (they span over the ground, see `carve_under_bridges`).
     Returns the weight per cell (1 = set to the road, 0 = untouched), for later passes.
     """
@@ -324,42 +336,12 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
             d = np.hypot(terrain.min_x + cc * s - x, terrain.min_z + rr * s - z)
             wgt = np.clip(1.0 - (d - half) / shoulder, 0.0, 1.0)
             ground = y - lift - GROUND_BELOW_ROAD
-            sel = wgt > weight[rr, cc]
+            # A higher weight wins; at equal weight the lower road (order-independent): the
+            # ground never stays above any road surface whose flat zone reaches the cell.
+            w0 = weight[rr, cc]
+            sel = (wgt > w0) | ((wgt > 0) & (wgt >= w0) & (ground < target[rr, cc]))
             weight[rr[sel], cc[sel]] = wgt[sel]
             target[rr[sel], cc[sel]] = ground
     m = weight > 0
     h[m] = (orig[m] * (1 - weight[m]) + target[m] * weight[m]).astype(h.dtype)
     return weight
-
-
-MAX_CAP_SLOPE = 0.15
-
-
-def junction_cap(centre: np.ndarray, height: float, arms: list[tuple[np.ndarray, float]], radius: float,
-                 segments: int = 16) -> tuple[np.ndarray, np.ndarray]:
-    """Disc that closes the wedge-shaped gaps where road ribbons meet at a node.
-
-    `arms`: (unit direction away from the node, slope along it) for every way at the node.
-    Each rim point takes the height of the road heading its way (slopes clamped); where
-    several roads qualify the lowest wins, and directions without a road stay at the node
-    height. The cap therefore never rises above the roads around it.
-    Returns (vertices (n, 3) as x, y, z; faces).
-    """
-    ang = np.linspace(0.0, 2 * np.pi, segments, endpoint=False)
-    dirs = np.column_stack([np.cos(ang), np.sin(ang)])
-    ring = centre + radius * dirs
-    ys = np.full(segments, height)
-    for k, u in enumerate(dirs):
-        candidates = []
-        for d, slope in arms:
-            c = float(u @ d)
-            if c > 0.3:
-                candidates.append(height + float(np.clip(slope, -MAX_CAP_SLOPE, MAX_CAP_SLOPE)) * radius * c)
-        if candidates:
-            ys[k] = min(min(candidates), height + MAX_CAP_SLOPE * radius)
-    verts = np.vstack([[centre[0], height, centre[1]], np.column_stack([ring[:, 0], ys, ring[:, 1]])])
-    faces = []
-    for i in range(segments):
-        a, b2 = 1 + i, 1 + (i + 1) % segments
-        faces.append([0, b2, a])  # counter-clockwise seen from above (+y)
-    return verts, np.array(faces)

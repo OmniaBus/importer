@@ -1,6 +1,7 @@
 import numpy as np
 
-from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges, junction_cap
+from omniabus_importer.profile_solve import planar_cap
+from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
 from omniabus_importer.tile_build import Terrain
 
 
@@ -38,11 +39,15 @@ def test_profile_is_smoothed_over_a_sharp_step():
     h = np.zeros((60, 60), np.float32)
     h[:, 30:] = 3.0  # 3 m step across the road at x = 10
     t = Terrain(h, 2.0, -50.0, -50.0)
-    w = NetWay(1, [1, 2], np.array([[-40.0, 0.0], [50.0, 0.0]]), 3.0, False)
+    w = NetWay(1, [1, 2], np.array([[-40.0, 0.0], [50.0, 0.0]]), 3.0, False, rank=3)  # a residential street
     net = RoadNetwork([w], t, 0.1)
     pts, y = net.profile(w)
     grade = np.abs(np.diff(y)) / np.linalg.norm(np.diff(pts, axis=0), axis=1)
-    assert grade.max() < 0.15, f"max grade {grade.max():.2f}"
+    # A wall in the terrain is no road surface: the road ramps over it within about one smoothing
+    # length either side instead of following it.
+    assert grade.max() < 0.2, f"max grade {grade.max():.2f}"
+    # A smoothed step must not dip before it climbs (or crest after it).
+    assert -0.1 <= y.min() and y.max() <= 3.1 + 0.1
 
 
 def test_carve_flattens_terrain_under_the_road():
@@ -69,21 +74,37 @@ def test_ground_never_pokes_through_a_bridge_deck_but_the_gap_stays():
     assert t.sample(-6.0, 0.0) <= -5.9  # the gap is not filled
 
 
-def test_junction_cap_follows_the_slope_and_faces_up():
-    # Two roads meeting at a node on a 6 % slope rising to the east (+x).
+def test_cap_is_one_plane_tilted_like_the_roads_and_faces_up():
+    # Two roads meeting at a node on a 6 % slope rising to the east (+x), a level side road.
     arms = [(np.array([1.0, 0.0]), 0.06), (np.array([-1.0, 0.0]), -0.06), (np.array([0.0, 1.0]), 0.0)]
-    v, f = junction_cap(np.array([0.0, 0.0]), 10.0, arms, radius=4.0)
-    east = v[1:][np.argmax(v[1:, 0])]
-    assert abs(east[1] - (10.0 + 0.24)) < 1e-6
+    v, f = planar_cap(np.array([0.0, 0.0]), 10.0, arms, radius=4.0)
+    assert np.allclose(v[:, 1], 10.0 + 0.06 * v[:, 0])
     n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
     assert np.all(n[:, 1] > 0)
 
 
-def test_junction_cap_never_rises_above_the_roads_even_with_bad_slopes():
+def test_cap_of_two_nearly_straight_ways_does_not_tilt_across():
+    # Slightly different slopes on a slight bend must not become a steep cross slope.
+    a = np.array([np.cos(0.1), np.sin(0.1)])
+    arms = [(a, 0.021), (np.array([-1.0, 0.0]), -0.019)]
+    v, _ = planar_cap(np.array([0.0, 0.0]), 0.0, arms, radius=3.0)
+    assert np.abs(v[:, 1]).max() <= 0.021 * 3.0 + 1e-3
+
+
+def test_cap_never_becomes_a_ramp_even_with_bad_slopes():
     # An implausible arm slope (e.g. from a broken profile) must not tilt the cap into a ramp.
     arms = [(np.array([1.0, 0.0]), 0.9), (np.array([0.0, 1.0]), -0.02), (np.array([-1.0, 0.0]), 0.01)]
-    v, _ = junction_cap(np.array([0.0, 0.0]), 0.0, arms, radius=6.0)
-    assert v[:, 1].max() <= 0.15 * 6.0 + 1e-9
-    # Directions without a road stay at the node height.
-    south = v[1:][np.argmin(v[1:, 2])]
-    assert abs(south[1]) < 1e-9
+    v, _ = planar_cap(np.array([0.0, 0.0]), 0.0, arms, radius=6.0)
+    assert np.abs(v[:, 1]).max() <= 0.15 * 6.0 + 1e-9
+
+
+def test_carve_keeps_the_ground_below_every_overlapping_road_regardless_of_order():
+    t1 = Terrain(np.full((40, 40), 5.0, np.float32), 2.0, -40.0, -40.0)
+    t2 = Terrain(np.full((40, 40), 5.0, np.float32), 2.0, -40.0, -40.0)
+    pts = np.column_stack([np.zeros(20), np.arange(-20.0, 20.0, 2.0)])
+    high = (pts, np.full(20, 2.0), 3.0)
+    low = (pts + [1.0, 0.0], np.full(20, 1.5), 3.0)
+    carve(t1, [high, low], lift=0.1)
+    carve(t2, [low, high], lift=0.1)
+    assert np.array_equal(t1.h, t2.h)
+    assert float(t1.sample(0.0, 0.0)) <= 1.5 - 0.1 - GROUND_BELOW_ROAD + 1e-6

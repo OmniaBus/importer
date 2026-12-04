@@ -68,6 +68,23 @@ def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
     assert 131 not in roads, "a tunnel without connections to ground roads (an underground dead end) is left out"
 
 
+def test_building_passage_is_an_ordinary_road(osm, tmp_path, flat_dem):
+    # A driveway through a building (tunnel=building_passage) must not leave a hole in the road.
+    def extra(b):
+        b.node(84, -100, 120)
+        b.node(85, 100, 120)
+        b.way(132, [84, 85], highway="service", tunnel="building_passage", lit="yes")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    assert 132 in view.roads()
+    road = view.vertices("roads")
+    near = road[(np.abs(road[:, 0]) < 90) & (np.abs(road[:, 2] + 120) < 3)]
+    assert len(near), "the passage is meshed"
+    lamps = view.lamps()
+    assert not len(lamps) or not np.any((np.abs(lamps[:, 0]) < 100) & (np.abs(lamps[:, 2] + 120) < 6)), \
+        "no street lamps inside a building passage"
+
+
 def test_tree_row_and_sidewalk_ways(tmp_path, flat_dem):
     def extra(b):
         for i in range(3):

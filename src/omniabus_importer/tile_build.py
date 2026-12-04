@@ -24,12 +24,13 @@ Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipp
   decompressed size of every part, plus sources, attribution, lines and the spawn point.
 - The output is deterministic: the same inputs give byte-identical files.
 
-Roads are ribbons draped over the terrain, cut back at junctions, which get their own polygons
-(see junctions.py). Bridges and tunnels (structures.py) decide the heights of the ways on them;
-their decks, supports, tubes and portal holes go to the optional part structures.bin. Railway and
-tram tracks, switches, level crossings and overhead lines go to the optional part rail.bin
-(rail.py; on bridges and in tunnels the track follows the structures profile). Terrain carving
-order per tile: roads, then water, then rail, then structures.
+Roads are ribbons on a network-wide profile (see profile_solve.py), cut back at junctions, which
+get their own polygons (see junctions.py) lying on one plane each; road ends tilt to meet that
+plane. Building passages are ordinary roads. Bridges and tunnels (structures.py) decide the
+heights of the ways on them; their decks, supports, tubes and portal holes go to the optional part
+structures.bin. Railway and tram tracks, switches, level crossings and overhead lines go to the
+optional part rail.bin (rail.py; on bridges and in tunnels the track follows the structures
+profile). Terrain carving order per tile: roads, then water, then rail, then structures.
 """
 
 from __future__ import annotations
@@ -69,7 +70,8 @@ from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, of
 from .lighting import bake as bake_light
 from .osm_routes import Route
 from .path_clip import clip_path, drivable_surface, overlap_area
-from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve, junction_cap
+from .profile_solve import apply_planes, fade_along, junction_specs, planar_cap
+from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
@@ -213,6 +215,11 @@ class Centreline:
     left: np.ndarray  # (n, 2) unit vectors to the left
     y: np.ndarray  # (n,) surface height
     dist: np.ndarray  # (n,) distance along the line
+    bank: np.ndarray | None = None  # (n,) height change per metre to the left (None: level)
+
+    def at_offset(self, o: float) -> np.ndarray:
+        """Surface height `o` metres to the left of the centre line."""
+        return self.y if self.bank is None else self.y + self.bank * o
 
 
 def _centreline(points: np.ndarray, half_width: float, terrain: Terrain, lift: float,
@@ -253,7 +260,7 @@ def _centreline(points: np.ndarray, half_width: float, terrain: Terrain, lift: f
     return Centreline(p, left, y, dist)
 
 
-def _centreline_from(p: np.ndarray, y: np.ndarray) -> Centreline | None:
+def _centreline_from(p: np.ndarray, y: np.ndarray, bank: np.ndarray | None = None) -> Centreline | None:
     if len(p) < 2:
         return None
     tang = np.zeros_like(p)
@@ -263,7 +270,43 @@ def _centreline_from(p: np.ndarray, y: np.ndarray) -> Centreline | None:
     tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
     left = np.stack([tang[:, 1], -tang[:, 0]], axis=1)
     dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
-    return Centreline(p, left, y, dist)
+    return Centreline(p, left, y, dist, bank)
+
+
+BANK_CARVE_STRIPS = 4
+
+
+def _banked_carve(c: Centreline, half: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Carve lines (points, heights, half width) for a road whose cross-section tilts (`c.bank`):
+    lateral strips, each at the lower of its two edges, lowest first (`carve` keeps the first
+    line at full weight), so the ground stays below the road without a deep trench beside it."""
+    out = []
+    w = 2 * half / BANK_CARVE_STRIPS
+    for k in range(BANK_CARVE_STRIPS):
+        o0, o1 = -half + k * w, -half + (k + 1) * w
+        out.append((c.p + c.left * ((o0 + o1) / 2), np.minimum(c.at_offset(o0), c.at_offset(o1)), w / 2))
+    return sorted(out, key=lambda line: float(np.mean(line[1])))
+
+
+def _carve_with_banks(pts: np.ndarray, ys: np.ndarray, bank: np.ndarray, half: float):
+    """Carve lines for a road line as (tilted, level): runs of the same bank sign separately
+    (sharing their end points); tilted runs via `_banked_carve`, level runs as one line each.
+    `carve` keeps the first line at full weight, so pass all tilted strips first."""
+    key = np.sign(np.where(np.abs(bank) < 1e-9, 0.0, bank))
+    out, level = [], []
+    start = 0
+    for k in range(1, len(pts) + 1):
+        if k < len(pts) and key[k] == key[start]:
+            continue
+        sl = slice(start, min(k + 1, len(pts)))  # include the first point of the next run
+        if key[start] == 0:
+            level.append((pts[sl], ys[sl], half))
+        else:
+            c = _centreline_from(pts[sl], ys[sl], bank[sl])
+            if c is not None:
+                out += _banked_carve(c, half)
+        start = k
+    return out, level
 
 
 def _strip(c: Centreline, o1: float, o2: float, dy: float = 0.0, mask: np.ndarray | None = None):
@@ -271,8 +314,8 @@ def _strip(c: Centreline, o1: float, o2: float, dy: float = 0.0, mask: np.ndarra
 
     `mask` (n-1 booleans) selects which segments to emit (for dashed lines).
     """
-    a = np.column_stack([(c.p + c.left * o2)[:, 0], c.y + dy, (c.p + c.left * o2)[:, 1]])  # left edge
-    b = np.column_stack([(c.p + c.left * o1)[:, 0], c.y + dy, (c.p + c.left * o1)[:, 1]])  # right edge
+    a = np.column_stack([(c.p + c.left * o2)[:, 0], c.at_offset(o2) + dy, (c.p + c.left * o2)[:, 1]])  # left edge
+    b = np.column_stack([(c.p + c.left * o1)[:, 0], c.at_offset(o1) + dy, (c.p + c.left * o1)[:, 1]])  # right edge
     n = len(c.p)
     verts = np.empty((2 * n, 3))
     verts[0::2] = a
@@ -292,10 +335,11 @@ def _wall(c: Centreline, offset: float, y0: float, y1: float, facing_left: bool,
           mask: np.ndarray | None = None):
     """Vertical band along the line at `offset`, from y+y0 to y+y1 (e.g. a kerb face)."""
     q = c.p + c.left * offset
+    y = c.at_offset(offset)
     n = len(q)
     verts = np.empty((2 * n, 3))
-    verts[0::2] = np.column_stack([q[:, 0], c.y + y1, q[:, 1]])
-    verts[1::2] = np.column_stack([q[:, 0], c.y + y0, q[:, 1]])
+    verts[0::2] = np.column_stack([q[:, 0], y + y1, q[:, 1]])
+    verts[1::2] = np.column_stack([q[:, 0], y + y0, q[:, 1]])
     faces = []
     for i in range(n - 1):
         if mask is not None and not mask[i]:
@@ -348,7 +392,7 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
 
 
 def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> None:
-    """A tilted disc where ways simply continue into each other (closes the wedge gaps)."""
+    """A plane disc where ways simply continue into each other (closes the wedge gaps)."""
     arms: dict[int, list] = {}
     info: dict[int, tuple[np.ndarray, float, float]] = {}
     for nw, prof, pts, ys in profiles:
@@ -373,7 +417,7 @@ def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> N
                 if n > 0.5:
                     arms.setdefault(nid, []).append((d / n, (float(ys[j]) - h) / n))
     for nid, (p, h, rad) in info.items():
-        v, f = junction_cap(p, h - 0.008, arms.get(nid, []), rad)
+        v, f = planar_cap(p, h - 0.008, arms.get(nid, []), rad)
         carriageway.parts.append(trimesh.Trimesh(v, f, process=False))
 
 
@@ -406,13 +450,18 @@ def _add_road(prof: RoadProfile, c: Centreline, pieces: list[Centreline], mark_g
         markings.add(_strip(c, mk.offset - MARKING_WIDTH / 2, mk.offset + MARKING_WIDTH / 2, 0.012, mask))
 
 
-def _sub_centreline(line: RoadLine, d0: float, d1: float) -> Centreline | None:
+def _sub_centreline(line: RoadLine, d0: float, d1: float, bank=None) -> Centreline | None:
+    """The part of `line` between d0 and d1; `bank(dist)` gives its bank (None: level)."""
     pieces = split_line(line, [(-1.0, d0), (d1, line.length + 1.0)])
-    return _centreline_from(pieces[0].pts, pieces[0].ys) if pieces else None
+    if not pieces:
+        return None
+    p = pieces[0]
+    dd = p.d0 + np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p.pts, axis=0), axis=1))])
+    return _centreline_from(p.pts, p.ys, bank(dd) if bank is not None else None)
 
 
 def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, sidewalks: _MeshBucket,
-                   kerbs: _MeshBucket, markings: _MeshBucket) -> None:
+                   kerbs: _MeshBucket, markings: _MeshBucket, bank=None) -> None:
     """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines.
     All paint inside a junction (zebras, priority lines, stop lines) is draped onto its surface,
     which blends the roads there."""
@@ -420,13 +469,15 @@ def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, side
     for mesh in surfaces.meshes:
         carriageway.add(mesh)
     for j in layout.junctions:
-        for pts, ys in j.kerbs:
+        for k, (pts, ys) in enumerate(j.kerbs):
             dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
-            c = Centreline(pts, offset_normals(pts), ys, dist)  # carriageway on the left
+            kb = j.kerb_banks[k] if k < len(j.kerb_banks) else None
+            c = Centreline(pts, offset_normals(pts), ys, dist, kb)  # carriageway on the left
             sidewalks.add(_strip(c, -SIDEWALK_WIDTH, 0.0, KERB_HEIGHT))
             kerbs.add(_wall(c, 0.0, 0.0, KERB_HEIGHT, facing_left=True))
     for s in layout.zebras + layout.stop_lines:
-        c = _sub_centreline(lines[s.line], s.d0, s.d1)
+        c = _sub_centreline(lines[s.line], s.d0, s.d1,
+                            None if bank is None else (lambda dd, li=s.line: bank(li, dd)))
         if c is not None:
             markings.add(_strip(c, s.o1, s.o2, 0.012))
     for part in markings.parts:
@@ -1404,8 +1455,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         tags = w.tags
         if crossing_marking(tags, way=True):
             crossings.update(n.ref for n in w.nodes)
-        if tags.get("area") == "yes" or tags.get("tunnel") in ("building_passage", "passage"):
-            continue  # building passages: left out as before (contract structures: not a tunnel)
+        # Building passages are ordinary ground roads (no tube, no lamps; the opening in the
+        # building is cut separately).
+        if tags.get("area") == "yes":
+            continue
         prof = road_profile(tags)
         pw = None if prof else path_width(tags)
         if prof is None and pw is None:
@@ -1422,10 +1475,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         is_tunnel = structures.tunnel_kind(tags) == "tunnel" and not is_bridge
         layer = structures.layer_of(tags, 1 if is_bridge else (-1 if is_tunnel else 0))
         if prof is not None:
-            drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer), prof))
+            drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
+                                    prof.rank), prof))
             if is_bridge or is_tunnel:
                 structure_tags[w.id] = dict(tags)
-            lit_by_way[w.id] = is_lit(tags)
+            lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
             road_meta.append((LineString(xz), {"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
                                                "width": round(prof.width, 2), "lanes": prof.lanes,
                                                "oneway": prof.oneway, "bridge": is_bridge}))
@@ -1440,7 +1494,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     over = _ground_or_water(surf, water)
     clearance = _clearance(extras, path_ways, surf, over)
     say("road network: profiles")
-    net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance)
+    # The junction layout depends only on the plan view: lay it out once without heights to
+    # know where each junction plane reaches, solve the profiles, then lay it out for real.
+    flat = [RoadLine(nw.nodes, nw.xz, nw.xz, np.zeros(len(nw.xz)), prof, nw.bridge or nw.tunnel)
+            for nw, prof in drivable]
+    specs = junction_specs(build_junctions(flat, crossings - unmarked, signals))
+    net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs)
     drivable = [(nw, prof) for nw, prof in drivable if nw.way_id not in net.dropped]
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
@@ -1448,8 +1507,36 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel, nw.tunnel)
              for nw, prof, pts, ys in profiles]
     layout = build_junctions(lines, crossings - unmarked, signals)
-    carve_lines = [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles if not nw.bridge and not nw.tunnel] + \
-        layout.carve_lines()
+    bank_ends, shift_ends = apply_planes(layout, lines, net.planes)
+    # Road ends that junctions crowding together kept off their plane are moved onto it.
+    for li, ends in shift_ends.items():
+        ln = lines[li]
+        ln.ys = ln.ys + fade_along(ln.dist, ln.length, ends, layout.cuts.get(li, []))
+        profiles[li] = (*profiles[li][:2], ln.pts, ln.ys)
+    dev = np.abs(net.deviation[~np.isnan(net.deviation)])
+    if len(dev):
+        say(f"road profiles: {len(net.deviation)} support points, {len(net.deviation) - len(dev)} on structures or "
+            f"near terrain walls; the others moved from the terrain by p99 {np.percentile(dev, 99):.2f} m, "
+            f"max {dev.max():.2f} m")
+
+    def bank(li: int, dist: np.ndarray) -> np.ndarray | None:
+        ends = bank_ends.get(li)
+        return None if not ends else fade_along(dist, lines[li].length, ends, layout.cuts.get(li, []))
+
+    # Tilted road ends first (lateral strips, lowest first): `carve` keeps the first line at
+    # full weight, so no level road beside them can hold the ground above their low edge.
+    tilted, level = [], []
+    for li, ln in enumerate(lines):
+        if ln.bridge:
+            continue
+        b = bank(li, ln.dist)
+        if b is None:
+            level.append((ln.pts, ln.ys, profiles[li][0].half_width))
+        else:
+            t, lv = _carve_with_banks(ln.pts, ln.ys, b, profiles[li][0].half_width)
+            tilted += t
+            level += lv
+    carve_lines = tilted + level + layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
     # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).
@@ -1473,15 +1560,18 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
         f"{len(holes)} portal holes")
     for li, ln in enumerate(lines):
-        c = _centreline_from(ln.pts, ln.ys)
+        c = _centreline_from(ln.pts, ln.ys, bank(li, ln.dist))
         if c is None:
             continue
-        pieces = [_centreline_from(p.pts, p.ys) for p in split_line(ln, layout.cuts.get(li, []))]
+        pieces = []
+        for p in split_line(ln, layout.cuts.get(li, [])):
+            dd = p.d0 + np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p.pts, axis=0), axis=1))])
+            pieces.append(_centreline_from(p.pts, p.ys, bank(li, dd)))
         _add_road(ln.prof, c, [p for p in pieces if p is not None], layout.mark_gaps.get(li, []),
                   layout.edge_gaps.get(li, []), carriageway, sidewalks, kerbs, markings)
-    say(f"junctions: {len(layout.junctions)} polygons, {len(layout.zebras)} zebra stripes, "
-        f"{len(layout.stop_lines)} stop lines")
-    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings)
+    say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
+        f"stripes, {len(layout.stop_lines)} stop lines")
+    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank)
     _add_junction_caps(profiles, layout.joins, carriageway)
     # Paths never lie on the carriageway: cut them where they cross a road or a junction.
     on_road = drivable_surface([(LineString(nw.xz), prof.width) for nw, prof in drivable

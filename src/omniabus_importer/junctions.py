@@ -214,6 +214,7 @@ class Junction:
     outline_y: np.ndarray | None = None
     # Kerb lines (points, heights), carriageway on their left; the sidewalk lies on the right.
     kerbs: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
+    kerb_banks: list[np.ndarray] = field(default_factory=list)  # per kerb point, set on a plane junction
     polygon: Polygon | None = None
     # Cut edges (right end, left end, road height): where the trimmed roads meet the junction.
     cut_edges: list[tuple[np.ndarray, np.ndarray, float]] = field(default_factory=list)
