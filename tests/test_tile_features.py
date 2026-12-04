@@ -363,7 +363,7 @@ def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
     assert abs(ceiling - (g + 3.0)) < 0.2, "ceiling at the maxheight above the ground"
     closed = _building_mesh_in_town_frame(closed_view)
     assert len(_hits(closed, [35, g + 1.5, 0], [0, 0, -1])) == 2
-    # The passage's side walls are blind: their facade eave (UV v) is the ground height (UV u).
+    # The passage's side walls are blind: their facade eave (UV v) lies below the ground height (UV u).
     centres = []
     for key in view.metas:
         sc = view.scene(key)
@@ -372,7 +372,7 @@ def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
                 tf, geom = sc.graph[node]
                 m = sc.geometry[geom]
                 uv = np.asarray(m.visual.uv)[m.faces[:, 0]]
-                plain = np.isclose(uv[:, 1], np.mod(uv[:, 0], 1000.0) - 500.0, atol=0.01)
+                plain = uv[:, 1] < np.mod(uv[:, 0], 1000.0) - 500.0
                 c = m.triangles_center[plain]
                 centres.append(view._move(key, c @ tf[:3, :3].T + tf[:3, 3]))
     centres = np.vstack(centres)

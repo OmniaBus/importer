@@ -94,6 +94,9 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
     return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))))
 
 
+BLIND_EAVE_DROP = 1.0  # m: blind walls get their eave this far below the ground (facade_uv)
+
+
 def facade_uv(n_vertices: int, base: float, levels: int, eave: float,
               blind: np.ndarray | None = None) -> np.ndarray:
     """Per-vertex facade data for the game's building shader, stored as UV:
@@ -101,10 +104,11 @@ def facade_uv(n_vertices: int, base: float, levels: int, eave: float,
     The shader derives storey height = (eave - base) / levels and lays out window rows
     from the ground floor up; nothing above the eave (gables) gets windows.
     `blind` (per-vertex mask): plain walls without windows or cornice, e.g. inside a passage.
-    Their eave is put at the ground height, so no storey row lies below it."""
+    Their eave is put below the ground height (BLIND_EAVE_DROP), so no storey row lies below it
+    and the cornice band under the eave stays underground."""
     uv = np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
     if blind is not None:
-        uv[blind, 1] = base
+        uv[blind, 1] = base - BLIND_EAVE_DROP
     return uv
 
 

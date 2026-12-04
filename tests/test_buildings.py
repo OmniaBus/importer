@@ -51,9 +51,9 @@ def test_levels_and_facade_uv():
     assert np.allclose(uv[0], [5762.5, 277.5])
     levels, rest = divmod(uv[0, 0], 1000.0)
     assert levels == 5 and np.isclose(rest - 500.0, 262.5)
-    # Blind walls (passage sides): eave at the ground height, so the shader draws no window row.
+    # Blind walls (passage sides): eave below the ground, so the shader draws no window row or cornice.
     uv = facade_uv(3, 262.5, 5, 277.5, blind=np.array([False, True, False]))
-    assert np.allclose(uv[:, 1], [277.5, 262.5, 277.5])
+    assert np.allclose(uv[:, 1], [277.5, 261.5, 277.5])
     assert np.allclose(uv[:, 0], 5762.5)
 
 
