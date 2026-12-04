@@ -1,15 +1,11 @@
-"""Feature switches of build_tile on a second synthetic scene: shops, woods, bridges, tunnels, tree rows."""
+"""Feature switches of build_region on a second synthetic scene: shops, woods, bridges, tunnels, tree rows.
 
-import json
+The scene is checked in the town's own frame (RegionView), across all tiles of the region."""
 
 import numpy as np
-import pytest
-import trimesh
 
-from omniabus_importer.osm_routes import find_routes
-from omniabus_importer.tile_build import TileConfig, build_tile
 from omniabus_importer.vegetation import GROUND_PALETTE
-from conftest import LAT0, LON0, OsmBuilder, make_town, read_groundcover, read_terrain
+from conftest import OsmBuilder, RegionView, build_town_region, make_town, read_groundcover
 
 
 def _build(osm, tmp_path, dem, extra, sidewalks=True):
@@ -17,10 +13,9 @@ def _build(osm, tmp_path, dem, extra, sidewalks=True):
     make_town(osm, sidewalks)
     extra(osm)
     pbf = osm.write(tmp_path / "scene.osm.pbf")
-    cfg = TileConfig("feat", pbf, dem, (LON0 - 0.005, LAT0 - 0.003, LON0 + 0.005, LAT0 + 0.003))
-    out = tmp_path / "tile"
-    stats = build_tile(cfg, find_routes(pbf, "99"), str(out))
-    return out, json.loads((out / "tile.json").read_text()), stats
+    out = tmp_path / "region"
+    stats = build_town_region(pbf, dem, out)
+    return out, RegionView(out), stats
 
 
 def test_shop_on_the_house_gives_it_shop_fronts(osm, tmp_path, flat_dem):
@@ -42,23 +37,20 @@ def test_wood_is_filled_with_conifers_and_trees_stay_off_the_road(osm, tmp_path,
         ring = [b.node(70 + i, dx, dy) for i, (dx, dy) in enumerate(((-250, -60), (-100, -60), (-100, 60), (-250, 60)))]
         b.way(120, ring + [ring[0]], natural="wood", leaf_type="needleleaved")
 
-    out, meta, _ = _build(osm, tmp_path, flat_dem, extra)
-    recs = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
-    assert meta["trees"]["count"] > 20
+    out, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    recs = view.trees()
+    assert stats["trees"] == len(recs) > 20
     assert (recs[:, 4] == 1).sum() > 20, "needleleaved wood must produce conifers (kind 1)"
     in_wood = recs[(recs[:, 0] > -250) & (recs[:, 0] < -100)]
     assert len(in_wood) > 20
     assert np.abs(in_wood[:, 2]).min() > 3.0, "no tree may stand on the carriageway of the road crossing the wood"
     # Ground cover: the wood's class inside it (z = -north, so the ring spans z -60..60), default outside.
-    g = meta["groundcover"]
-    cover = read_groundcover(out, meta)
-
-    def at(x, z):
-        return g["palette"][cover[int(round((z - g["min_z"]) / 4)), int(round((x - g["min_x"]) / 4))]]
-
-    assert at(-180, 40) == "wood" and at(-180, -40) == "wood"
-    assert at(0, 100) == "default" and at(-300, 0) == "default"
-    assert set(np.unique(cover)) == {0, GROUND_PALETTE.index("wood")}
+    assert view.cover(-180, 40) == "wood" and view.cover(-180, -40) == "wood"
+    assert view.cover(0, 100) == "default" and view.cover(-300, 0) == "default"
+    classes = set()
+    for key, meta in view.metas.items():
+        classes |= set(np.unique(read_groundcover(out, key, meta)).tolist())
+    assert classes == {0, GROUND_PALETTE.index("wood")}
 
 
 def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
@@ -70,8 +62,8 @@ def test_bridge_and_tunnel_handling(osm, tmp_path, flat_dem):
         b.way(130, [80, 81], highway="residential", bridge="yes", layer="1")
         b.way(131, [82, 83], highway="residential", tunnel="yes")
 
-    _, meta, _ = _build(osm, tmp_path, flat_dem, extra)
-    roads = {r["osm_id"]: r for r in meta["roads"]}
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    roads = view.roads()
     assert roads[130]["bridge"] is True
     assert 131 not in roads, "tunnels are skipped (documented v0 limitation)"
 
@@ -91,26 +83,20 @@ def test_tree_row_and_sidewalk_ways(tmp_path, flat_dem):
     # Baseline without the town's own sidewalk=both, so any sidewalk mesh comes from the new ways.
     base_dir = tmp_path / "base"
     out_dir = tmp_path / "with"
-    out_base, base, _ = _build(OsmBuilder(), base_dir, flat_dem, lambda b: None, sidewalks=False)
-    out, meta, _ = _build(OsmBuilder(), out_dir, flat_dem, lambda b: (extra(b), paths(b)), sidewalks=False)
-    assert 141 not in {r["osm_id"] for r in meta["roads"]}  # footways are paths, not roads
-    added = meta["trees"]["count"] - base["trees"]["count"]
+    _, base, base_stats = _build(OsmBuilder(), base_dir, flat_dem, lambda b: None, sidewalks=False)
+    _, view, stats = _build(OsmBuilder(), out_dir, flat_dem, lambda b: (extra(b), paths(b)), sidewalks=False)
+    assert 141 not in view.roads()  # footways are paths, not roads
+    added = stats["trees"] - base_stats["trees"]
     assert added >= 3  # the row is interpolated between its nodes
-    recs = np.fromfile(out / "trees.bin", "<f4").reshape(-1, 5)
-    row = recs[np.isclose(recs[:, 2], 60.0, atol=1.5)]  # tile z = -north, the row lies 60 m south of the road
+    recs = view.trees()
+    row = recs[np.isclose(recs[:, 2], 60.0, atol=1.5)]  # z = -north, the row lies 60 m south of the road
     assert len(row) >= 3
-    assert any(n.startswith("sidewalks_") for n in trimesh.load(out / "meshes.glb").geometry)
-    assert not any(n.startswith("sidewalks_") for n in trimesh.load(out_base / "meshes.glb").geometry)
-
-
-def _vertices(scene, prefix):
-    """World-space vertices of all meshes whose node name starts with `prefix`."""
-    out = []
-    for node in scene.graph.nodes_geometry:
-        if node.startswith(prefix):
-            tf, geom = scene.graph[node]
-            out.append(trimesh.transform_points(scene.geometry[geom].vertices, tf))
-    return np.vstack(out) if out else np.zeros((0, 3))
+    assert view.faces("sidewalks_") > 0
+    assert base.faces("sidewalks_") == 0
+    # Paths are draped onto the terrain of the tile that holds them: never below the ground.
+    walk = view.vertices("sidewalks_")
+    for x, y, z in walk[::7]:
+        assert y >= view.height(x, z) + 0.05
 
 
 def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
@@ -129,27 +115,24 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
         b.node(11, 0, -400)
         b.way(104, [11, 10], highway="residential")
 
-    out, meta, _ = _build(osm, tmp_path, flat_dem, extra)
-    scene = trimesh.load(out / "meshes.glb")
-    names = list(scene.graph.nodes_geometry)
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    names = [n for k in view.metas for n in view.scene(k).graph.nodes_geometry]
     assert not any(n.startswith("junction") for n in names), "junctions reuse the game's mesh prefixes"
-    roads = _vertices(scene, "roads_")
-    # The T-junction at node 3 (tile origin) is one asphalt surface around the node.
+    roads = view.vertices("roads_")
+    # The T-junction at node 3 (town origin) is one asphalt surface around the node.
     near = roads[np.hypot(roads[:, 0], roads[:, 2]) < 2.0]
     assert len(near) >= 1
     # Zebra stripes across the main road at x = 150 (stripes run along the road, 3 m long).
-    paint = _vertices(scene, "markings_")
+    paint = view.vertices("markings_")
     zebra = paint[(np.abs(paint[:, 0] - 150) <= 1.6) & (np.abs(paint[:, 2]) < 3.3)]
     assert len(np.unique(np.round(zebra[:, 2], 2))) >= 10
     assert not np.any((np.abs(paint[:, 0] + 150) <= 1.4) & (np.abs(paint[:, 2]) < 3.3) &
                       (np.abs(np.abs(paint[:, 2]) - 2.95) > 0.2)), "no zebra on an unmarked crossing"
     # Kerbs bend round the junction corners (vertices off the straight kerb lines).
-    kerb = _vertices(scene, "kerbs_")
+    kerb = view.vertices("kerbs_")
     corner = kerb[(np.abs(kerb[:, 0]) < 12) & (np.abs(kerb[:, 2]) > 3.4) & (np.abs(kerb[:, 0]) > 3.0)]
     assert len(corner) > 0
     # Terrain is shaped under the junction: never above the road surface there.
-    t = meta["terrain"]
-    h = read_terrain(out, meta)
-    c0 = int(round((0 - t["min_x"]) / t["spacing"]))
-    r0 = int(round((0 - t["min_z"]) / t["spacing"]))
-    assert h[r0 - 2:r0 + 3, c0 - 2:c0 + 3].max() <= near[:, 1].min()
+    for x in (-4.0, 0.0, 4.0):
+        for z in (-4.0, 0.0, 4.0):
+            assert view.height(x, z) <= near[:, 1].min()

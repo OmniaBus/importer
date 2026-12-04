@@ -13,7 +13,10 @@ from .geo import EnuFrame
 
 class ElevationModel:
     """Bilinear sampling of one raster DEM. Heights as stored in the raster
-    (Copernicus: orthometric, EGM2008 geoid)."""
+    (Copernicus: orthometric, EGM2008 geoid).
+
+    Nodata/NaN cells are filled with the height of the nearest valid cell when the raster is
+    opened, so `sample()` never returns the nodata marker; `covered()` still reports them."""
 
     def __init__(self, path: str):
         self._ds = rasterio.open(path)
@@ -22,7 +25,16 @@ class ElevationModel:
         epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
         self.nodata = self._ds.nodata
-        self._valid_cells = None  # built lazily by covered()
+        bad = ~np.isfinite(self._data)
+        if self.nodata is not None:
+            bad |= self._data == self.nodata
+        ok = ~bad
+        # Per cell: all four corners of the bilinear stencil starting here are valid data.
+        self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
+        if bad.any() and ok.any():
+            from scipy.ndimage import distance_transform_edt
+            _, (ri, ci) = distance_transform_edt(bad, return_indices=True)
+            self._data = self._data[ri, ci]
 
     def close(self) -> None:
         self._ds.close()
@@ -55,13 +67,6 @@ class ElevationModel:
         """Boolean mask: the point lies inside the raster extent and none of the four cells
         `sample()` interpolates between is nodata/NaN."""
         x, y = self._locate(lon, lat)
-        if self._valid_cells is None:
-            bad = ~np.isfinite(self._data)
-            if self.nodata is not None:
-                bad |= self._data == self.nodata
-            # Per cell: all four corners of the bilinear stencil starting here are valid data.
-            ok = ~bad
-            self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
         h, w = self._data.shape
         x = np.nan_to_num(x, nan=-1e9, posinf=-1e9, neginf=-1e9)  # non-finite -> outside, no cast warning
         y = np.nan_to_num(y, nan=-1e9, posinf=-1e9, neginf=-1e9)
@@ -107,3 +112,33 @@ def profile_along(points: list[tuple[float, float]], dem: ElevationModel, step: 
     n = np.interp(dist, cum, enu[:, 1])
     lon, lat, _ = frame.to_geodetic(np.stack([e, n, np.zeros_like(e)], axis=-1))
     return Profile(dist, dem.sample(lon, lat), float(1.0 - dem.covered(lon, lat).mean()))
+
+
+class Geoid:
+    """Geoid undulation N (m), so that ellipsoidal height = orthometric height + N (ADR 0007).
+
+    Either a raster of N (e.g. the PROJ grid `at_bev_GEOID_GRS80_Oesterreich.tif` for heights
+    in EVRF2000 Austria, or `us_nga_egm08_25.tif` for EGM2008), or a constant (tests, or DEMs
+    that already hold ellipsoidal heights: 0).
+    """
+
+    def __init__(self, source: str | float):
+        self.source = source
+        self._raster = ElevationModel(source) if isinstance(source, str) else None
+        self._constant = None if isinstance(source, str) else float(source)
+        if self._constant is not None and not np.isfinite(self._constant):
+            raise ValueError("constant geoid undulation must be finite")
+
+    def close(self) -> None:
+        if self._raster is not None:
+            self._raster.close()
+
+    def undulation(self, lon, lat) -> np.ndarray:
+        if self._raster is None:
+            return np.full(np.shape(np.atleast_1d(np.asarray(lon, float))), self._constant)
+        return self._raster.sample(lon, lat)
+
+    def covered(self, lon, lat) -> np.ndarray:
+        if self._raster is None:
+            return np.ones(np.shape(np.atleast_1d(np.asarray(lon, float))), bool)
+        return self._raster.covered(lon, lat)

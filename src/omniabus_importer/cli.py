@@ -9,7 +9,8 @@ from . import __version__, cli_catalogue
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
 from .heightfield import HeightRangeError
-from .tile_build import DemCoverageError, TileConfig, build_tile
+from .tile_build import (MAX_TILES, MAX_ZOOM, MIN_ZOOM, DemCoverageError, RegionConfig, RegionError, build_region,
+                         region_tiles_for_routes)
 from .osm_routes import RouteNotFound, find_routes
 
 
@@ -46,31 +47,41 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_build_tile(args: argparse.Namespace) -> int:
-    routes = find_routes(args.pbf, args.ref, operator=args.operator)
-    min_lon = min(r.bounds()[0] for r in routes)
-    min_lat = min(r.bounds()[1] for r in routes)
-    max_lon = max(r.bounds()[2] for r in routes)
-    max_lat = max(r.bounds()[3] for r in routes)
-    # Margin in degrees (~args.margin metres).
-    dlat = args.margin / 111_320.0
-    dlon = dlat / max(0.1, __import__("math").cos(__import__("math").radians((min_lat + max_lat) / 2)))
+def _cmd_build_region(args: argparse.Namespace) -> int:
     if not 0.0 <= args.min_dem_coverage <= 1.0:
         print("error: --min-dem-coverage must be within 0..1", file=sys.stderr)
         return 2
-    cfg = TileConfig(tile_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem,
-                     min_dem_coverage=args.min_dem_coverage,
-                     bounds=(min_lon - dlon, min_lat - dlat, max_lon + dlon, max_lat + dlat))
     try:
-        stats = build_tile(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
+        routes = find_routes(args.pbf, args.ref, operator=args.operator)
+    except RouteNotFound as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    try:
+        tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
+        geoid = args.geoid if args.geoid is not None else args.geoid_constant
+        cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
+                           tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles)
+        stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
         return 2
-    except HeightRangeError as e:
+    except (HeightRangeError, RegionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    print(f"tile {args.id} -> {args.out}: {stats}")
+    print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")
     return 0
+
+
+def _int_range(lo: int, hi: int):
+    def parse(text: str) -> int:
+        try:
+            v = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"must be within {lo}..{hi}, got {v}")
+        return v
+    return parse
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -93,20 +104,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"))
     p.set_defaults(func=_cmd_extract)
 
-    p = sub.add_parser("build-tile", help="build a v0 tile around one or more transit lines")
+    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.7) around one or more transit lines")
     p.add_argument("--pbf", required=True)
-    p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the area")
+    p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the region")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--geoid", help="geoid undulation raster N (ellipsoidal = DEM height + N), e.g. the PROJ grid "
+                                   "at_bev_GEOID_GRS80_Oesterreich.tif for Austrian DEM heights")
+    g.add_argument("--geoid-constant", type=float, metavar="METRES",
+                   help="constant geoid undulation instead of a raster (0 if the DEM is already ellipsoidal)")
     p.add_argument("--ref", required=True, nargs="+")
     p.add_argument("--operator")
-    p.add_argument("--id", required=True, help="tile id, e.g. linz38-dev")
+    p.add_argument("--id", required=True, help="region id, e.g. linz38")
     p.add_argument("--name", help="region name for the place search, e.g. 'Linz'")
-    p.add_argument("--out", required=True, help="output directory")
+    p.add_argument("--out", required=True, help="output directory (manifest.json + <z>/<x>/<y>/<part>.zst)")
+    p.add_argument("--zoom", type=_int_range(MIN_ZOOM, MAX_ZOOM), default=14,
+                   help=f"tile zoom level, {MIN_ZOOM}-{MAX_ZOOM} (default 14)")
+    p.add_argument("--buffer-tiles", type=_int_range(0, 8), default=1, metavar="N",
+                   help="rings of tiles around the tiles the lines touch, 0-8 (default 1)")
+    p.add_argument("--max-tiles", type=_int_range(1, 4096), default=MAX_TILES, metavar="N",
+                   help=f"fail if the region would have more tiles (default {MAX_TILES}; ~10 MB of memory per tile)")
     p.add_argument("--min-dem-coverage", type=float, default=1.0, metavar="FRACTION",
-                   help="required fraction (0-1) of the tile covered by real DEM data; default 1 = fail if any "
+                   help="required fraction (0-1) of every tile covered by real DEM data; default 1 = fail if any "
                         "part is outside the raster or nodata; lower values fill the gap with the nearest valid "
                         "height and warn (0 = accept any partial coverage; no coverage at all always fails)")
-    p.add_argument("--margin", type=float, default=300.0, help="metres around the lines")
-    p.set_defaults(func=_cmd_build_tile)
+    p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)
 

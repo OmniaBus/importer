@@ -52,9 +52,14 @@ def _residuals(q: np.ndarray) -> np.ndarray:
     return ((u - pred) % 65536).astype(np.uint16).view(np.int16)
 
 
+def residual_bytes(q: np.ndarray) -> bytes:
+    """int16-le residuals of the 2-D predictor W + N - NW (encoding `int16-le-pred2d`)."""
+    return _residuals(q).astype("<i2").tobytes()
+
+
 def pack(q: np.ndarray) -> bytes:
-    """terrain.bin bytes: one zstd frame of int16-le residuals of the 2-D predictor W + N - NW."""
-    return zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(_residuals(q).astype("<i2").tobytes())
+    """terrain.bin.zst bytes: one zstd frame of `residual_bytes`."""
+    return zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(residual_bytes(q))
 
 
 def unpack(blob: bytes, width: int, depth: int) -> np.ndarray:

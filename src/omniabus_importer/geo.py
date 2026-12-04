@@ -51,7 +51,7 @@ class EnuFrame:
     lat: float
     h: float = 0.0
 
-    def _rotation(self) -> np.ndarray:
+    def rotation(self) -> np.ndarray:
         lon = np.radians(self.lon)
         lat = np.radians(self.lat)
         sl, cl = np.sin(lon), np.cos(lon)
@@ -68,13 +68,22 @@ class EnuFrame:
         ox, oy, oz = geodetic_to_ecef(self.lon, self.lat, self.h)
         x, y, z = geodetic_to_ecef(np.asarray(lon_deg, float), np.asarray(lat_deg, float), np.asarray(h, float))
         d = np.stack([x - ox, y - oy, z - oz], axis=-1)
-        return d @ self._rotation().T
+        return d @ self.rotation().T
 
     def to_geodetic(self, enu) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """ENU metres (..., 3) -> geodetic lon, lat (degrees), h (m)."""
         ox, oy, oz = geodetic_to_ecef(self.lon, self.lat, self.h)
-        d = np.asarray(enu, float) @ self._rotation()
+        d = np.asarray(enu, float) @ self.rotation()
         return ecef_to_geodetic(d[..., 0] + ox, d[..., 1] + oy, d[..., 2] + oz)
+
+    def to_godot(self, lon_deg, lat_deg, h=0.0) -> np.ndarray:
+        """Geodetic -> Godot coordinates (x = east, y = up, z = -north) in this frame."""
+        return enu_to_godot(self.to_enu(lon_deg, lat_deg, h))
+
+    def godot_to_geodetic(self, xyz) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Godot coordinates (..., 3) in this frame -> geodetic lon, lat (degrees), h (m)."""
+        p = np.asarray(xyz, float)
+        return self.to_geodetic(np.stack([p[..., 0], -p[..., 2], p[..., 1]], axis=-1))
 
 
 def enu_to_godot(enu) -> np.ndarray:
