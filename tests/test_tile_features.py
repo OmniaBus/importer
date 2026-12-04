@@ -5,7 +5,7 @@ The scene is checked in the town's own frame (RegionView), across all tiles of t
 import numpy as np
 
 from omniabus_importer.vegetation import GROUND_PALETTE
-from conftest import OsmBuilder, RegionView, build_town_region, make_town, read_groundcover
+from conftest import OsmBuilder, RegionView, build_town_region, make_town, read_groundcover, read_surface
 
 
 def _build(osm, tmp_path, dem, extra, sidewalks=True):
@@ -136,3 +136,55 @@ def test_junction_polygon_zebra_and_join_in_the_tile(osm, tmp_path, flat_dem):
     for x in (-4.0, 0.0, 4.0):
         for z in (-4.0, 0.0, 4.0):
             assert view.height(x, z) <= near[:, 1].min()
+
+
+def test_surface_part_marks_paved_ground(osm, tmp_path, flat_dem):
+    def extra(b):
+        ring = [b.node(150 + i, dx, dy) for i, (dx, dy) in enumerate(((100, 60), (140, 60), (140, 100), (100, 100)))]
+        b.way(160, ring + [ring[0]], place="square")
+        ring = [b.node(160 + i, dx, dy) for i, (dx, dy) in enumerate(((-180, 60), (-140, 60), (-140, 100), (-180, 100)))]
+        b.way(161, ring + [ring[0]], amenity="parking", surface="gravel")
+
+    out, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    assert view.surface(120, -80) == "paving"  # z = -north
+    assert view.surface(-160, -80) == "gravel"  # the surface tag beats the parking default
+    assert view.surface(0, -300) == "grass"
+    key = view.owner(120, -80)
+    entry = view.manifest["tiles"][key]["parts"]["surface.bin"]
+    assert entry["part_version"] == 1 and entry["raw_size"] > 0
+    meta = view.metas[key]
+    s = meta["surface"]
+    assert s["spacing"] == 2.0 and s["min_x"] == meta["terrain"]["min_x"] and s["min_z"] == meta["terrain"]["min_z"]
+    assert s["palette"][0] == "grass" and len(s["palette"]) <= 8
+    assert s["width"] == -(-(meta["bounds"]["max_x"] - s["min_x"]) // 2)  # ceil
+    assert read_surface(out, key, meta).shape == (s["depth"], s["width"])
+
+
+def test_no_surface_part_without_hard_ground(osm, tmp_path, flat_dem):
+    _, view, _ = _build(osm, tmp_path, flat_dem, lambda b: None)
+    for key, tile in view.manifest["tiles"].items():
+        assert ("surface" in view.metas[key]) == ("surface.bin" in tile["parts"])
+
+
+def test_surface_part_only_in_tiles_with_hard_ground(osm, tmp_path, flat_dem):
+    def extra(b):
+        ring = [b.node(150 + i, dx, dy) for i, (dx, dy) in enumerate(((100, 60), (140, 60), (140, 100), (100, 100)))]
+        b.way(160, ring + [ring[0]], place="square")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    has = [("surface.bin" in t["parts"]) for t in view.manifest["tiles"].values()]
+    assert any(has) and not all(has)  # the square lives in one tile; the others carry no part
+
+
+def test_closed_highway_ways_only_paint_with_area_yes(osm, tmp_path, flat_dem):
+    def extra(b):
+        def ring(first, y0, **tags):
+            pts = [b.node(first + i, dx, dy) for i, (dx, dy) in enumerate(((100, y0), (140, y0), (140, y0 + 40), (100, y0 + 40)))]
+            return pts + [pts[0]]
+
+        b.way(170, ring(170, 150), highway="pedestrian", area="yes")  # a pedestrian area
+        b.way(171, ring(180, 210), highway="footway", surface="asphalt")  # a footway loop around a lawn
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    assert view.surface(120, -170) == "paving"  # z = -north
+    assert view.surface(120, -230) == "grass"
