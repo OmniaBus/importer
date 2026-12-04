@@ -12,8 +12,10 @@ import random
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 import trimesh
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
 
 LEVEL_HEIGHT = 3.0  # m
 ROOF_PITCH = math.radians(35.0)
@@ -106,6 +108,118 @@ def _gable_rise(rect: Polygon) -> float:
     return 0.5 * min(sides) * math.tan(ROOF_PITCH)
 
 
+# --- Building passages (tunnel=building_passage): the way runs through a building, so the walls
+# get an opening where it enters and leaves, with side walls and a ceiling in between.
+PASSAGE_CLEARANCE = {"road": 3.5, "bus": 4.0, "footway": 2.5}  # m, without a maxheight/height tag
+PASSAGE_MIN_CLEARANCE = 2.2  # m: a lower opening (low building, odd tag) is not cut
+PASSAGE_MAX_CLEARANCE = 6.0
+PASSAGE_LINTEL = 0.4  # m of wall kept above the ceiling, at least
+PASSAGE_END_OVERSHOOT = 1.5  # m: the way ends on the wall; the opening is cut a bit beyond it
+PASSAGE_MIN_HALF_WIDTH = 1.0
+BUS_MIN_HALF_WIDTH = 2.0
+
+
+@dataclass
+class Passage:
+    way_id: int
+    line: LineString  # tile frame (x, z)
+    half_width: float  # m, the opening is this wide to either side of the line
+    clearance: float  # m above `floor`
+    floor: float  # absolute y of the passage floor (the highest ground along it)
+
+
+def passage_clearance(tags, kind: str) -> float:
+    """Free height: maxheight, else height, else the default for `kind` (road | bus | footway)."""
+    for key in ("maxheight", "height"):
+        v = _num(tags.get(key))
+        if v is not None:
+            return min(max(v, PASSAGE_MIN_CLEARANCE), PASSAGE_MAX_CLEARANCE)
+    return PASSAGE_CLEARANCE[kind]
+
+
+def is_passage(tags) -> bool:
+    return tags.get("tunnel") == "building_passage" and "highway" in tags
+
+
+def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool = False) -> Passage | None:
+    """A passage from a building_passage way (`xz` tile-frame points); None when the way is no
+    route for traffic (e.g. an unknown highway value)."""
+    from .road_profile import path_width, road_profile  # local: road_profile is unrelated to the mesher
+
+    if len(xz) < 2:
+        return None
+    prof = road_profile(tags)
+    if prof is not None:
+        half = prof.total_half_width
+        kind = "bus" if bus else "road"
+    else:
+        pw = path_width(tags)
+        if pw is None:
+            return None
+        half, kind = pw / 2, "footway"
+    if bus:
+        half = max(half, BUS_MIN_HALF_WIDTH)
+    return Passage(way_id, LineString(xz), max(half, PASSAGE_MIN_HALF_WIDTH), passage_clearance(tags, kind), floor)
+
+
+def _opening(poly: Polygon, passage: Passage):
+    """The part of the building the passage runs through; None unless it reaches the outside."""
+    line = passage.line
+    pts = [np.array(c) for c in line.coords]
+
+    def beyond(end: int, nxt: int):
+        d = pts[end] - pts[nxt]
+        n = np.linalg.norm(d)
+        end_pt = shapely.Point(pts[end])
+        at_wall = not poly.contains(end_pt) or poly.exterior.distance(end_pt) < PASSAGE_END_OVERSHOOT
+        # A way that ends inside the building (not at a wall) stays a dead end.
+        return [pts[end] + d / n * PASSAGE_END_OVERSHOOT] if n > 0 and at_wall else []
+
+    pts = beyond(0, 1) + pts + beyond(-1, -2)
+    corridor = LineString(pts).buffer(passage.half_width, cap_style="flat", join_style="mitre")
+    region = corridor.intersection(poly)
+    if region.is_empty or region.area < 1.0 or poly.exterior.intersection(region).length < 0.5:
+        return None
+    return region
+
+
+def _polygons(g) -> list[Polygon]:
+    parts = [g] if g.geom_type == "Polygon" else [x for x in getattr(g, "geoms", []) if x.geom_type == "Polygon"]
+    return [x for x in parts if x.area > 0.05]
+
+
+def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float]]:
+    """(region, ceiling y) per passage that cuts through the building. Where passages cross,
+    the first one's ceiling wins."""
+    out: list[tuple[Polygon, float]] = []
+    taken = None
+    for p in passages:
+        region = _opening(poly, p)
+        if region is None:
+            continue
+        ceiling = min(p.floor + p.clearance, top - PASSAGE_LINTEL)
+        if ceiling - p.floor < PASSAGE_MIN_CLEARANCE:
+            continue  # the building is too low to be driven through
+        if taken is not None:
+            region = region.difference(taken)
+        taken = region if taken is None else unary_union([taken, region])
+        if region.area > 0.05:
+            out.append((region, ceiling))
+    return out
+
+
+def _lintel(poly: Polygon, region, ceiling: float, top: float) -> trimesh.Trimesh:
+    """The wall mass above an opening: its underside is the ceiling, its top continues the roof
+    deck. Only the faces on the building's outer wall are kept (the sides above the opening are
+    inside the neighbouring walls)."""
+    pieces = [_to_world(trimesh.creation.extrude_polygon(g, top - ceiling), ceiling) for g in _polygons(region)]
+    m = trimesh.util.concatenate(pieces)
+    vertical = np.abs(m.face_normals[:, 1]) < 0.3
+    centres = m.triangles_center
+    on_wall = shapely.distance(shapely.points(centres[:, [0, 2]]), poly.exterior) < 1e-3
+    return trimesh.Trimesh(m.vertices, m.faces[~vertical | on_wall], process=False)
+
+
 def _to_world(mesh: trimesh.Trimesh, base: float) -> trimesh.Trimesh:
     """trimesh extrudes in the XY plane along +Z; map (x, y, z) -> (x, base + z, y).
     Swapping axes mirrors the mesh, so the faces are flipped back to point outwards."""
@@ -114,12 +228,26 @@ def _to_world(mesh: trimesh.Trimesh, base: float) -> trimesh.Trimesh:
     return out
 
 
-def building_mesh(spec: BuildingSpec, base: float) -> tuple[trimesh.Trimesh, trimesh.Trimesh | None]:
-    """(walls incl. flat roof, pitched roof or None). `base` = lowest ground height under the footprint."""
+def building_mesh(spec: BuildingSpec, base: float,
+                  passages: tuple[Passage, ...] | list[Passage] = ()) -> tuple[trimesh.Trimesh, trimesh.Trimesh | None]:
+    """(walls incl. flat roof, pitched roof or None). `base` = lowest ground height under the footprint.
+
+    `passages` (tunnel=building_passage ways through this building) are cut into the walls as
+    short tunnels: an opening where the way enters and leaves, side walls and a ceiling."""
     poly = spec.footprint.buffer(0)
     if poly.geom_type != "Polygon":
         poly = max(poly.geoms, key=lambda g: g.area)
-    walls = _to_world(trimesh.creation.extrude_polygon(poly, spec.height + SINK), base - SINK)
+    top = base + spec.height
+    openings = _openings(poly, passages, top)
+    if openings:
+        shell = poly.difference(unary_union([region for region, _ in openings]))
+        pieces = [_to_world(trimesh.creation.extrude_polygon(g, spec.height + SINK), base - SINK)
+                  for g in _polygons(shell)]
+        for region, ceiling in openings:
+            pieces.append(_lintel(poly, region, ceiling, top))
+        walls = trimesh.util.concatenate(pieces)
+    else:
+        walls = _to_world(trimesh.creation.extrude_polygon(poly, spec.height + SINK), base - SINK)
     if not spec.gabled:
         return walls, None
     rect = np.array(spec.footprint.minimum_rotated_rectangle.exterior.coords)[:4]
@@ -168,8 +296,6 @@ def shopfront_faces(walls: trimesh.Trimesh, roads) -> np.ndarray:
     in front of it (outward normal pointing towards the road). `roads`: shapely geometry of
     road centre lines in the tile frame (x, z).
     """
-    import shapely
-
     normals = walls.face_normals
     vertical = np.abs(normals[:, 1]) < 0.3
     mask = np.zeros(len(normals), bool)
