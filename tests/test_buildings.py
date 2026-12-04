@@ -186,3 +186,15 @@ def test_passage_for_way_kinds():
     foot = passage_for_way(6, {"highway": "footway", "tunnel": "building_passage"}, xz, 100.0)
     assert foot.clearance == 2.5 and foot.half_width < road.half_width + 1
     assert passage_for_way(7, {"highway": "proposed"}, xz, 100.0) is None
+
+
+def test_passage_ending_on_a_wall_vertex_leaves_no_sliver_of_wall():
+    # Real case (Linz, way 144463170): both way nodes are vertices of the footprint ring, the
+    # walls are oblique to the way. No wall face may remain across the opening.
+    poly = Polygon([(-16.46, -4.41), (-12.05, -10.12), (-11.05, -11.41), (-5.0, -2.18), (-3.66, -3.9), (-2.55, -5.35),
+                    (-3.41, -0.96), (-20.0, 4.0)]).buffer(0)
+    line = LineString([(-12.05, -10.12), (-3.66, -3.9)])
+    spec = building_spec(9, {"building": "apartments", "building:levels": "5", "roof:shape": "flat"}, poly)
+    walls, _ = building_mesh(spec, base=0.0, passages=[Passage(1, line, 1.75, 3.5, 0.0)])
+    d = np.array([8.39, 6.22]) / np.hypot(8.39, 6.22)
+    assert _hits(walls, [-12.05 - 8 * d[0], 1.5, -10.12 - 8 * d[1]], [d[0], 0, d[1]]) == [], "open at both ends"

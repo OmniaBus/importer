@@ -163,7 +163,9 @@ def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool =
 
 
 def _opening(poly: Polygon, passage: Passage):
-    """The part of the building the passage runs through; None unless it reaches the outside."""
+    """(part of the building the passage runs through, the whole corridor); None unless the
+    passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
+    not with the part inside: a way node on a wall would leave a zero-width sliver of wall."""
     line = passage.line
     pts = [np.array(c) for c in line.coords]
 
@@ -180,7 +182,7 @@ def _opening(poly: Polygon, passage: Passage):
     region = corridor.intersection(poly)
     if region.is_empty or region.area < 1.0 or poly.exterior.intersection(region).length < 0.5:
         return None
-    return region
+    return region, corridor
 
 
 def _polygons(g) -> list[Polygon]:
@@ -188,15 +190,16 @@ def _polygons(g) -> list[Polygon]:
     return [x for x in parts if x.area > 0.05]
 
 
-def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float]]:
-    """(region, ceiling y) per passage that cuts through the building. Where passages cross,
-    the first one's ceiling wins."""
-    out: list[tuple[Polygon, float]] = []
+def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float, Polygon]]:
+    """(region, ceiling y, corridor) per passage that cuts through the building. Where passages
+    cross, the first one's ceiling wins."""
+    out: list[tuple[Polygon, float, Polygon]] = []
     taken = None
     for p in passages:
-        region = _opening(poly, p)
-        if region is None:
+        found = _opening(poly, p)
+        if found is None:
             continue
+        region, corridor = found
         ceiling = min(p.floor + p.clearance, top - PASSAGE_LINTEL)
         if ceiling - p.floor < PASSAGE_MIN_CLEARANCE:
             continue  # the building is too low to be driven through
@@ -204,7 +207,7 @@ def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float]
             region = region.difference(taken)
         taken = region if taken is None else unary_union([taken, region])
         if region.area > 0.05:
-            out.append((region, ceiling))
+            out.append((region, ceiling, corridor))
     return out
 
 
@@ -240,10 +243,10 @@ def building_mesh(spec: BuildingSpec, base: float,
     top = base + spec.height
     openings = _openings(poly, passages, top)
     if openings:
-        shell = poly.difference(unary_union([region for region, _ in openings]))
+        shell = poly.difference(unary_union([corridor for _, _, corridor in openings]))
         pieces = [_to_world(trimesh.creation.extrude_polygon(g, spec.height + SINK), base - SINK)
                   for g in _polygons(shell)]
-        for region, ceiling in openings:
+        for region, ceiling, _ in openings:
             pieces.append(_lintel(poly, region, ceiling, top))
         walls = trimesh.util.concatenate(pieces)
     else:
