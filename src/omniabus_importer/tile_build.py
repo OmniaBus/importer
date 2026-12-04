@@ -948,7 +948,10 @@ def _tile_objects(t: _Tile, ti: int, placed, pos_w, owner, controllers, c_pos_w,
             if c.programs:
                 entry["programs"] = c.programs
             ctrl.append(entry)
-    return objects.encode(records, ctrl), len(records), len(ctrl)
+    try:
+        return objects.encode(records, ctrl), len(records), len(ctrl)
+    except ValueError as e:  # beyond the game's limits: it would refuse the part
+        raise RegionError(f"tile {t.id}: objects part: {e}") from e
 
 
 def _heading_in(m: np.ndarray, heading: np.ndarray) -> np.ndarray:

@@ -16,7 +16,7 @@ from .junctions import RoadLine
 from .objects import GROUND, ROAD, SIDEWALK
 from .road_profile import SIDEWALK_WIDTH
 
-POLE_INSET = 0.6  # m from the carriageway edge to a pole beside it
+POLE_INSET = 0.7  # m from the carriageway edge to a pole beside it (clear of KERB_CLEARANCE + MESH_SLACK)
 
 
 @dataclass

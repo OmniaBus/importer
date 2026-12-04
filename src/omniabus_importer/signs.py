@@ -124,16 +124,17 @@ def _travels(ln: RoadLine, direction: str | None) -> list[int]:
     return t
 
 
-def _towards_junction(ln: RoadLine, k: int, junction_nodes: set[int]) -> int:
-    """+1 if the nearer junction along the line lies ahead (larger distance), else -1."""
+def _junction_distance(ln: RoadLine, k: int, junction_nodes: set[int]) -> tuple[float, int]:
+    """Distance along the line from its node k to the nearest junction, and the direction to it
+    (+1 ahead = larger distance, -1 behind); (inf, 0) if the line reaches none."""
     d = float(ln.node_dist[k])
     ahead = [float(ln.node_dist[i]) - d for i in range(k + 1, len(ln.nodes)) if ln.nodes[i] in junction_nodes]
     behind = [d - float(ln.node_dist[i]) for i in range(k - 1, -1, -1) if ln.nodes[i] in junction_nodes]
-    a = min(ahead) if ahead else (ln.length - d if k == len(ln.nodes) - 1 else math.inf)
+    a = min(ahead) if ahead else math.inf
     b = min(behind) if behind else math.inf
     if a == math.inf and b == math.inf:
-        return 1 if ln.length - d < d else -1
-    return 1 if a <= b else -1
+        return math.inf, 0
+    return (a, 1) if a <= b else (b, -1)
 
 
 def _away(ln: RoadLine, k: int) -> list[np.ndarray]:
@@ -194,12 +195,19 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
         spots = []  # (xz, facing, surface)
         if on:
             li, k = min(on)
+            priority = any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs)
+            if priority and direction not in ("forward", "backward", "both"):
+                # No direction tagged: the sign applies towards the nearest junction, seen along every
+                # way through the node (a way may be split right at the sign).
+                dist, to_j, li, k = min((*_junction_distance(lines[l2], k2, junction_nodes), l2, k2) for l2, k2 in on)
+                if to_j == 0:  # no junction on any of them: towards the nearer line end
+                    ln = lines[li]
+                    to_j = 1 if ln.length - float(ln.node_dist[k]) < float(ln.node_dist[k]) else -1
+                direction = "forward" if to_j > 0 else "backward"
             ln = lines[li]
             d = float(ln.node_dist[k])
-            if any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs):
+            if priority:
                 priority_on.setdefault(li, []).append(d)
-                if direction not in ("forward", "backward", "both"):
-                    direction = "forward" if _towards_junction(ln, k, junction_nodes) > 0 else "backward"
             elif direction not in ("forward", "backward", "both"):
                 direction = "both" if any(c == "sign.info.city_limit" for c, _, _ in signs) else "forward"
             for travel in _travels(ln, direction):

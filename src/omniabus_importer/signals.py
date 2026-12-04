@@ -104,6 +104,24 @@ def _vehicle_head(line: RoadLine, d: float, travel: int, lanes_width: float, ref
                   params, own=own)
 
 
+def _approach(lines: list[RoadLine], occ, li: int, d: float, travel: int) -> tuple[RoadLine, float, int]:
+    """Where traffic travelling `travel` (+1 along line li, -1 against it) stops at distance `d`.
+    If `d` lies beyond an end of the line (a signal right at a way join), the stop point is on the
+    way that continues there; otherwise (or if nothing continues) it is clipped to the line."""
+    ln = lines[li]
+    over = -d if d < 0 else d - ln.length  # metres beyond the end the traffic comes from
+    if over > 0:
+        end = ln.nodes[0] if d < 0 else ln.nodes[-1]
+        for l2, k2 in sorted(occ.get(end, [])):
+            other = lines[l2]
+            if l2 == li or other.bridge or 0 < k2 < len(other.nodes) - 1:
+                continue
+            if k2 == 0:  # the continuing way starts here: its traffic towards us runs against it
+                return other, float(min(over, other.length)), -1
+            return other, float(max(other.length - over, 0.0)), 1
+    return ln, float(np.clip(d, 0.0, ln.length)), travel
+
+
 def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], crossings: set[int],
                   directions: dict[int, str] | None = None) -> tuple[list[Placed], list[Controller]]:
     """Signal heads and controllers (working frame).
@@ -200,11 +218,11 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
                 travels = [-1]
             margin = ZEBRA_LENGTH / 2 + 1.0 if ped_ds else 0.0
             for travel in travels:
-                d = (min(ds) - margin) if travel > 0 else (max(ds) + margin)
-                d = float(np.clip(d, 0.0, ln.length))
+                hl, d, t = _approach(lines, occ, li, (min(ds) - margin) if travel > 0 else (max(ds) + margin),
+                                     travel)
                 gid = f"g{len(groups) + 1}"
-                groups[gid] = ("vehicle", heading_of(travel * tangent(ln, d)))
-                heads.append(_vehicle_head(ln, d, travel, ln.prof.width / (1 if ln.prof.oneway else 2),
+                groups[gid] = ("vehicle", heading_of(t * tangent(hl, d)))
+                heads.append(_vehicle_head(hl, d, t, hl.prof.width / (1 if hl.prof.oneway else 2),
                                            GroupRef(ci, gid), own))
             for n_p, d in enumerate(ped_ds):
                 pid = f"p{n_p + 1}"

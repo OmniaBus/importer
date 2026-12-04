@@ -36,8 +36,17 @@ NO_PARAMS = 0xFFFFFFFF
 MAX_STRING_BYTES = 1024
 MAX_STRINGS = 65535
 MAX_PARAMS = 255  # entries per record (u8 count)
-# Limits of the game's reader (contract "objects"): a part beyond them is refused as a whole.
-MAX_RECORDS = 1_000_000
+# Limits of the game's reader (contract "objects", LIMITS v0.3): a part beyond them is refused as
+# a whole and the tile loads without objects.
+MAX_RECORDS = 200_000
+MAX_GROUPS_TOTAL = 4000  # signal groups per part
+MAX_ID = 64  # characters of a controller or group id (no '.' or ':', they build "c3.g1")
+MAX_PROGRAMS = 8
+MAX_PHASES = 64  # per program (at least 1)
+MAX_DURATION = 3600.0  # s per phase
+MAX_SCHEDULE = 48
+# Classes whose scale the game applies; for all others (signs, poles, lights, shelters) it must be 1.
+FREE_STANDING = frozenset({"bench", "bollard", "waste_basket", "post_box", "bicycle_parking"})
 MAX_PARAMS_BYTES = 32 * 1024 * 1024
 MAX_CONTROLLERS = 10_000
 MAX_CONTROLLERS_BYTES = 4 * 1024 * 1024
@@ -203,6 +212,38 @@ class _Strings:
         return i
 
 
+def _check_id(what: str, v) -> None:
+    if not isinstance(v, str) or not v or len(v) > MAX_ID or "." in v or ":" in v:
+        raise ValueError(f"{what} id {v!r}: 1..{MAX_ID} characters without '.' or ':'")
+
+
+def _check_controller(c: dict) -> None:
+    """A controller as the game accepts it (contract objects, LIMITS v0.3)."""
+    _check_id("controller", c.get("id"))
+    groups = c.get("groups", {})
+    if len(groups) > MAX_GROUPS:
+        raise ValueError(f"controller {c.get('id')} has more than {MAX_GROUPS} signal groups")
+    for g in groups:
+        _check_id("signal group", g)
+    programs = c.get("programs", [])
+    if len(programs) > MAX_PROGRAMS:
+        raise ValueError(f"controller {c.get('id')} has more than {MAX_PROGRAMS} programs")
+    for p in programs:
+        phases = p.get("phases", [])
+        if "phases" in p and not 1 <= len(phases) <= MAX_PHASES:
+            raise ValueError(f"controller {c.get('id')}: a program needs 1..{MAX_PHASES} phases")
+        for ph in phases:
+            dur = ph.get("duration_s")
+            if not isinstance(dur, (int, float)) or not 0 <= dur <= MAX_DURATION:
+                raise ValueError(f"controller {c.get('id')}: phase duration {dur!r} outside 0..{MAX_DURATION} s")
+            if any(g not in groups for g in ph.get("green", [])):
+                raise ValueError(f"controller {c.get('id')}: a phase names an unknown signal group")
+    schedule = c.get("schedule", [])
+    if len(schedule) > MAX_SCHEDULE or any(not isinstance(e.get("from"), str) or not isinstance(e.get("program"), str)
+                                           for e in schedule):
+        raise ValueError(f"controller {c.get('id')}: schedule needs <= {MAX_SCHEDULE} entries with string from/program")
+
+
 def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controllers: list[dict]) -> bytes:
     """objects.bin from records (class, position (3,) in the tile frame, heading, scale,
     params) whose params hold only plain values, `Link` (already a tile record index) and `I64`.
@@ -213,8 +254,9 @@ def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controller
     if len(controllers) > MAX_CONTROLLERS:
         raise ValueError(f"{len(controllers)} signal controllers in one tile, more than {MAX_CONTROLLERS}")
     for c in controllers:
-        if len(c.get("groups", {})) > MAX_GROUPS:
-            raise ValueError(f"controller {c.get('id')} has more than {MAX_GROUPS} signal groups")
+        _check_controller(c)
+    if sum(len(c.get("groups", {})) for c in controllers) > MAX_GROUPS_TOTAL:
+        raise ValueError(f"more than {MAX_GROUPS_TOTAL} signal groups in one tile")
     strings = _Strings()
     n = len(records)
     cls = np.zeros(n, "<u2")
@@ -231,6 +273,8 @@ def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controller
             raise ValueError(f"{c}: non-finite position, heading or scale")
         if max(abs(pf[0]), abs(pf[2])) > MAX_HORIZONTAL or abs(pf[1]) > MAX_HEIGHT:
             raise ValueError(f"{c}: position {pf.tolist()} outside the tile range")
+        if s != 1.0 and c not in FREE_STANDING:
+            raise ValueError(f"{c}: only free-standing furniture may be scaled")
         pos[i] = np.round(pf * 100.0)
         heading[i] = int(round(normalise(h) * 10000.0))
         scale[i] = min(max(int(round(s * 1000.0)), 1), 65535)

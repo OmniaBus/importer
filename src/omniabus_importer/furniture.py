@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import osmium
+from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 
 from .junctions import RoadLine
@@ -96,6 +97,16 @@ def is_ped_signal(tags) -> bool:
     return tags.get("crossing") == "traffic_signals" or tags.get("crossing:signals") == "yes"
 
 
+_AMENITIES = ("bench", "waste_basket", "post_box", "bicycle_parking", "shelter")
+
+
+def _relevant_node(t) -> bool:
+    """Whether a node can contribute anything to the placers (cheap tag test)."""
+    return (t.get("highway") in ("traffic_signals", "crossing", "stop", "give_way", "bus_stop")
+            or "traffic_sign" in t or t.get("amenity") in _AMENITIES or t.get("barrier") == "bollard"
+            or is_stop(t))
+
+
 def collect(pbf: str, to_w, region_box) -> OsmFurniture:
     """One pass over the extract: everything the sign, signal and furniture placers read."""
     out = OsmFurniture()
@@ -119,8 +130,8 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
                                 break
             continue
         if o.is_node():
-            if not o.location.valid() or len(t) == 0:
-                continue
+            if not o.location.valid() or len(t) == 0 or not _relevant_node(t):
+                continue  # classify by tags first: projecting every tagged node is the slow part
             x, z = to_w(o.location.lon, o.location.lat)
             xz = np.array([float(x), float(z)])
             if t.get("highway") == "traffic_signals":
@@ -167,7 +178,10 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
         if not line.intersects(region_box):
             continue
         if is_stop(t):
-            mid = line.interpolate(0.5, normalized=True)
+            # A platform line: its middle; a platform area: its centre (halfway round the ring is a corner).
+            poly = Polygon(pts) if closed else None
+            mid = poly.centroid if poly is not None and poly.is_valid and poly.area > 0 else \
+                line.interpolate(0.5, normalized=True)
             out.stops.append(StopElement("w", o.id, np.array([mid.x, mid.y]), _tags(t), 2))
         elif t.get("barrier") == "bollard":
             n = min(MAX_BOLLARDS_PER_WAY, int(line.length // BOLLARD_SPACING) + 1)
@@ -204,7 +218,7 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
 
 
 def _natural(ref: str):
-    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", ref)]
+    return [(0, int(p), "") if p.isascii() and p.isdigit() else (1, 0, p) for p in re.split(r"([0-9]+)", ref)]
 
 
 def _mode(tags: dict) -> str:
@@ -243,14 +257,14 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
     side_of = side_of or (lambda xz: None)
     stops: list[_Stop] = []
     sides: list[list] = []
-    cell = 2 * POSITION_DIST  # grid of the stops' first elements, to skip far stops quickly
-    grid: dict[tuple[int, int], list[int]] = {}
+    cell = 2 * POSITION_DIST  # grid of the stops' elements, to skip far stops quickly
+    grid: dict[tuple[int, int], list[int]] = {}  # cell -> stops with an element in it
     for e in sorted(elements, key=lambda e: (e.rank, e.kind, e.osm_id)):
         name = e.tags.get("name")
         es = side_of(e.xz) if e.rank != POSITION_RANK else None
         best, best_i, best_d = None, -1, math.inf
         cx, cz = int(math.floor(e.xz[0] / cell)), int(math.floor(e.xz[1] / cell))
-        close = sorted(i for dx in (-1, 0, 1) for dz in (-1, 0, 1) for i in grid.get((cx + dx, cz + dz), ()))
+        close = sorted({i for dx in (-1, 0, 1) for dz in (-1, 0, 1) for i in grid.get((cx + dx, cz + dz), ())})
         for i in close:
             s = stops[i]
             d = min(float(np.linalg.norm(o.xz - e.xz)) for o in s.elements)
@@ -275,6 +289,9 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
         else:
             best.elements.append(e)
             sides[best_i].append(es)
+            cells = grid.setdefault((cx, cz), [])
+            if best_i not in cells:  # a long stop stays findable from all its elements
+                cells.append(best_i)
     return stops
 
 
@@ -339,6 +356,10 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
     index = index or LineIndex(lines)
     stops = merge_stops(osm.stops, lambda xz: _road_side(index, xz))
     by_element = {(e.kind, e.osm_id): s for s in stops for e in s.elements}
+    by_name: dict[str, list[_Stop]] = {}
+    for s in stops:
+        if s.tag("name"):
+            by_name.setdefault(s.tag("name"), []).append(s)
 
     def on_right(c: _Stop, xz, travel) -> bool:
         if travel is None:
@@ -355,7 +376,7 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
                 s = c
                 break
         if s is None:
-            cands = [c for c in stops if c.route_stop is None and name and c.tag("name") == name and
+            cands = [c for c in by_name.get(name, []) if c.route_stop is None and
                      c.best.rank != POSITION_RANK and float(np.linalg.norm(c.best.xz - xz)) <= LINK_DIST and
                      on_right(c, xz, travel)]
             s = min(cands, key=lambda c: (float(np.linalg.norm(c.best.xz - xz)), c.best.osm_id)) if cands else None
@@ -373,8 +394,11 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
     mapped_bins = list(osm.bins)
     mapped_shelters = [p for p, _, _, _ in osm.shelters]
 
+    trees = {id(pts): cKDTree(np.array(pts)) for pts in (mapped_benches, mapped_bins, mapped_shelters) if pts}
+
     def near(pts, xz, r=FURNITURE_NEAR):
-        return any(float(np.linalg.norm(p - xz)) <= r for p in pts)
+        tree = trees.get(id(pts))
+        return tree is not None and bool(tree.query_ball_point(np.asarray(xz, float), r))
 
     out: list[Placed] = []
     for s in sorted(stops, key=lambda s: (s.best.kind, s.best.osm_id)):

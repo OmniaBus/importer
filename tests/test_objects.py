@@ -12,6 +12,7 @@ from omniabus_importer.furniture import OsmFurniture, StopElement, merge_stops, 
 from omniabus_importer.junctions import build_junctions
 from omniabus_importer.objects import I64, Link, Placed, decode, encode, heading_of
 from omniabus_importer.road_profile import maxspeed
+from omniabus_importer.roadside import POLE_INSET
 from omniabus_importer.signals import place_signals, program
 from omniabus_importer.signs import parse_signs, place_signs
 from omniabus_importer.styles import pole_class, region_keys
@@ -141,7 +142,7 @@ def test_junction_gets_one_controller_with_a_head_per_approach():
         travel = -f
         right = np.array([-travel[1], travel[0]])
         lateral = pos @ right
-        assert lateral == pytest.approx(lines[0].prof.width / 2 + 0.6, abs=0.05)
+        assert lateral == pytest.approx(lines[0].prof.width / 2 + POLE_INSET, abs=0.05)
         assert h.own == (0.0, 0.0)  # owned with the controller
         gid = h.params["signal_group"].group
         assert c.groups[gid][0] == "vehicle"
@@ -149,7 +150,7 @@ def test_junction_gets_one_controller_with_a_head_per_approach():
     # Pedestrian heads at the crossing, one on each side, facing across.
     xs = sorted(round(p.x, 1) for p in ped)
     assert xs == [20.0, 20.0]
-    assert sorted(p.z for p in ped) == pytest.approx([-(lines[0].prof.width / 2 + 0.6), lines[0].prof.width / 2 + 0.6])
+    assert sorted(p.z for p in ped) == pytest.approx([-(lines[0].prof.width / 2 + POLE_INSET), lines[0].prof.width / 2 + POLE_INSET])
     for p in ped:
         assert facing(p.heading) @ np.array([0.0, -np.sign(p.z)]) > 0.99
     # The program: two axes, the pedestrians walk with the north-south traffic.
@@ -309,7 +310,7 @@ def test_stop_pole_and_generated_furniture():
     poles = {p.params["name"]: p for p in placed if p.cls.startswith("bus_stop.pole")}
     a = poles["Alpha"]
     # Mapped on the centre line: moved to the kerb on the right of the way direction (south, +z).
-    assert a.x == 0.0 and a.z == pytest.approx(lines[0].prof.width / 2 + 0.6)
+    assert a.x == 0.0 and a.z == pytest.approx(lines[0].prof.width / 2 + POLE_INSET)
     assert a.surface == objects.SIDEWALK
     assert facing(a.heading) @ np.array([0.0, -1.0]) > 0.99  # faces the road
     assert a.params["lines"] == "33;38;102" and a.params["stop"] == I64(1) and a.params["mode"] == "bus"
@@ -327,7 +328,7 @@ def test_route_stop_without_a_platform_gets_a_pole():
     placed = place_furniture(lines, OsmFurniture(), {77: ("Gamma", np.array([10.0, 0.5]), np.array([1.0, 0.0]))}, lambda tags: "bus_stop.pole")
     assert [p.cls for p in placed] == ["bus_stop.pole"]
     assert placed[0].params["stop"] == I64(77) and placed[0].params["name"] == "Gamma"
-    assert placed[0].z == pytest.approx(lines[0].prof.width / 2 + 0.6)
+    assert placed[0].z == pytest.approx(lines[0].prof.width / 2 + POLE_INSET)
 
 
 def test_mapped_furniture_faces_the_road():
@@ -494,3 +495,88 @@ def test_short_one_way_street_still_gets_its_signs():
     layout = build_junctions(lines, set(), set())
     signs = place_signs(lines, layout, ["", "", ""], [])
     assert any(s.cls == "sign.info.one_way" for s in signs)
+
+
+def test_crossing_at_a_way_join_puts_the_head_on_the_continuing_way():
+    lines = [line([10, 3], [[-80, 0], [0, 0]], "tertiary"), line([3, 11], [[0, 0], [80, 0]], "tertiary")]
+    layout = build_junctions(lines, set(), set())
+    placed, ctrls = place_signals(lines, layout, set(), {3})
+    assert len(ctrls) == 1 and sorted(ctrls[0].groups) == ["g1", "g2", "p1"]
+    veh = sorted((p for p in placed if p.cls == "traffic_light.vehicle.3aspect"), key=lambda p: p.x)
+    assert veh[0].x < -2 and veh[1].x > 2  # before the crossing on both sides, not on it
+    assert facing(veh[0].heading) @ np.array([-1.0, 0.0]) > 0.99
+    assert facing(veh[1].heading) @ np.array([1.0, 0.0]) > 0.99
+
+
+def test_stop_sign_on_a_way_split_faces_traffic_towards_the_junction():
+    # The side street is split at the stop sign (node 3); the junction is at node 1.
+    lines = [line([10, 1, 11], [[-80, 0], [0, 0], [80, 0]], "primary"),
+             line([1, 3], [[0, 0], [0, -15]], "residential"),
+             line([3, 20], [[0, -15], [0, -80]], "residential")]
+    layout = build_junctions(lines, set(), set())
+    signs = place_signs(lines, layout, ["", "", ""], [(3, np.array([0.0, -15.0]), {"highway": "stop"})])
+    stop = [s for s in signs if s.cls == "sign.priority.stop"]
+    assert len(stop) == 1 and facing(stop[0].heading) @ np.array([0.0, -1.0]) > 0.99  # faces southbound traffic
+    assert not any(s.cls == "sign.priority.give_way" for s in signs)
+
+
+def test_round2_furniture_edge_cases():
+    from omniabus_importer.furniture import _natural
+    assert sorted(["10", "2", "1²", "N8"], key=_natural)  # no ValueError on non-ASCII digits
+    # A long stop (30 platform nodes 7 m apart, one name) stays one stop.
+    els = [_stop("n", i, i * 7.0, 8, 1, name="Lang") for i in range(30)]
+    assert len(merge_stops(els)) == 1
+
+
+def test_encode_enforces_limits_v03():
+    from omniabus_importer.objects import MAX_RECORDS
+    good = {"id": "c1", "kind": "junction", "position": [0, 0, 0],
+            "groups": {"g1": {"kind": "vehicle", "heading": 0.0}, "p1": {"kind": "pedestrian", "heading": 0.0}},
+            "programs": program({"g1": ("vehicle", 0.0), "p1": ("pedestrian", 1.57)}, 90.0)}
+    encode([], [good])
+    bad_ids = [dict(good, id="c.1"), dict(good, id="c:1"), dict(good, id="c" * 65),
+               dict(good, groups={"g.1": {"kind": "vehicle", "heading": 0.0}}, programs=[])]
+    for c in bad_ids:
+        with pytest.raises(ValueError):
+            encode([], [c])
+    for programs in ([good["programs"][0]] * 9,
+                     [{"id": "day", "phases": []}],
+                     [{"id": "day", "phases": [{"green": ["g1"], "duration_s": 5}] * 65}],
+                     [{"id": "day", "phases": [{"green": ["g1"], "duration_s": 3601}]}],
+                     [{"id": "day", "phases": [{"green": ["g9"], "duration_s": 5}]}]):
+        with pytest.raises(ValueError):
+            encode([], [dict(good, programs=programs)])
+    with pytest.raises(ValueError):
+        encode([], [dict(good, schedule=[{"from": "05:00", "program": "day"}] * 49)])
+    many = [dict(good, id=f"c{i}", groups={f"g{j}": {"kind": "vehicle", "heading": 0.0} for j in range(32)},
+                 programs=[]) for i in range(126)]  # 4032 groups
+    with pytest.raises(ValueError):
+        encode([], many)
+    with pytest.raises(ValueError):
+        encode([("bollard", np.zeros(3), 0.0, 1.0, {})] * (MAX_RECORDS + 1), [])
+    with pytest.raises(ValueError):  # scale only for free-standing furniture
+        encode([("sign.priority.stop", np.zeros(3), 0.0, 1.5, {})], [])
+    encode([("bench", np.zeros(3), 0.0, 1.5, {})], [])
+    # cycle_s is the sum of the phases
+    prog = good["programs"][0]
+    assert prog["cycle_s"] == pytest.approx(sum(ph["duration_s"] for ph in prog["phases"]))
+
+
+def test_params_entries_never_overlap():
+    # Each params entry is written once (identical ones share an offset); entries tile the blob.
+    recs = [("bench", np.zeros(3), 0.0, 1.0, {"length": 1.8}), ("bench", np.zeros(3), 0.0, 1.0, {"length": 1.8}),
+            ("bus_stop.pole", np.zeros(3), 0.0, 1.0, {"name": "A", "stop": I64(5)}), ("bollard", np.zeros(3), 0.0, 1.0, {})]
+    raw = encode(recs, [])
+    _, n, _, sb, pb, _, _ = struct.unpack_from("<7I", raw, 4)
+    offs = np.frombuffer(raw, "<u4", n, 32 + sb + n * 18)
+    starts = sorted({int(o) for o in offs if o != 0xFFFFFFFF})
+    blob = raw[32 + sb + n * 22: 32 + sb + n * 22 + pb]
+    sizes = {1: 4, 2: 4, 3: 2, 4: 4, 5: 8}
+    pos = 0
+    for s in starts:
+        assert s == pos  # contiguous, no gaps, no overlap
+        cnt = blob[s]
+        pos = s + 1
+        for _ in range(cnt):
+            pos += 3 + sizes[blob[pos + 2]]
+    assert pos == pb

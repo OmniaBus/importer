@@ -26,13 +26,22 @@ and `"region_keys"` in every tile.
 | params blob | per offset: u8 n, then n × {u16 key, u8 type, value}; types 1 f32, 2 i32, 3 string (u16 index), 4 instance link (u32 record index in this tile), 5 i64. Identical parameter sets are stored once |
 | controllers | UTF-8 JSON array of signal controllers (interim, until the ADR 0014 `network` part exists) |
 
+**Limits** (contract `objects` LIMITS v0.3; the game refuses a part beyond them and loads the tile
+without objects, so `encode()` raises instead): at most 200 000 objects and 4000 signal groups
+per part, 32 groups and 8 programs per controller, 1–64 phases per program with durations of
+0–3600 s, 48 schedule entries; controller and group ids 1–64 characters without `.` or `:`;
+coordinates within 50 km (heights 10 km) of the tile origin; finite numbers only; `scale` only
+for free-standing furniture (bench, bollard, waste_basket, post_box, bicycle_parking). Params
+entries never overlap (identical sets share one entry). `cycle_s` is the sum of the phase
+durations.
+
 The **front** is the face road users see: signs and signal heads face the traffic they apply to
 (heading = that traffic's travel direction + π); stop poles, shelters and benches face the road.
 `omniabus_importer.objects.decode` reads a part back (tests, tools).
 
 ## Classes (registry v1) and how they are placed
 
-Positions use the road cross-section (`road_profile.py`): kerb objects stand `0.6 m` outside the
+Positions use the road cross-section (`road_profile.py`): kerb objects stand `0.7 m` outside the
 carriageway edge (the junction/stop-line logic of `junctions.py` gives the distance along the
 road). The foot height is the tile's quantised terrain plus the road lift (0.10 m) for objects at
 the roadside, plus the kerb (0.12 m) on an attached sidewalk.
