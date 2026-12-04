@@ -433,9 +433,10 @@ def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, side
     for mesh in surfaces.meshes:
         carriageway.add(mesh)
     for j in layout.junctions:
-        for pts, ys in j.kerbs:
+        for k, (pts, ys) in enumerate(j.kerbs):
             dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
-            c = Centreline(pts, offset_normals(pts), ys, dist)  # carriageway on the left
+            kb = j.kerb_banks[k] if k < len(j.kerb_banks) else None
+            c = Centreline(pts, offset_normals(pts), ys, dist, kb)  # carriageway on the left
             sidewalks.add(_strip(c, -SIDEWALK_WIDTH, 0.0, KERB_HEIGHT))
             kerbs.add(_wall(c, 0.0, 0.0, KERB_HEIGHT, facing_left=True))
     for s in layout.zebras + layout.stop_lines:
@@ -1418,7 +1419,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         tags = w.tags
         if crossing_marking(tags, way=True):
             crossings.update(n.ref for n in w.nodes)
-        # Building passages are ordinary ground roads (the opening comes with the building).
+        # Building passages are ordinary ground roads (no tube, no lamps; the opening in the
+        # building is cut separately).
         if tags.get("area") == "yes":
             continue
         prof = road_profile(tags)
@@ -1441,7 +1443,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                     prof.rank), prof))
             if is_bridge or is_tunnel:
                 structure_tags[w.id] = dict(tags)
-            lit_by_way[w.id] = is_lit(tags)
+            lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
             road_meta.append((LineString(xz), {"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
                                                "width": round(prof.width, 2), "lanes": prof.lanes,
                                                "oneway": prof.oneway, "bridge": is_bridge}))
@@ -1486,8 +1488,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         return None if not ends else fade_along(dist, lines[li].length, ends, layout.cuts.get(li, []))
 
     # Tilted road ends: the ground goes below the lower edge.
-    carve_lines = [(ln.pts, ln.ys - np.abs(b) * ln.prof.width / 2 if (b := bank(li, ln.dist)) is not None else ln.ys,
-                    profiles[li][0].half_width) for li, ln in enumerate(lines) if not ln.bridge] + layout.carve_lines()
+    carve_lines = [(ln.pts, ln.ys - np.abs(b) * ln.prof.total_half_width if (b := bank(li, ln.dist)) is not None
+                    else ln.ys, profiles[li][0].half_width) for li, ln in enumerate(lines) if not ln.bridge] + \
+        layout.carve_lines()
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
     # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).

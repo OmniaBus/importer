@@ -205,11 +205,15 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     left = np.column_stack([dirs[:, 1], -dirs[:, 0]])
     samples = [terrain.sample(q[:, 0], q[:, 1]) for q in (pos, pos + left * half[:, None], pos - left * half[:, None])]
     z = np.median(np.vstack(samples), axis=0) + lift
+    bad = ~np.isfinite(z)  # no terrain there: such points follow the smoothness only
+    has_data &= ~bad
+    z[bad] = 0.0
     # A bare-earth model has no bridge decks: under every unmapped culvert or underpass the road
     # would dive into the gap. A morphological closing over the road graph (dilate, then erode,
     # `GAP_HOPS` support points each way) fills such narrow dips and keeps everything wider.
     edges = np.vstack([np.column_stack([sl[:-1], sl[1:]]) for wi, sl in enumerate(slots) if len(sl) > 1 and not deck[wi]]
                       or [np.zeros((0, 2), int)])
+    edges = edges[~bad[edges].any(axis=1)]
     both = np.vstack([edges, edges[:, ::-1]])
     for op in (np.maximum, np.minimum):
         for _ in range(GAP_HOPS):
@@ -241,7 +245,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             z_hi[sl[k]] = max(z_hi[sl[k]], seg.max())
             if wall[wlo[k]:whi[k]].any():  # within one smoothing length of a wall
                 steep[sl[k]] = True
-    z_lo[~has_data], z_hi[~has_data] = -np.inf, np.inf  # decks span gaps: no terrain range
+    z_lo[~has_data], z_hi[~has_data] = -np.inf, np.inf  # decks span gaps (or no terrain): no range
     # Next to a deck end the terrain drops away under the abutment: no road surface either.
     on_deck = np.zeros(n, bool)
     for wi in range(len(ways)):
@@ -293,8 +297,8 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         arms = [a for ji in members for a in junctions[ji].arms]
         if not arms:
             continue
-        top = max(a.rank for a in arms)
-        tops = np.array([a.direction for a in arms if a.rank == top])
+        top = max(rank[a.way] for a in arms)  # the ways' own classes decide the solve order
+        tops = np.array([a.direction for a in arms if rank[a.way] == top])
         m = tops.T @ tops
         evals, evecs = np.linalg.eigh(m)
         axis = evecs[:, 1]
@@ -409,6 +413,10 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             wd = (1.0 if srank[i] == r else MINOR_DATA) * (WALL_DATA if steep[i] else 1.0)
             rows.add(cs, cf, z[i] - k0, float(share[i]) * wd)
             data_rows.append(i)
+        # Points without terrain (decks, gaps) that no smoothness row reaches would leave the
+        # system singular: a negligible pull towards the terrain under them keeps it defined.
+        for i in np.nonzero(~has_data & np.isnan(known) & (srank == r) & (bound < 0))[0]:
+            rows.add([col[i]], [1.0], z[i], 1e-9)
         lam = smoothing_length(r) ** 4
         lim = grade_change_limit(r) / GRADE_WINDOW
         curv_pts: list[int] = []  # middle point of each curvature row
@@ -471,6 +479,8 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             mult[:nd][grow] *= np.clip((np.abs(val[:nd][grow]) / DEVIATION_TARGET) ** 2, 4.0, 50.0)
             np.minimum(mult, cap, out=mult)
         # Safety net for cliffs the reweighting cannot resolve: never leave the local range.
+        if not np.all(np.isfinite(u)):
+            raise RuntimeError(f"road profile solve failed for rank {r} (singular system)")
         known[free] = np.clip(u[col[free]], z_lo[free] - OVERSHOOT, z_hi[free] + OVERSHOOT)
         for ci in my:
             c = clusters[ci]
@@ -517,6 +527,8 @@ def apply_planes(layout, lines, planes: dict[int, Plane]) -> tuple[dict[int, lis
       end can be moved onto it (usually a few millimetres; more where junctions crowd)."""
     import shapely
 
+    from .junctions import offset_normals
+
     banks: dict[int, list[tuple[float, float, int, float]]] = {}
     shifts: dict[int, list[tuple[float, float, int, float]]] = {}
     polys = [j.polygon for j in layout.junctions]
@@ -542,6 +554,8 @@ def apply_planes(layout, lines, planes: dict[int, Plane]) -> tuple[dict[int, lis
                 shifts.setdefault(a.line, []).append((d, float(pl.height(p)) - y, *end))
             j.height = float(pl.height(j.centre))
             kerbs = []
+            # Corner sidewalks tilt with the plane like the road ends they continue.
+            j.kerb_banks = [offset_normals(kp) @ pl.g for kp, _ in j.kerbs]
             for kp, _ in j.kerbs:  # on the plane, and on the outline where they touch it (seams)
                 ky = pl.height(kp)
                 dist = np.linalg.norm(kp[:, None] - ring[None], axis=2)
@@ -572,6 +586,8 @@ def fade_along(dist: np.ndarray, length: float, ends: list[tuple[float, float, i
             t = d - dist
         lo, hi = min(d, node), max(d, node)
         inside = (dist >= lo - 1e-9) & (dist <= hi + 1e-9) & (t < 0)
+        if sign < 0:  # the node itself belongs to the forward arm (a road through counts once)
+            inside &= np.abs(dist - node) > 1e-9
         out += np.where(inside, b, b * np.clip(1.0 - t / run, 0.0, 1.0) * (t >= 0))
     return out
 

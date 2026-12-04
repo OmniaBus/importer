@@ -166,3 +166,63 @@ def test_approaches_meet_fixed_deck_heights_smoothly():
     pts = np.vstack([ways[0].sxz, ways[1].sxz[1:], ways[2].sxz[1:]])
     y = np.array([h[s] for s in sid])
     assert np.abs(_curvature(pts, y)).max() * GRADE_WINDOW <= grade_change_limit(RESIDENTIAL.rank) * 1.05
+
+
+def test_short_bent_deck_without_terrain_or_smoothness_rows_is_still_solved():
+    # Two tiny deck ways bending 90 degrees: their middle point has no terrain, no curvature
+    # row and no join row. The system must stay solvable (it used to go NaN).
+    flat = _terrain(lambda x, z: 0.0 * x)
+    ways = [NetWay(1, [1, 2], np.array([[-50.0, 0.0], [0.0, 0.0]]), 3.0, False, rank=RESIDENTIAL.rank),
+            NetWay(2, [2, 3], np.array([[0.0, 0.0], [0.0, 3.0]]), 3.0, True, rank=RESIDENTIAL.rank),
+            NetWay(3, [3, 4], np.array([[0.0, 3.0], [3.0, 3.0]]), 3.0, True, rank=RESIDENTIAL.rank),
+            NetWay(4, [4, 5], np.array([[3.0, 3.0], [3.0, 50.0]]), 3.0, False, rank=RESIDENTIAL.rank)]
+    net = RoadNetwork(ways, flat, 0.1)
+    assert all(np.isfinite(y) for y in net.height.values())
+
+
+def test_fade_counts_the_node_of_a_road_through_a_junction_once():
+    ends = [(56.0, 0.01, 1, 50.0), (44.0, 0.02, -1, 50.0)]
+    v = fade_along(np.array([45.0, 50.0, 55.0]), 100.0, ends, [(44.0, 56.0)])
+    assert v[0] == 0.02 and v[1] == 0.01 and v[2] == 0.01
+
+
+def test_close_junctions_share_a_plane_only_while_compact():
+    from omniabus_importer.profile_solve import CLUSTER_SPAN
+    t = _terrain(lambda x, z: 0.02 * x)
+    main = (1, [1, 2, 3, 4], [[-150, 0], [0, 0], [12, 0], [150, 0]], PRIMARY)
+    a = (2, [2, 5], [[0, 0], [0, -100]], RESIDENTIAL)
+    b = (3, [3, 6], [[12, 0], [12, 100]], RESIDENTIAL)
+    net, _, _ = _network(t, [main, a, b])
+    assert net.planes[2] is net.planes[3]  # 12 m apart, the planes overlap: one plane
+    far = (1, [1, 2, 3, 4], [[-150, 0], [0, 0], [CLUSTER_SPAN + 30, 0], [200, 0]], PRIMARY)
+    b2 = (3, [3, 6], [[CLUSTER_SPAN + 30, 0], [CLUSTER_SPAN + 30, 100]], RESIDENTIAL)
+    net2, _, _ = _network(t, [far, a, b2])
+    assert net2.planes[2] is not net2.planes[3]
+
+
+def test_corner_sidewalks_tilt_with_the_junction_plane():
+    slope = _terrain(lambda x, z: 0.06 * x)
+    main = (1, [1, 2, 3], [[-150, 0], [0, 0], [150, 0]], road_profile({"highway": "primary", "sidewalk": "both"}))
+    side = (2, [2, 4], [[0, 0], [0, -120]], road_profile({"highway": "residential", "sidewalk": "both"}))
+    net, ways, lines = _network(slope, [main, side])
+    layout = build_junctions(lines)
+    apply_planes(layout, lines, net.planes)
+    (j,) = layout.junctions
+    pl = net.planes[2]
+    assert j.kerbs and len(j.kerb_banks) == len(j.kerbs)
+    from omniabus_importer.junctions import offset_normals
+    for (p, y), kb in zip(j.kerbs, j.kerb_banks):
+        outer = p - offset_normals(p) * 2.0  # sidewalk outer edge (right of the kerb line)
+        assert np.allclose(y - kb * 2.0, pl.height(outer), atol=1e-6)
+
+
+def test_terrain_without_data_does_not_poison_the_network():
+    def holey(x, z):
+        h = 0.01 * x
+        return np.where((np.abs(x) < 5) & (np.abs(z) < 2), np.nan, h)
+    t = _terrain(holey)
+    road = (1, [1, 2], [[-150, 0], [150, 0]], RESIDENTIAL)
+    net, ways, _ = _network(t, [road], junctions=False)
+    y = np.array([net.height[s] for s in ways[0].sid])
+    assert np.all(np.isfinite(y))
+    assert np.abs(y[np.abs(ways[0].sxz[:, 0]) > 20] - (0.01 * ways[0].sxz[np.abs(ways[0].sxz[:, 0]) > 20, 0] + 0.1)).max() < 0.1

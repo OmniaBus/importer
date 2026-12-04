@@ -118,6 +118,8 @@ class RoadNetwork:
                 self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
                 [w.bridge or w.tunnel for w in self.ways], fixed)
             h = {s: solved[s] for s in h}
+            for wi, item in self._clear_item.items():  # what passes under the decks, as built
+                self.clearance.items[item].ys = np.array([h[i] for i in self.ways[wi].sid])
         return h
 
     def _structures(self, h: dict[int, float]) -> None:
