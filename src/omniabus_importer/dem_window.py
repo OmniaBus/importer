@@ -1,0 +1,126 @@
+"""Cut the DEM window a region needs out of large (usually remote) rasters.
+
+`build-region` reads its DEM into memory as a whole, so a CI build cannot pass the 6.5 GB BEV
+ALS DTM tiles directly. `cut_dem_window` reads only the window that covers the region's tiles
+(plus a margin) from one or more rasters of the same grid — local files or GDAL virtual paths
+such as `/vsicurl/https://…` (cloud-optimised GeoTIFFs are read by range requests) — and writes
+it as a local tiled, compressed GeoTIFF in the sources' CRS and resolution, without resampling.
+Several sources are mosaicked (first one wins where they overlap): a region may straddle the
+edge of two 50 km BEV tiles.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from collections.abc import Callable, Sequence
+
+import numpy as np
+import rasterio
+from rasterio.merge import merge
+from rasterio.warp import transform_bounds
+
+from . import __version__
+from .grid import TileId
+
+Progress = Callable[[str], None]
+
+# Margin around the tiles (metres): bilinear sampling at the tile edge and the carving of
+# roads, embankments and tunnels just outside it read a little beyond the tiles.
+DEFAULT_MARGIN_M = 250.0
+
+
+class DemWindowError(ValueError):
+    pass
+
+
+def tiles_bounds(tiles: Sequence[TileId]) -> tuple[float, float, float, float]:
+    """Geodetic bounds (west, south, east, north) of the union of `tiles`."""
+    if not tiles:
+        raise DemWindowError("no tiles")
+    b = [t.bounds() for t in tiles]
+    return (min(v[0] for v in b), min(v[1] for v in b), max(v[2] for v in b), max(v[3] for v in b))
+
+
+def _gdal_env() -> dict:
+    """GDAL options for remote reads: no directory listing per open, retries; a project
+    User-Agent unless the caller set one (servers such as BEV's reject requests without)."""
+    env = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR", "GDAL_HTTP_MAX_RETRY": "5",
+           "GDAL_HTTP_RETRY_DELAY": "2", "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff"}
+    if not os.environ.get("GDAL_HTTP_USERAGENT"):
+        env["GDAL_HTTP_USERAGENT"] = f"omniabus-importer/{__version__} (+https://github.com/OmniaBus/importer)"
+    return env
+
+
+def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
+                   margin_m: float = DEFAULT_MARGIN_M, progress: Progress | None = None) -> dict:
+    """Write the part of `sources` that covers `tiles` (+ `margin_m`) to the GeoTIFF `out`.
+
+    The window is snapped outwards to the pixel grid of the first source. Raises DemWindowError
+    if the sources differ in CRS or resolution, or none of them overlaps the window. Cells no
+    source covers stay nodata (`build-region` checks coverage itself). Returns a summary."""
+    if not sources:
+        raise DemWindowError("no DEM sources")
+    if not margin_m >= 0.0:
+        raise DemWindowError("margin must be >= 0")
+    west, south, east, north = tiles_bounds(tiles)
+    with rasterio.Env(**_gdal_env()):
+        datasets = [rasterio.open(s) for s in sources]
+        try:
+            first = datasets[0]
+            if first.crs is None:
+                raise DemWindowError(f"{sources[0]} has no CRS")
+            for s, ds in zip(sources, datasets):
+                t = ds.transform
+                if t.b != 0.0 or t.d != 0.0 or t.e >= 0.0:
+                    raise DemWindowError(f"{s} is not a north-up raster")
+                if ds is first:
+                    continue
+                if ds.crs != first.crs or ds.res != first.res:
+                    raise DemWindowError(f"{s} differs from {sources[0]} in CRS or resolution")
+                # Same pixel grid: merge would otherwise resample this source by nearest neighbour.
+                off_x = (t.c - first.transform.c) / first.res[0]
+                off_y = (t.f - first.transform.f) / first.res[1]
+                if abs(off_x - round(off_x)) > 1e-6 or abs(off_y - round(off_y)) > 1e-6:
+                    raise DemWindowError(f"{s} is not on the pixel grid of {sources[0]}")
+            # Densified: tile edges are not straight lines in a projected CRS.
+            left, bottom, right, top = transform_bounds("EPSG:4326", first.crs, west, south, east, north,
+                                                        densify_pts=64)
+            if first.crs.is_geographic:
+                # ~111 km per degree of latitude; longitude degrees shrink towards the poles.
+                m_lat = margin_m / 111_000.0
+                m_lon = m_lat / max(math.cos(math.radians(max(abs(south), abs(north)))), 0.01)
+                left, bottom, right, top = left - m_lon, bottom - m_lat, right + m_lon, top + m_lat
+            else:
+                left, bottom, right, top = left - margin_m, bottom - margin_m, right + margin_m, top + margin_m
+            # Snap outwards to the first source's pixel grid (no resampling: merge aligns to it).
+            t = first.transform
+            rx, ry = first.res
+            left = t.c + math.floor((left - t.c) / rx) * rx
+            right = t.c + math.ceil((right - t.c) / rx) * rx
+            top = t.f - math.floor((t.f - top) / ry) * ry
+            bottom = t.f - math.ceil((t.f - bottom) / ry) * ry
+            if not any(ds.bounds.left < right and ds.bounds.right > left and ds.bounds.bottom < top
+                       and ds.bounds.top > bottom for ds in datasets):
+                raise DemWindowError("no DEM source overlaps the region")
+            if progress:
+                progress(f"reading DEM window {right - left:.0f} x {top - bottom:.0f} "
+                         f"({first.crs.to_string()}) from {len(sources)} source(s)")
+            nodata = first.nodata if first.nodata is not None else -9999.0
+            data, transform = merge(datasets, bounds=(left, bottom, right, top), res=first.res,
+                                    nodata=nodata, indexes=[1])
+            profile = {"driver": "GTiff", "width": data.shape[2], "height": data.shape[1], "count": 1,
+                       "dtype": data.dtype, "crs": first.crs, "transform": transform, "nodata": nodata,
+                       "tiled": True, "blockxsize": 512, "blockysize": 512, "compress": "deflate",
+                       "predictor": 3 if data.dtype.kind == "f" else 2, "BIGTIFF": "IF_SAFER"}
+        finally:
+            for ds in datasets:
+                ds.close()
+    tmp = f"{out}.partial"
+    with rasterio.open(tmp, "w", **profile) as dst:
+        dst.write(data)
+    os.replace(tmp, out)
+    valid = ~np.isnan(data[0]) if math.isnan(nodata) else data[0] != nodata
+    covered = float(valid.mean()) if data.size else 0.0
+    return {"width": profile["width"], "height": profile["height"], "crs": first.crs.to_string(),
+            "bounds": (left, bottom, right, top), "covered_fraction": covered}
