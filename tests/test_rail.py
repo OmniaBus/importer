@@ -8,7 +8,7 @@ import pytest
 from shapely.geometry import box
 from conftest import RegionView, build_town_region, make_town, read_part
 from omniabus_importer import rail
-from omniabus_importer.tile_build import Terrain
+from omniabus_importer.tile_build import FORMAT_VERSION, Terrain
 
 TRAM, MAIN, SIDING, CROSSING_ROAD = 200, 210, 214, 105
 BESIDE, ZONE, OWN = 250, 260, 270  # trams beside a road, in a pedestrian street, on their own right of way
@@ -200,7 +200,7 @@ def test_manifest_lists_rail_parts(built):
         assert p["file"] == "rail.bin.zst" and p["part_version"] == 1
         assert p["sha256"] == hashlib.sha256(blob).hexdigest() and p["size"] == len(blob)
         assert p["raw_size"] == len(read_part(region, k, "rail.bin"))
-    assert all(t["format_version"] == "0.7" for t in v.manifest["tiles"].values())  # no bump by the part
+    assert all(t["format_version"] == FORMAT_VERSION for t in v.manifest["tiles"].values())  # no bump by the part
 
 
 def test_tram_is_embedded_flush_with_the_road(built):
