@@ -8,6 +8,7 @@ import pytest
 from omniabus_importer.geo import EnuFrame
 from omniabus_importer.grid import TileId
 from omniabus_importer.osm_routes import find_routes
+from conftest import read_meta
 from omniabus_importer.tile_build import (MIN_PIECE_LENGTH, OWNER_TOLERANCE, RegionConfig, RegionError, _Owners,
                                           _source, _split_route, build_region, region_tiles_for_routes)
 
@@ -226,7 +227,10 @@ def test_spawn_falls_back_to_the_next_route_with_a_stop(town, flat_dem, tmp_path
     first = routes[0].__class__(**{**routes[0].__dict__, "stops": [], "relation_id": 1})
     build_region(cfg, [first, *routes], str(tmp_path / "o"))
     m = json.loads((tmp_path / "o" / "manifest.json").read_text())
-    assert m["spawn"]["tile"] in m["tiles"] and m["lines"][0]["stops"] == []
+    assert m["lines"][0]["stops"] == [] and m["lines"][1]["stops"]
+    first_stop = m["lines"][1]["stops"][0]
+    owner = next(k for k in m["tiles"] if any(st["osm_id"] == first_stop for st in read_meta(tmp_path / "o", k)["stops"]))
+    assert m["spawn"]["tile"] == owner
 
 
 def test_refuses_a_directory_with_a_foreign_manifest(town, flat_dem, tmp_path):
@@ -240,13 +244,14 @@ def test_refuses_a_directory_with_a_foreign_manifest(town, flat_dem, tmp_path):
     assert (out / "index.html").exists()
 
 
-def test_out_as_dot_and_as_symlink(town, flat_dem, tmp_path, monkeypatch):
+def test_out_containing_the_cwd_is_refused_and_symlinks_are_followed(town, flat_dem, tmp_path, monkeypatch):
     cfg, routes = _cfg(town, flat_dem)
     here = tmp_path / "here"
-    here.mkdir()
-    monkeypatch.chdir(here)
-    build_region(cfg, routes, ".")
-    assert (here / "manifest.json").is_file()
+    (here / "sub").mkdir(parents=True)
+    monkeypatch.chdir(here / "sub")
+    for out in (".", "..", str(here)):
+        with pytest.raises(RegionError, match="current directory"):
+            build_region(cfg, routes, out)
     target = tmp_path / "target"
     link = tmp_path / "link"
     build_region(cfg, routes, str(target))
@@ -256,18 +261,16 @@ def test_out_as_dot_and_as_symlink(town, flat_dem, tmp_path, monkeypatch):
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
 
 
-def test_swap_failure_rolls_back_and_stale_dirs_are_removed(town, flat_dem, tmp_path, monkeypatch):
+def test_swap_failure_rolls_back(town, flat_dem, tmp_path, monkeypatch):
     import pathlib
     cfg, routes = _cfg(town, flat_dem)
     out = tmp_path / "o" / "region"
     build_region(cfg, routes, str(out))
     before = (out / "manifest.json").read_bytes()
-    stale = out.parent / ".region.partial-999999999"  # a build that was killed
-    stale.mkdir()
     real = pathlib.Path.rename
 
     def flaky(self, target):
-        if self.name.startswith(".region.partial-"):
+        if self.name.startswith(".region.partial-") and not self.name.endswith(".old"):
             raise OSError("disk on fire")
         return real(self, target)
     monkeypatch.setattr(pathlib.Path, "rename", flaky)
@@ -275,6 +278,58 @@ def test_swap_failure_rolls_back_and_stale_dirs_are_removed(town, flat_dem, tmp_
         build_region(cfg, routes, str(out))
     assert (out / "manifest.json").read_bytes() == before
     assert sorted(p.name for p in out.parent.iterdir()) == ["region"]
+
+
+def test_leftover_work_dirs_are_kept_and_an_orphaned_region_is_reported(town, flat_dem, tmp_path):
+    cfg, routes = _cfg(town, flat_dem)
+    parent = tmp_path / "o"
+    out = parent / "region"
+    build_region(cfg, routes, str(out))
+    other = parent / ".regionx.partial-1"  # another region's work dir (and glob-like names) are untouched
+    other.mkdir()
+    (parent / ".region.partial-2").mkdir()  # maybe a build that is still running: kept
+    build_region(cfg, routes, str(out))
+    assert other.is_dir() and (parent / ".region.partial-2").is_dir()
+    # Killed between the two renames: the old region only survives in the .old dir.
+    orphan = parent / ".region.partial-3.old"
+    out.rename(orphan)
+    with pytest.raises(RegionError, match="interrupted build left the previous region"):
+        build_region(cfg, routes, str(out))
+    assert (orphan / "manifest.json").is_file() and not out.exists()
+    brackets = parent / "a[b]"
+    build_region(cfg, routes, str(brackets))  # glob metacharacters in the name are harmless
+    assert (brackets / "manifest.json").is_file() and other.is_dir()
+
+
+def test_failed_cleanup_of_the_old_region_is_a_warning(town, flat_dem, tmp_path, monkeypatch):
+    from omniabus_importer import tile_build
+    cfg, routes = _cfg(town, flat_dem)
+    out = tmp_path / "o" / "region"
+    build_region(cfg, routes, str(out))
+    real = tile_build.shutil.rmtree
+
+    def stubborn(path, *a, **k):
+        if str(path).endswith(".old"):
+            raise OSError("busy")
+        return real(path, *a, **k)
+    monkeypatch.setattr(tile_build.shutil, "rmtree", stubborn)
+    msgs = []
+    build_region(cfg, routes, str(out), progress=msgs.append)
+    assert (out / "manifest.json").is_file() and any("could not be removed" in m for m in msgs)
+
+
+def test_region_must_be_compact(town, flat_dem):
+    with pytest.raises(RegionError, match="compact"):
+        RegionConfig("t", town, flat_dem, [TileId(17, 0, 0), TileId(17, 131071, 131071)])
+
+
+def test_local_virtual_paths_do_not_leak_directories(tmp_path):
+    assert _source("d", "/vsigzip//home/me/secret/dem.tif.gz", "x")["url"] == "/vsigzip/dem.tif.gz"
+    assert _source("d", "/vsizip/vsigzip//home/me/a.zip/dem.tif", "x")["url"] == "/vsizip/vsigzip/dem.tif"
+    f = tmp_path / "dem.tif"
+    f.write_bytes(b"x")
+    local = _source("d", f"file://{f}", "x")
+    assert local["file"] == "dem.tif" and "sha256" in local and "url" not in local
 
 
 def test_cli_reports_input_errors_without_traceback(town, flat_dem, tmp_path, capsys):

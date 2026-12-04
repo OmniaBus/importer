@@ -27,9 +27,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import random
 import shutil
+import tempfile
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -118,6 +118,11 @@ class RegionConfig:
             raise RegionError(f"zoom must be within {MIN_ZOOM}..{MAX_ZOOM}, got {self.tiles[0].z}")
         if len(set(self.tiles)) > self.max_tiles:
             raise RegionError(f"the region has {len(set(self.tiles))} tiles, more than the limit of {self.max_tiles}")
+        extent = (max(t.x for t in self.tiles) - min(t.x for t in self.tiles) + 1) * \
+                 (max(t.y for t in self.tiles) - min(t.y for t in self.tiles) + 1)
+        if extent > 4 * self.max_tiles:
+            raise RegionError(f"the tiles span {extent} grid cells; a region must be compact (at most "
+                              f"{4 * self.max_tiles} for max_tiles {self.max_tiles})")
         if self.samples < 5 or self.samples % 2 == 0:
             raise RegionError(f"samples must be odd and >= 5, got {self.samples}")
 
@@ -417,6 +422,14 @@ def _source(source_id: str, path: str, license_: str) -> dict:
     """Provenance of an input: file name + sha256 for local files; for remote or GDAL virtual
     paths (/vsicurl/..., URLs) only scheme, host and path — no user info, query or fragment
     (they may hold credentials) — as hashing would mean downloading the whole file."""
+    if path.startswith("file://"):
+        path = urlsplit(path).path
+    if path.startswith("/vsi") and not any(path.startswith(p) for p in _NETWORK_VSI) and "://" not in path:
+        # A local file inside a GDAL virtual file system (/vsigzip/, /vsizip/...): keep the
+        # handler chain and the file name, not the absolute local path.
+        handlers = [p for p in path.split("/") if p.startswith("vsi")]
+        return {"id": source_id, "url": "/" + "/".join(handlers) + "/" + Path(path.split("?", 1)[0]).name,
+                "license": license_}
     if path.startswith("/vsi") or "://" in path:
         return {"id": source_id, "url": _clean_location(path), "license": license_}
     try:
@@ -424,6 +437,10 @@ def _source(source_id: str, path: str, license_: str) -> dict:
     except OSError as e:
         raise RegionError(f"cannot read {path}: {e}") from e
     return {"id": source_id, "file": Path(path).name, "sha256": digest, "license": license_}
+
+
+_NETWORK_VSI = ("/vsicurl", "/vsis3", "/vsigs", "/vsiaz", "/vsiadls", "/vsioss", "/vsiswift", "/vsiwebhdfs",
+                "/vsihdfs")
 
 
 def _clean_location(path: str) -> str:
@@ -892,8 +909,16 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     out = Path(out_dir).resolve()  # also follows a symlink: the region replaces its target
     if not out.name:
         raise RegionError(f"{out_dir} cannot be a region directory")
+    cwd = Path.cwd().resolve()
+    if out == cwd or out in cwd.parents:
+        raise RegionError(f"{out} contains the current directory; build the region from somewhere else")
     if out.exists() and not _is_region_dir(out):
         raise RegionError(f"{out} exists and is not a region directory; refusing to replace it")
+    if not out.exists() and out.parent.is_dir():
+        for d in sorted(out.parent.iterdir()):
+            if d.name.startswith(f".{out.name}.partial-") and d.name.endswith(".old") and _is_region_dir(d):
+                raise RegionError(f"an interrupted build left the previous region in {d}; move it back to {out} "
+                                  "or delete it, then try again")
     tiles_ids = sorted(set(cfg.tiles))
     try:
         dem = ElevationModel(cfg.dem)
@@ -909,22 +934,24 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
         raise
     # Build next to the target and swap it in at the end, so a failed or smaller rebuild never
     # leaves a manifest that does not match the parts beside it.
+    # A killed build leaves its hidden .<name>.partial-* work dir behind (never deleted
+    # automatically: it may belong to a build that is still running).
     out.parent.mkdir(parents=True, exist_ok=True)
-    _remove_stale_work_dirs(out)
-    tmp = out.parent / f".{out.name}.partial-{os.getpid()}"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir()
+    tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.partial-", dir=out.parent))
     try:
         stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
         if out.exists():
-            old = out.parent / f".{out.name}.old-{os.getpid()}"
+            old = tmp.with_name(tmp.name + ".old")
             out.rename(old)
             try:
                 tmp.rename(out)
             except BaseException:
                 old.rename(out)  # roll back: the previous region stays in place
                 raise
-            shutil.rmtree(old)
+            try:
+                shutil.rmtree(old)
+            except OSError as e:
+                say(f"warning: the new region is in place, but the old one could not be removed from {old}: {e}")
         else:
             tmp.rename(out)
         return stats
@@ -944,22 +971,6 @@ def _is_region_dir(path: Path) -> bool:
         return json.loads((path / "manifest.json").read_text(encoding="utf-8")).get("format") == "omniabus-tile-manifest"
     except (OSError, ValueError, AttributeError):
         return False
-
-
-def _remove_stale_work_dirs(out: Path) -> None:
-    """Remove .<name>.partial-<pid> / .<name>.old-<pid> dirs left by builds that were killed."""
-    for d in out.parent.glob(f".{out.name}.*-*"):
-        kind, _, pid = d.name[len(out.name) + 2:].rpartition("-")
-        if kind not in ("partial", "old") or not pid.isdigit():
-            continue
-        try:
-            os.kill(int(pid), 0)
-            continue  # that build is still running
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            continue
-        shutil.rmtree(d, ignore_errors=True)
 
 
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,

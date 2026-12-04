@@ -55,7 +55,11 @@ e.g. the BEV geoid for Austria) or `--geoid-constant METRES` turns them into ell
 mismatched parts; `--out` must be missing, empty or an earlier region. `--max-tiles` (default 64)
 guards against accidentally huge regions (each tile holds ~10 MB of terrain during the build).
 Inputs are recorded in the manifest with their sha256; remote or GDAL virtual paths
-(`/vsicurl/…`) only with their location, without the query string.
+(`/vsicurl/…`) only with their location, without credentials or query string. The DEM is read
+into memory as a whole, so cut a local window out of large remote rasters first (e.g.
+`gdal_translate -projwin … /vsicurl/https://… dem.tif`) instead of passing the remote file.
+An interrupted build leaves a hidden `.<name>.partial-*` work directory next to `--out`; it
+can be deleted once no build is running.
 
 **DEM coverage.** `build-region` fails (exit code 2) unless the DEM and geoid cover every tile with
 real data: samples outside the raster extent or on nodata/NaN cells count as uncovered. With
