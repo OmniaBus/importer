@@ -1303,7 +1303,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                  for nw, prof, pts, ys in profiles]
     ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
     rail_data = rail.read(cfg.pbf, to_w, region_box, _road_widths)
-    rail_beds = rail.BedIndex(road_refs, ground_paths, rail_data.squares)
+    rail_beds = rail.BedIndex(road_refs, ground_paths, rail_data.squares, ways=rail_data.ways)
     other = structures.standalone(path_structures + structures.own_rail_structures(extras.rails, [
                                       (nw.xz, nw.half_width) for nw, _ in drivable if nw.bridge or nw.tunnel]) +
                           [w for w in extras.waterways if w.tunnel],

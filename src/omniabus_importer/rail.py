@@ -504,10 +504,14 @@ class BedIndex:
     approaching track has."""
 
     def __init__(self, roads: list[RoadRef], paths: list[tuple[np.ndarray, float]] = (), squares=(),
-                 carriageway: tuple[np.ndarray, np.ndarray] | None = None):
+                 carriageway: tuple[np.ndarray, np.ndarray] | None = None, ways: list[RailWay] = ()):
         self.roads = _RoadIndex(roads, carriageway)
         geoms = [LineString(p).buffer(w / 2 + PATH_MARGIN) for p, w in paths if len(p) >= 2] + list(squares)
         self.paved = shapely.STRtree(geoms) if geoms else None
+        # Ends of the ground (non-structure) ways: the tracks that approach a bridge or tunnel.
+        ground_ends = [(w.xz[i], w.tags) for w in ways if not (w.tags.bridge or w.tags.tunnel) for i in (0, -1)]
+        self.end_tags = [t for _, t in ground_ends]
+        self.end_tree = shapely.STRtree(shapely.points(np.array([p for p, _ in ground_ends]))) if ground_ends else None
 
     def classify(self, tt: TrackTags, pts: np.ndarray, terrain: np.ndarray):
         """(bed, road osm id or 0, road surface height or nan) per point."""
@@ -522,17 +526,24 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     """Rail top of the ground track arriving at a bridge/tunnel end `p` (x, z) of the OSM rail
     way with `tags`: the road surface if the approach rides on a road, else the terrain plus the
     lift of its bed (the unsmoothed start of `build_tracks`, which then pins the structure end).
-    None for ways that are not tracks."""
+    The approach is judged with the tags of the ground ways ending there (several: the lowest
+    level); without one, with the structure way's own tags. None for ways that are not tracks."""
     tt = track_tags(tags)
     if tt is None:
         return None
-    approach = TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False})
     q = np.asarray(p, float).reshape(1, 2)
     g = ground(q[:, 0], q[:, 1])
-    bed, road, ys = beds.classify(approach, q, g)
-    if road[0] != 0:
-        return float(ys[0])
-    return float(g[0]) + LIFT[int(bed[0])]
+    candidates = []
+    if beds.end_tree is not None:
+        candidates = [beds.end_tags[i] for i in sorted(beds.end_tree.query(shapely.points(q)[0], predicate="dwithin",
+                                                                            distance=0.01).tolist())]
+    if not candidates:
+        candidates = [TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False})]
+    levels = []
+    for approach in candidates:
+        bed, road, ys = beds.classify(approach, q, g)
+        levels.append(float(ys[0]) if road[0] != 0 else float(g[0]) + LIFT[int(bed[0])])
+    return min(levels)
 
 
 def build_tracks(data: RailData, ground, roads: list[RoadRef],

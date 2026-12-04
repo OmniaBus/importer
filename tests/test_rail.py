@@ -392,7 +392,7 @@ def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0), road
     data = rail.read(pbf, to_w, region, lambda tags: (None, None))
     # Bridge/tunnel track levels come from the structures module, as in tile_build.
     extras = structures.scan_osm(pbf, to_w, region)
-    beds = rail.BedIndex(list(roads))
+    beds = rail.BedIndex(list(roads), ways=data.ways)
     ways = structures.standalone(structures.own_rail_structures(extras.rails, []), ground,
                                  lambda w: structures.TRACK_HEIGHT, None,
                                  lambda w, p: rail.approach_level(beds, w.tags, p, ground))
@@ -656,3 +656,21 @@ def test_structure_width_counts_parallel_tracks():
     assert structures.rail_half({"railway": "tram", "tracks": "3"}) == pytest.approx(
         structures.RAIL_HALF + rail.TRACK_SPACING[rail.TRAM])
     assert structures.rail_half({"railway": "monorail"}) == structures.RAIL_HALF
+
+
+
+def test_grass_approach_sets_the_bridge_end_level(tmp_path):
+    """The approach way's own bed decides where an (untagged) bridge starts: grass track on
+    flat ground -> terrain + the grass lift, no hump at the abutment (verify-2 finding)."""
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram", gauge="900", surface="grass")
+        b.way(11, [2, 3], railway="tram", gauge="900", bridge="yes")
+        b.way(12, [3, 4], railway="tram", gauge="900", surface="grass")
+    plan = _plan(tmp_path, build)
+    deck = next(t for t in plan.tracks if t.way.osm_id == 11)
+    level = 300.0 + rail.LIFT[rail.GRASS]
+    assert deck.y[0] == pytest.approx(level) and deck.y[-1] == pytest.approx(level)
+    for t in (t for t in plan.tracks if t.way.osm_id in (10, 12)):
+        assert t.y == pytest.approx(level, abs=1e-6)  # flat: no hump towards the abutments
