@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__
+from . import __version__, cli_catalogue
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
 from .heightfield import HeightRangeError
@@ -128,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
                         "part is outside the raster or nodata; lower values fill the gap with the nearest valid "
                         "height and warn (0 = accept any partial coverage; no coverage at all always fails)")
     p.set_defaults(func=_cmd_build_region)
+
+    cli_catalogue.register(sub)
 
     args = parser.parse_args(argv)
     return args.func(args)

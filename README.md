@@ -45,6 +45,8 @@ omniabus-import route-info --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" 
 # Build a region (format 0.7: omniabus/docs/formats/tile-v0.md)
 omniabus-import build-region --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif --ref 38 \
     --operator "Linz Linien" --id linz38 --name Linz --out tiles/linz38
+# Build the line catalogue (ADR 0017; format: docs/line-catalogue.md)
+omniabus-import catalogue --pbf austria.osm.pbf --out catalogue/
 ```
 
 `build-region` covers every z14 Web-Mercator tile the lines touch plus `--buffer-tiles` rings
