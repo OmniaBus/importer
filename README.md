@@ -66,7 +66,7 @@ can be deleted once no build is running.
 
 **Railways** (`rail.py`, part `rail.bin`). OSM `railway=rail|light_rail|tram|narrow_gauge|subway|funicular`
 (not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel
-tracks. Every point lying on a road carriageway of the importer's own road mesh (trams in streets,
+tracks (tied to the way's end nodes; switches and crossings are only detected on single-track ways). Every point lying on a road carriageway of the importer's own road mesh (trams in streets,
 level crossings) is *embedded*: its rail top is the road surface there, and the track record names
 the road's OSM way. Bridges and tunnels run straight between the ground-track heights at their ends
 (the structure is built to the track, formation = rail top − 0.65 m); other tracks follow the terrain,
