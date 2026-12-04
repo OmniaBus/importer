@@ -378,3 +378,18 @@ def test_passage_floor_is_taken_inside_the_building_only():
     house = Polygon([(10, -5), (20, -5), (20, 5), (10, 5)])
     floor = _passage_floor(long_way, house, Slope())
     assert 20.0 <= floor <= 21.6, "highest ground at the building (+ margin), not at the far end of the way"
+
+
+def test_passage_floor_covers_every_piece_inside_a_ring_building():
+    from shapely.geometry import LineString, Polygon
+    from omniabus_importer.buildings import Passage
+    from omniabus_importer.tile_build import _passage_floor
+
+    class Slope:
+        def sample(self, x, z):
+            return np.asarray(x, float)
+
+    ring = Polygon([(10, -5), (40, -5), (40, 5), (10, 5)], [[(15, -2), (35, -2), (35, 2), (15, 2)]])
+    way = Passage(1, LineString([(0, 0), (100, 0)]), 1.5, 3.5, 0.0)  # in through the west wing, out through the east wing
+    floor = _passage_floor(way, ring, Slope())
+    assert 40.0 <= floor <= 41.6, "the east wing (x 35..40) counts as well as the west wing"

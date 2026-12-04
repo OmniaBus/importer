@@ -694,12 +694,16 @@ PASSAGE_FLOOR_MARGIN = 1.5  # m around the footprint over which the ground count
 
 
 def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
-    """Highest ground along the part of the passage inside (or at) the building."""
+    """Highest ground along the parts of the passage inside (or at) the building; the whole way
+    when it does not touch it."""
     part = p.line.intersection(poly.buffer(PASSAGE_FLOOR_MARGIN))
-    line = p.line if part.is_empty or part.geom_type != "LineString" else part
-    n = max(2, int(line.length) + 1)
-    pts = np.array([line.interpolate(d).coords[0] for d in np.linspace(0, line.length, n)])
-    return float(np.max(surf.sample(pts[:, 0], pts[:, 1])))
+    pieces = [g for g in getattr(part, "geoms", [part]) if g.geom_type == "LineString" and not g.is_empty] or [p.line]
+    best = -np.inf
+    for line in pieces:
+        n = max(2, int(line.length) + 1)
+        pts = np.array([line.interpolate(d).coords[0] for d in np.linspace(0, line.length, n)])
+        best = max(best, float(np.max(surf.sample(pts[:, 0], pts[:, 1]))))
+    return best
 
 
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
