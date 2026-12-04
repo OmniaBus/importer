@@ -878,7 +878,10 @@ class _Clearance:
                      if len(r.pts) >= 2 and keep_road(r)]
             return (shapely.STRtree(lines) if lines else None), (shapely.STRtree(polys) if polys else None)
 
-        self.track_tree, self.road_tree = trees(lambda t: True, lambda r: True)
+        # Tunnels run below the ground: they do not keep surface poles away.
+        self.track_tree, self.road_tree = trees(lambda t: not t.tags.tunnel, lambda r: True)
+        self.road_lines = {r.osm_id: (LineString(r.pts), max(r.corridor, r.half_width)) for r in roads
+                           if len(r.pts) >= 2}
         # On a bridge deck only what runs on bridges is in the way (not the roads/tracks below).
         self.deck_track_tree, self.deck_road_tree = trees(lambda t: t.tags.bridge, lambda r: r.bridge)
         self.buildings = list(buildings or [])
@@ -969,8 +972,14 @@ def place_overhead(plan: RailPlan, roads: list[RoadRef], buildings, ground) -> N
             deck = None
             if t.tags.bridge:  # the pole stands on the deck beside the track, not on the ground below
                 deck = FORMATION_DEPTH if t.bed[i] == DECK else 0.0
+            reach = DECK_REACH
+            if t.tags.bridge and t.bed[i] == EMBEDDED and int(t.road[i]) in clear.road_lines:
+                # A tram on a road bridge: the poles stand at the edge of the carrying road's deck.
+                line, corridor = clear.road_lines[int(t.road[i])]
+                off = float(line.distance(shapely.Point(pts3[i, [0, 2]])))
+                reach = max(DECK_REACH, off + corridor + 1.0)
             si = -1 if t.tags.tunnel else _support(plan, clear, pts3, cum, left, d, attach, sys_, ground,
-                                                   deck, toe_half_width(t.tags.gauge))
+                                                   deck, toe_half_width(t.tags.gauge), reach)
             points.append(attach)
             sup.append(si)
         points.append(_at(pts3, cum, left, length) + up)
@@ -980,7 +989,7 @@ def place_overhead(plan: RailPlan, roads: list[RoadRef], buildings, ground) -> N
 
 
 def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_: str, ground,
-             deck: float | None = None, bed_half: float = 2.0) -> int:
+             deck: float | None = None, bed_half: float = 2.0, deck_reach: float = DECK_REACH) -> int:
     """Place one support for the wire point `attach` (track distance d). On a bridge (`deck` =
     depth of the deck top below the rail top) a mast stands on the deck edge; elsewhere the
     first free spot wins: a cantilever mast beside the track, a tram wall anchor, a span pole.
@@ -996,8 +1005,8 @@ def _support(plan: RailPlan, clear: _Clearance, pts3, cum, left, d, attach, sys_
 
     if deck is not None:
         # On the deck: the same clearance rules (other tracks, carriageways), no ground check;
-        # nothing farther out than DECK_REACH (beyond that the pole would hang off the deck).
-        for o in np.arange(max(lo, bed_half + 0.3), DECK_REACH + 1e-9, 0.25):
+        # nothing farther out than `deck_reach` (beyond that the pole would hang off the deck).
+        for o in np.arange(max(lo, bed_half + 0.3), deck_reach + 1e-9, 0.25):
             for side in sides:
                 f = c2 + side * o
                 if clear.free(f, sys_, deck=True):

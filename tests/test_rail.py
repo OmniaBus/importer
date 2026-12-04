@@ -614,3 +614,38 @@ def test_rail_carve_spares_water_beds(tmp_path):
     for x, z in ((-185, -77.5), (-195, -77.5), (-178, -77)):
         assert wet.height(x, z) == pytest.approx(plain.height(x, z), abs=0.011)
     assert wet.height(-120, -82) < plain.height(-120, -82) - 0.2  # the track bed beside it is carved
+
+
+@pytest.mark.parametrize("half", [3.5, 7.0, 10.0])
+def test_tram_on_a_wide_road_bridge_keeps_its_supports(tmp_path, half):
+    def build(b):
+        for i, x in enumerate((-300, -100, 100, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram", gauge="900", electrified="contact_line")
+        b.way(11, [2, 3], railway="tram", gauge="900", electrified="contact_line", bridge="yes")
+        b.way(12, [3, 4], railway="tram", gauge="900", electrified="contact_line")
+    valley = lambda x, z: np.where(np.abs(np.asarray(x)) < 90, 280.0, 300.0)  # noqa: E731
+    from conftest import OsmBuilder
+    b = OsmBuilder()
+    build(b)
+    pbf = b.write(tmp_path / "t.osm.pbf")
+    data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0, -(np.asarray(lat) - 48.3) * 111_200.0),
+                     box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
+    xs = np.linspace(-100, 100, 101)
+    deck = rail.RoadRef(77, np.column_stack([xs, np.zeros(101)]), np.full(101, 300.1), half, True, half + 2.0)
+    plan = rail.build_tracks(data, valley, [deck])
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert (t.bed[5:-5] == rail.EMBEDDED).all()
+    rail.place_overhead(plan, [deck], [], valley)
+    on_deck = [s for s in plan.supports if s.on_deck]
+    assert len(on_deck) >= 4
+    for s in on_deck:
+        assert abs(s.foot[2]) >= half - 1e-6  # off the carriageway
+        assert abs(s.foot[2]) <= half + 2.0 + 1.0 + 1e-6  # on the deck (corridor + 1 m)
+
+
+def test_tunnels_below_do_not_block_surface_poles(tmp_path):
+    plan = _plan(tmp_path, _tunnel_line)
+    clear = rail._Clearance(plan.tracks, [], [])
+    assert clear.free(np.array([0.0, 1.0]), "tram")  # 1 m from the tunnel's centreline, but it runs below
+    assert not clear.free(np.array([-250.0, 1.0]), "tram")  # 1 m from a surface track
