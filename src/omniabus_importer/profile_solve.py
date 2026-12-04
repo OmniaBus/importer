@@ -145,13 +145,15 @@ def _uf_find(parent: list[int], i: int) -> int:
 
 
 def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[JunctionSpec] = (),
-                   deck: list[bool] | None = None) -> tuple[dict[int, float], dict[int, Plane], np.ndarray]:
+                   deck: list[bool] | None = None, fixed: dict[int, float] | None = None
+                   ) -> tuple[dict[int, float], dict[int, Plane], np.ndarray]:
     """Heights of every support point of `ways` (NetWay with `sid`/`sxz` filled), `rank[i]`
     the road class of `ways[i]` (DRAW_RANK). `deck[i]`: the way is a bridge deck; its points
     only follow the smoothness (the terrain under a deck says nothing about it), except the
     ends of a deck no ground road reaches. Returns (height per support id, plane per junction
     node, how far each support point moved from the terrain + lift (m; NaN on decks and near
-    terrain walls, where the terrain is not a road surface))."""
+    terrain walls, where the terrain is not a road surface)). `fixed`: heights decided elsewhere
+    (support id -> height), e.g. bridge decks and tunnels; the rest of the network meets them."""
     deck = list(deck) if deck is not None else [False] * len(ways)
     # --- support points -------------------------------------------------------------------
     index: dict[int, int] = {}
@@ -310,6 +312,24 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         cl = cluster_of.get(ji)
         if cl is not None and srank[i] <= clusters[cl].top:
             bound[i] = cl
+    pinned_at = {index[s]: float(y) for s, y in (fixed or {}).items() if s in index}
+    for i in pinned_at:
+        bound[i] = -1  # a fixed height wins over a junction plane
+    # A road climbing to a fixed height off the terrain (a raised deck) needs the length of a
+    # vertical curve to get there; the terrain must not hold it back on that stretch.
+    for wi in range(len(ways)):
+        if deck[wi]:
+            continue
+        sl, d = slots[wi], along[wi]
+        for k in range(len(sl)):
+            y = pinned_at.get(int(sl[k]))
+            if y is None or abs(y - z[sl[k]]) <= DEVIATION_TARGET:
+                continue
+            reach = 2 * math.sqrt(abs(y - z[sl[k]]) * GRADE_WINDOW / grade_change_limit(rank[wi]))
+            near = sl[np.abs(d - d[k]) <= reach]
+            steep[near] = True
+            z_lo[near] = np.minimum(z_lo[near], y)  # and may leave the terrain's range to get there
+            z_hi[near] = np.maximum(z_hi[near], y)
 
     # --- smoothness terms (triples), grouped by the rank that solves them -----------------
     triples: dict[int, list[tuple[int, int, int, float, float]]] = {}
@@ -346,6 +366,8 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
 
     # --- rank by rank ---------------------------------------------------------------------
     known = np.full(n, np.nan)
+    for i, y in pinned_at.items():
+        known[i] = y
     planes_solved: dict[int, Plane] = {}
     for r in sorted({int(x) for x in srank if x >= 0} | set(triples), reverse=True):
         free = np.nonzero((srank == r) & (bound < 0) & np.isnan(known))[0]

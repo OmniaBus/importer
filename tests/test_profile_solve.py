@@ -148,3 +148,21 @@ def test_the_solve_is_deterministic():
 
 def test_plane_reaches_past_the_setback():
     assert PLANE_MARGIN > 4.0  # at least one support spacing, so ribbon ends lie on the plane
+
+
+def test_approaches_meet_fixed_deck_heights_smoothly():
+    # A deck decided elsewhere (structures: clearance over a road below) sits 1.5 m above the
+    # flat ground: the approaches must climb to it without a kink at the abutments.
+    from omniabus_importer.profile_solve import solve_profiles
+    flat = _terrain(lambda x, z: 0.0 * x)
+    ways = [NetWay(1, [1, 2], np.array([[-180.0, 0.0], [-30.0, 0.0]]), 3.0, False, rank=RESIDENTIAL.rank),
+            NetWay(2, [2, 3], np.array([[-30.0, 0.0], [30.0, 0.0]]), 3.0, True, rank=RESIDENTIAL.rank),
+            NetWay(3, [3, 4], np.array([[30.0, 0.0], [180.0, 0.0]]), 3.0, False, rank=RESIDENTIAL.rank)]
+    RoadNetwork(ways, flat, 0.1)  # fills the support points
+    fixed = {s: 1.6 for s in ways[1].sid}
+    h, _, _ = solve_profiles(ways, [w.rank for w in ways], flat, 0.1, deck=[False, True, False], fixed=fixed)
+    assert all(h[s] == 1.6 for s in ways[1].sid)
+    sid = ways[0].sid + ways[1].sid[1:] + ways[2].sid[1:]
+    pts = np.vstack([ways[0].sxz, ways[1].sxz[1:], ways[2].sxz[1:]])
+    y = np.array([h[s] for s in sid])
+    assert np.abs(_curvature(pts, y)).max() * GRADE_WINDOW <= grade_change_limit(RESIDENTIAL.rank) * 1.05

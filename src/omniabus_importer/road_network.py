@@ -101,6 +101,7 @@ class RoadNetwork:
             self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
             [w.bridge or w.tunnel for w in self.ways])
         h = {s: y for s, y in solved.items() if s in self.ground}
+        first = dict(h)
         self._clear_item: dict[int, int] = {}  # ground way index -> its Clearance item
         if self.clearance is not None:
             for wi, w in enumerate(self.ways):
@@ -109,6 +110,14 @@ class RoadNetwork:
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, st.CLEARANCE["road"], w.layer,
                                        w.nodes, ramp=True)
         self._structures(h)
+        # Second pass: decks, tubes and the approaches they raised are fixed now; the rest of
+        # the ground is solved again so it meets them smoothly.
+        fixed = {s: y for s, y in h.items() if s not in self.ground or abs(y - first[s]) > 1e-6}
+        if any(s not in self.ground for s in fixed):
+            solved, self.planes, self.deviation = solve_profiles(
+                self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
+                [w.bridge or w.tunnel for w in self.ways], fixed)
+            h = {s: solved[s] for s in h}
         return h
 
     def _structures(self, h: dict[int, float]) -> None:
