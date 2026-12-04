@@ -574,3 +574,9 @@ def test_a_footbridge_clears_the_road_below_even_if_its_ends_sit_low():
         at = np.argmin(np.abs(sw.pts[:, 0] - 40.0))
         depth = st.deck_depth(st.BEAM, st.PATH, length, st.arclength(sw.pts))[at]
         assert sw.y[at] - depth >= 4.5 - 1e-3, f"{length} m footbridge clears the road"
+
+
+def test_mapped_piers_set_the_pier_stations():
+    piers = np.array([[50.0, 0.3], [50.0, -0.3], [80.0, 0.0], [300.0, 0.0]])  # two nodes of one pier, one elsewhere
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 10.0)], [], st.Clearance(), _flat(0.0), piers)[0]
+    assert [round(u.station) for u in d.supports if u.kind != st.ABUTMENT] == [50, 80]

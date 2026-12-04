@@ -1655,7 +1655,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           if w.carries == structures.RAIL else None)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if nw.bridge or nw.tunnel] + other
-    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over)
+    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
     tubes, holes, cuttings = structures.build_tubes(
         struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "

@@ -703,10 +703,13 @@ class Outline:
 
 
 def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Clearance,
-                ground: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> list[Deck]:
+                ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
+                piers: np.ndarray | None = None) -> list[Deck]:
     """Decks for the bridge ways (profiles already decided), with supports.
 
-    `ground(x, z)`: natural ground height (bare earth) in the working frame."""
+    `ground(x, z)`: natural ground height (bare earth) in the working frame. `piers`: mapped
+    pier positions (bridge:support=pier nodes, (n, 2)); a deck over some of them puts its piers
+    there."""
     bridges = [w for w in ways if w.bridge]
     # Ways running mostly on a man_made=bridge outline belong to it (the first outline wins).
     member_of: dict[int, int] = {}
@@ -820,7 +823,10 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for k in order:
         d = decks[k]
         m = main.get(d.group) if d.group else None
-        if m is not None:
+        mapped = _mapped_piers(d, piers)
+        if mapped:
+            d.pier_at = mapped
+        elif m is not None:
             ml = LineString(m.pts)
             dl = LineString(d.pts)
             d.pier_at = sorted(float(dl.project(shapely.Point(u.x, u.z))) for u in m.supports
@@ -830,6 +836,24 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         if d.group and d.primary:
             main[d.group] = d
     return decks
+
+
+def _mapped_piers(d: Deck, piers: np.ndarray | None) -> list[float]:
+    """Stations of the mapped piers under the deck (within its width), if any."""
+    if piers is None or not len(piers):
+        return []
+    dl = LineString(d.pts)
+    reach = float(max(d.w_left.max(), d.w_right.max())) + 1.0
+    pts = shapely.points(piers)
+    near = shapely.distance(pts, dl) <= reach
+    if not near.any():
+        return []
+    st_ = sorted(float(t) for t in shapely.line_locate_point(dl, pts[near]))
+    out: list[float] = []
+    for t in st_:  # one pier per station (a pier mapped as several nodes across the deck)
+        if not out or t - out[-1] > 5.0:
+            out.append(t)
+    return out
 
 
 def _room(d: Deck, clearance: Clearance) -> None:
@@ -1479,6 +1503,7 @@ class OsmExtras:
     rails: list[RawWay] = field(default_factory=list)  # every railway line (ground and structures)
     waterways: list[RawWay] = field(default_factory=list)  # waterway lines (ground and culverts)
     outlines: list[Outline] = field(default_factory=list)  # man_made=bridge areas (closed ways)
+    piers: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # bridge:support=pier nodes (x, z)
 
 
 RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
@@ -1499,8 +1524,13 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
     import osmium
 
     out = OsmExtras()
+    piers = []
     for w in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way():
+            if w.tags.get("bridge:support") in ("pier", "pylon") and w.location.valid():
+                x, z = to_w(np.array([w.location.lon]), np.array([w.location.lat]))
+                if region_box.contains(shapely.Point(float(x[0]), float(z[0]))):
+                    piers.append((float(x[0]), float(z[0])))
             continue
         tags = w.tags
         rw, ww, mm = tags.get("railway"), tags.get("waterway"), tags.get("man_made")
@@ -1532,6 +1562,7 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
             out.waterways.append(RawWay(w.id, list(ids), xz, t, WATER, waterway_width(tags) / 2,
                                         layer_of(tags, -1 if tk else 0), False, "culvert" if tk else None))
     out.outlines.sort(key=lambda o: o.osm_id)
+    out.piers = np.array(sorted(piers), float).reshape(-1, 2)
     return out
 
 
