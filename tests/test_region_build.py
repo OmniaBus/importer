@@ -119,6 +119,10 @@ def test_source_provenance(tmp_path):
     remote = _source("dem", "/vsicurl/https://example.org/dtm.tif?X-Signature=secret", "CC-BY-4.0")
     assert remote == {"id": "dem", "url": "/vsicurl/https://example.org/dtm.tif", "license": "CC-BY-4.0"}
     assert _source("dem", "https://example.org/a.tif?token=1", "x")["url"] == "https://example.org/a.tif"
+    assert _source("dem", "/vsicurl/https://user:pw@example.org:8443/a.tif#frag", "x")["url"] == \
+        "/vsicurl/https://example.org:8443/a.tif"
+    assert _source("dem", "s3://key:secret@bucket/dtm.tif", "x")["url"] == "s3://bucket/dtm.tif"
+    assert _source("dem", "/vsis3/bucket/dtm.tif?x=1", "x")["url"] == "/vsis3/bucket/dtm.tif"
 
 
 def test_region_limits(town, flat_dem):

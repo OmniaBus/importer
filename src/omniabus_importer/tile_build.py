@@ -34,6 +34,7 @@ import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 import osmium
@@ -413,10 +414,22 @@ def _sha256_file(path: str) -> str:
 
 def _source(source_id: str, path: str, license_: str) -> dict:
     """Provenance of an input: file name + sha256 for local files; for remote or GDAL virtual
-    paths (/vsicurl/..., URLs) only the location without its query string (which may hold
-    credentials), as hashing would mean downloading the whole file."""
+    paths (/vsicurl/..., URLs) only scheme, host and path — no user info, query or fragment
+    (they may hold credentials) — as hashing would mean downloading the whole file."""
     if path.startswith("/vsi") or "://" in path:
-        return {"id": source_id, "url": path.split("?", 1)[0], "license": license_}
+        prefix, sep, url = path.partition("://")
+        if sep:
+            scheme = prefix.rsplit("/", 1)[-1]
+            prefix = prefix[:len(prefix) - len(scheme)]
+            u = urlsplit(f"{scheme}://{url}")
+            host = u.hostname or ""
+            netloc = f"[{host}]" if ":" in host else host
+            if u.port is not None:
+                netloc += f":{u.port}"
+            clean = prefix + urlunsplit((u.scheme, netloc, u.path, "", ""))
+        else:
+            clean = path.split("?", 1)[0]
+        return {"id": source_id, "url": clean, "license": license_}
     return {"id": source_id, "file": Path(path).name, "sha256": _sha256_file(path), "license": license_}
 
 
