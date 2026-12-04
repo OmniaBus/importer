@@ -201,8 +201,14 @@ def test_ground_pilot_leaves_bridges_and_tunnels_to_structures(osm, tmp_path, hi
     pbf = _scene(osm).write(tmp_path / "scene.osm.pbf")
     out = tmp_path / "region"
     tiles = region_tiles_for_routes(find_routes(pbf, "99"), 16, 1)
-    build_town_region(pbf, hill_dem, out, ground_tiles=tiles, ground_preview=True)
+    log: list[str] = []
+    build_town_region(pbf, hill_dem, out, ground_tiles=tiles, ground_preview=True, progress=log.append)
     man = json.loads((out / "manifest.json").read_text())
+    # The reference mesh of every pilot tile is closed.
+    import ast
+    stats = [ast.literal_eval(m.split(": ground ", 1)[1]) for m in log if ": ground {" in m]
+    assert len(stats) == len(tiles)
+    assert all(g["cracks"] == g["nonmanifold_edges"] == g["unmatched_vertices"] == 0 for g in stats)
     worst, holes, elevated = 0.0, 0, 0
     for key in man["tiles"]:
         meta = read_meta(out, key)

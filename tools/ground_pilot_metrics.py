@@ -28,8 +28,6 @@ from omniabus_importer.ground_tile import LAYER0
 from omniabus_importer.tile_build import Terrain
 
 
-
-
 def part(region: Path, key: str, name: str) -> bytes:
     return zstandard.ZstdDecompressor().decompress((region / key / f"{name}.zst").read_bytes())
 
@@ -95,7 +93,7 @@ def main(argv=None) -> int:
     inside = shapely.contains_xy(shapely.intersection(fp, quad), pts[:, 0], pts[:, 1])
     pts = pts[inside]
     top = soup.heights(pts)
-    n_lod0 = 2 * ((len(terrain.h) - 1) // 3) ** 2
+    n_lod0 = 2 * ((terrain.h.shape[0] - 1) // 3) * ((terrain.h.shape[1] - 1) // 3)  # h is [z, x]
     today = {"surface_triangles": int(len(soup.tri)), "kerb_triangles": int(len(kf)),
              "terrain_lod0_triangles_approx": n_lod0, "surface_samples_1m": int(len(pts))}
     for name, step in (("lod0", 3), ("lod1", 10)):
@@ -122,9 +120,8 @@ def main(argv=None) -> int:
     t0 = time.perf_counter()
     g = gm.GroundPart.decode(part(a.region, a.tile, "ground.bin"))
     t1 = time.perf_counter()
-    n = terrain.h.shape[0]
-    axis_x = terrain.min_x + np.arange(0, n, 3) * terrain.spacing
-    axis_z = terrain.min_z + np.arange(0, n, 3) * terrain.spacing
+    axis_x = terrain.min_x + np.arange(0, terrain.h.shape[1], 3) * terrain.spacing
+    axis_z = terrain.min_z + np.arange(0, terrain.h.shape[0], 3) * terrain.spacing
     m = gm.mesh(g, terrain.sample, axis_x, axis_z)
     t2 = time.perf_counter()
     flat = m.cls != gm.WALL
