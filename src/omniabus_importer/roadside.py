@@ -137,6 +137,9 @@ class Carriageways:
         import shapely.ops
         from shapely.geometry import Point
         p = np.asarray(xz, float).copy()
+        if self.tree is None or not len(self.tree.query(Point(float(p[0]), float(p[1])), predicate="dwithin",
+                                                        distance=clearance)):
+            return p  # the common case: already clear, no union needed
         for _ in range(steps):
             area = self.near(p, clearance + 30.0)
             if area is None:

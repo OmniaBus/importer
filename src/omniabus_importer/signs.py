@@ -23,6 +23,7 @@ import numpy as np
 
 from .junctions import Layout, RoadLine, _priority
 from .objects import Placed, heading_of
+from .road_profile import int_tag
 from .roadside import LineIndex, kerb_surface, right_side, roadside, tangent, travel_sign
 
 PRIORITY_REACH = 30.0  # m beyond the setback: a mapped priority sign this close covers the arm
@@ -56,7 +57,7 @@ def parse_signs(value: str | None, highway: str | None = None, maxspeed: str | N
     tokens = []
     if value:
         country = "AT"
-        for raw in re.split(r"[;,]", value):
+        for raw in re.split(r"[;,](?![^\[]*\])", value):  # not inside [...] (panel texts)
             raw = raw.strip()
             if raw in GENERIC:
                 tokens.append(("AT", GENERIC[raw], None))
@@ -83,9 +84,9 @@ def parse_signs(value: str | None, highway: str | None = None, maxspeed: str | N
             continue
         val = None
         if cls in VALUED:
-            src = arg if arg else maxspeed
-            if src and src.strip().isdigit():
-                val = int(src.strip())
+            val = int_tag(arg if arg else maxspeed, 1, 1000)
+            if val is None and cls == "sign.info.zone_30":
+                val = 30  # the zone sign names its limit; untagged it is the usual 30 zone
             if val is None:
                 continue
         signs.append((cls, f"AT:{num}", val))
@@ -252,12 +253,12 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
             continue
         for li, at_start in sorted(ends[nid]):
             ln = lines[li]
-            if ln.bridge or ln.length < 2 * SPEED_SIGN_DIST:
+            if ln.bridge:
                 continue
             into = 1 if at_start else -1  # travel direction into the line from this end
             allowed = _travels(ln, "both")
             v = ln.prof.maxspeed
-            if into in allowed and _speed_changes(lines, li, at_start, here):
+            if ln.length >= 2 * SPEED_SIGN_DIST and into in allowed and _speed_changes(lines, li, at_start, here):
                 d = SPEED_SIGN_DIST if at_start else ln.length - SPEED_SIGN_DIST
                 s = roadside(ln, d, right_side(ln, into))
                 out.append(_sign("sign.prohibition.speed_limit", s.xz, -into * tangent(ln, d), s.surface,

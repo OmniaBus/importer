@@ -26,6 +26,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 from .junctions import RoadLine
 from .objects import GROUND, I64, Placed, heading_of
+from .road_profile import int_tag
 from .roadside import POLE_INSET, LineIndex, kerb_surface, roadside, travel_sign
 
 MERGE_DIST = 30.0  # m: elements of a stop with the same name this close are one stop
@@ -242,12 +243,14 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
     side_of = side_of or (lambda xz: None)
     stops: list[_Stop] = []
     sides: list[list] = []
-    first = np.zeros((0, 2))  # position of each stop's first element, to skip far stops quickly
+    cell = 2 * POSITION_DIST  # grid of the stops' first elements, to skip far stops quickly
+    grid: dict[tuple[int, int], list[int]] = {}
     for e in sorted(elements, key=lambda e: (e.rank, e.kind, e.osm_id)):
         name = e.tags.get("name")
         es = side_of(e.xz) if e.rank != POSITION_RANK else None
-        best, best_d = None, math.inf
-        close = np.nonzero(np.linalg.norm(first - e.xz, axis=1) <= 2 * POSITION_DIST)[0] if len(first) else []
+        best, best_i, best_d = None, -1, math.inf
+        cx, cz = int(math.floor(e.xz[0] / cell)), int(math.floor(e.xz[1] / cell))
+        close = sorted(i for dx in (-1, 0, 1) for dz in (-1, 0, 1) for i in grid.get((cx + dx, cz + dz), ()))
         for i in close:
             s = stops[i]
             d = min(float(np.linalg.norm(o.xz - e.xz)) for o in s.elements)
@@ -264,14 +267,14 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
             else:
                 ok = same and d <= MERGE_DIST and (bool(known) or all(o.rank != e.rank for o in s.elements))
             if ok:
-                best, best_d = s, d
+                best, best_i, best_d = s, i, d
         if best is None:
+            grid.setdefault((cx, cz), []).append(len(stops))
             stops.append(_Stop([e]))
             sides.append([es])
-            first = np.vstack([first, e.xz])
         else:
             best.elements.append(e)
-            sides[stops.index(best)].append(es)
+            sides[best_i].append(es)
     return stops
 
 
@@ -292,6 +295,8 @@ def _compass(tags: dict):
     try:
         deg = float(d)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(deg):  # float() accepts "nan" and "inf"
         return None
     r = math.radians(deg)
     return np.array([math.sin(r), -math.cos(r)])  # compass bearing -> x east, z south
@@ -447,9 +452,8 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
     for p in osm.post_boxes:
         out.append(_free("post_box", p, index, lines))
     for p, tags in osm.bicycle_parking:
-        cap = tags.get("capacity")
-        out.append(_free("bicycle_parking", p, index, lines,
-                         {"capacity": int(cap)} if cap and cap.isdigit() and int(cap) < 10000 else {}, tags))
+        cap = int_tag(tags.get("capacity"), 1, 9999)
+        out.append(_free("bicycle_parking", p, index, lines, {"capacity": cap} if cap else {}, tags))
     for p, length, depth, axis in osm.shelters:
         out.append(_free("bus_stop.shelter", p, index, lines, {"length": round(length, 2), "depth": round(depth, 2)},
                          axis=axis))

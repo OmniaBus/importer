@@ -36,6 +36,14 @@ NO_PARAMS = 0xFFFFFFFF
 MAX_STRING_BYTES = 1024
 MAX_STRINGS = 65535
 MAX_PARAMS = 255  # entries per record (u8 count)
+# Limits of the game's reader (contract "objects"): a part beyond them is refused as a whole.
+MAX_RECORDS = 1_000_000
+MAX_PARAMS_BYTES = 32 * 1024 * 1024
+MAX_CONTROLLERS = 10_000
+MAX_CONTROLLERS_BYTES = 4 * 1024 * 1024
+MAX_GROUPS = 32  # per controller
+MAX_HORIZONTAL = 50_000.0  # m from the tile origin
+MAX_HEIGHT = 10_000.0  # m
 
 T_F32, T_I32, T_STR, T_LINK, T_I64 = 1, 2, 3, 4, 5
 
@@ -132,6 +140,8 @@ class Placed:
     # Working-frame point that decides the owning tile. Objects linked to each other (a
     # controller and its signal heads, a stop and its pole) share it, so links never cross tiles.
     own: tuple[float, float] | None = None
+    # Owning tile index forced by the caller (a stop pole goes to the tile of its tile.json stop).
+    tile: int | None = None
 
     def __post_init__(self):
         if self.cls not in CLASSES:
@@ -195,7 +205,16 @@ class _Strings:
 
 def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controllers: list[dict]) -> bytes:
     """objects.bin from records (class, position (3,) in the tile frame, heading, scale,
-    params) whose params hold only plain values, `Link` (already a tile record index) and `I64`."""
+    params) whose params hold only plain values, `Link` (already a tile record index) and `I64`.
+    Raises ValueError for anything the game's reader would refuse (contract limits, non-finite
+    numbers, plain ints outside i32 — use `I64` for those)."""
+    if len(records) > MAX_RECORDS:
+        raise ValueError(f"{len(records)} objects in one tile, more than {MAX_RECORDS}")
+    if len(controllers) > MAX_CONTROLLERS:
+        raise ValueError(f"{len(controllers)} signal controllers in one tile, more than {MAX_CONTROLLERS}")
+    for c in controllers:
+        if len(c.get("groups", {})) > MAX_GROUPS:
+            raise ValueError(f"controller {c.get('id')} has more than {MAX_GROUPS} signal groups")
     strings = _Strings()
     n = len(records)
     cls = np.zeros(n, "<u2")
@@ -207,7 +226,12 @@ def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controller
     seen: dict[bytes, int] = {}
     for i, (c, p, h, s, params) in enumerate(records):
         cls[i] = strings(c)
-        pos[i] = np.round(np.asarray(p, float) * 100.0)
+        pf = np.asarray(p, float)
+        if not (np.all(np.isfinite(pf)) and math.isfinite(h) and math.isfinite(s)):
+            raise ValueError(f"{c}: non-finite position, heading or scale")
+        if max(abs(pf[0]), abs(pf[2])) > MAX_HORIZONTAL or abs(pf[1]) > MAX_HEIGHT:
+            raise ValueError(f"{c}: position {pf.tolist()} outside the tile range")
+        pos[i] = np.round(pf * 100.0)
         heading[i] = int(round(normalise(h) * 10000.0))
         scale[i] = min(max(int(round(s * 1000.0)), 1), 65535)
         if not params:
@@ -225,8 +249,12 @@ def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controller
             elif isinstance(v, bool):
                 entry += struct.pack("<Bi", T_I32, int(v))
             elif isinstance(v, int):
-                entry += struct.pack("<Bi", T_I32, v) if -2**31 <= v < 2**31 else struct.pack("<Bq", T_I64, v)
+                if not -2**31 <= v < 2**31:
+                    raise ValueError(f"{c}: param {k} = {v} does not fit i32 (use I64 for 64-bit values)")
+                entry += struct.pack("<Bi", T_I32, v)
             elif isinstance(v, float):
+                if not math.isfinite(v):
+                    raise ValueError(f"{c}: param {k} is not finite")
                 entry += struct.pack("<Bf", T_F32, v)
             elif isinstance(v, str):
                 entry += struct.pack("<BH", T_STR, strings(v))
@@ -237,7 +265,12 @@ def encode(records: list[tuple[str, np.ndarray, float, float, dict]], controller
             seen[key] = len(blob)
             blob += key
         offs[i] = seen[key]
-    ctrl = json.dumps(controllers, ensure_ascii=False, separators=(",", ":")).encode() if controllers else b""
+    if len(blob) > MAX_PARAMS_BYTES:
+        raise ValueError(f"params blob of {len(blob)} bytes, more than {MAX_PARAMS_BYTES}")
+    ctrl = json.dumps(controllers, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() \
+        if controllers else b""
+    if len(ctrl) > MAX_CONTROLLERS_BYTES:
+        raise ValueError(f"controllers section of {len(ctrl)} bytes, more than {MAX_CONTROLLERS_BYTES}")
     strs = b"".join(struct.pack("<H", len(b)) + b for b in strings.items)
     header = MAGIC + struct.pack("<7I", PART_VERSION, n, len(strings.items), len(strs), len(blob), len(ctrl), 0)
     return b"".join([header, strs, cls.tobytes(), pos[:, 0].tobytes(), pos[:, 1].tobytes(), pos[:, 2].tobytes(),

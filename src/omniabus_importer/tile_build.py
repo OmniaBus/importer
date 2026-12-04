@@ -870,6 +870,10 @@ def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals:
     furniture = place_furniture(lines, osm, route_stops, lambda tags: pole_class(keys, tags), index)
     # Poles placed beside one road can land on another (junction corners, parallel carriageways).
     placed = keep_off_carriageways(lights + signs + furniture, carriageways)
+    for o in placed:  # the pole of a tile.json stop belongs to that stop's tile (contract objects)
+        sid = o.params.get("stop")
+        if sid is not None:
+            o.tile = stop_w[sid.value][2]
     return placed, controllers
 
 
@@ -893,6 +897,8 @@ def _ground_objects(placed, controllers, tiles: list[_Tile], owners: _Owners, h_
         xz = np.array([[o.x, o.z] for o in placed], float)
         own = np.array([o.owner_point for o in placed], float)
         owner = owners(np.column_stack([own[:, 0], np.full(len(own), h_ref), own[:, 1]]))
+        forced = np.array([o.tile if o.tile is not None else -2 for o in placed])
+        owner = np.where(forced != -2, forced, owner)
         pos = ground(xz, np.array([SURFACE_LIFT[o.surface] for o in placed]), owner)
     else:
         owner, pos = np.zeros(0, np.int64), np.zeros((0, 3))

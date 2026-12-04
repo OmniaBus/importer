@@ -25,7 +25,7 @@ import math
 import numpy as np
 
 from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound
-from .objects import Controller, GroupRef, Placed, heading_of
+from .objects import MAX_GROUPS, Controller, GroupRef, Placed, heading_of
 from .roadside import POLE_INSET, right_side, roadside, tangent
 
 MAST_ARM_WIDTH = 6.5  # m of inbound lanes from which the head hangs on a mast arm
@@ -146,13 +146,15 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
                     peds.append(t)
             lanes = _inbound(ln, arm.forward)
             inbound = -outward
-            if arm.stop is not None and lanes is not None:
+            if arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS:
                 gid = f"g{sum(1 for g in groups if g[0] == 'g') + 1}"
                 d = float(np.clip(arm.along(arm.stop), 0.0, ln.length))
                 travel = 1 if not arm.forward else -1
                 groups[gid] = ("vehicle", heading_of(inbound))
                 heads.append(_vehicle_head(ln, d, travel, lanes[1] - lanes[0], GroupRef(ci, gid), own))
             for t in peds:
+                if len(groups) >= MAX_GROUPS:  # the game refuses bigger controllers
+                    break
                 pid = f"p{sum(1 for g in groups if g[0] == 'p') + 1}"
                 groups[pid] = ("pedestrian", heading_of(inbound))
                 heads += _pedestrian_heads(ln, float(arm.along(t)), GroupRef(ci, pid), own)
@@ -174,7 +176,8 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
         nodes = sorted(rest[li])
         clusters: list[list[tuple[float, int]]] = []
         for d, nid in nodes:
-            if clusters and d - clusters[-1][-1][0] <= CLUSTER:
+            # At most MAX_GROUPS - 2 nodes (2 vehicle groups + one pedestrian group per node).
+            if clusters and d - clusters[-1][-1][0] <= CLUSTER and len(clusters[-1]) < MAX_GROUPS - 2:
                 clusters[-1].append((d, nid))
             else:
                 clusters.append([(d, nid)])

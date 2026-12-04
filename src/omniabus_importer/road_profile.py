@@ -86,6 +86,18 @@ IMPLICIT_SPEED = {"urban": 50.0, "rural": 100.0, "motorway": 130.0, "trunk": 100
                   "zone30": 30.0, "zone:30": 30.0}
 
 
+def int_tag(value: str | None, lo: int, hi: int) -> int | None:
+    """A plain ASCII integer tag value within lo..hi, else None (str.isdigit() also accepts
+    characters such as "²" that int() rejects)."""
+    if not value:
+        return None
+    v = value.strip()
+    if not (v.isascii() and v.isdigit()) or len(v) > 9:
+        return None
+    n = int(v)
+    return n if lo <= n <= hi else None
+
+
 def maxspeed(value: str | None) -> float | None:
     """Speed limit in km/h from an OSM maxspeed value ("50", "30 mph", "AT:urban"), or None."""
     if not value:
@@ -95,9 +107,10 @@ def maxspeed(value: str | None) -> float | None:
         return IMPLICIT_SPEED.get(v.split(":", 1)[1].lower())
     mph = v.endswith("mph")
     num = v[:-3].strip() if mph else v
-    if not num.isdigit() or not 0 < int(num) <= 200:
+    n = int_tag(num, 1, 200)
+    if n is None:
         return None
-    return float(round(int(num) * 1.609344)) if mph else float(int(num))
+    return float(round(n * 1.609344)) if mph else float(n)
 
 
 def road_profile(tags) -> RoadProfile | None:
@@ -108,7 +121,7 @@ def road_profile(tags) -> RoadProfile | None:
     oneway = tags.get("oneway") in ("yes", "1", "-1") or tags.get("junction") == "roundabout" \
         or hw in ("motorway", "motorway_link")
     lanes_tag = tags.get("lanes")
-    lanes = int(lanes_tag) if lanes_tag and lanes_tag.isdigit() and int(lanes_tag) > 0 else None
+    lanes = int_tag(lanes_tag, 1, 20)
     if lanes is None:
         lanes = 1 if (oneway or hw == "service") else 2
     lane_w = LANE_WIDTH[hw]
@@ -125,7 +138,7 @@ def road_profile(tags) -> RoadProfile | None:
         actual_lane = width / lanes
         if not oneway:
             ft = tags.get("lanes:forward")
-            forward = int(ft) if ft and ft.isdigit() and 0 < int(ft) < lanes else (lanes + 1) // 2
+            forward = int_tag(ft, 1, lanes - 1) or (lanes + 1) // 2
             # Forward lanes are on the right (right-hand traffic).
             p.centre_offset = width / 2 - (lanes - forward) * actual_lane
             # Centre line between the directions: only on bigger roads unless lanes are tagged.

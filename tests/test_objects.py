@@ -436,3 +436,61 @@ def test_no_object_stands_on_a_carriageway():
             continue
         assert road.distance(Point(o.x, o.z)) >= KERB_CLEARANCE - 1e-3 and not road.contains(Point(o.x, o.z)), o.cls
     assert any(o.cls == "bollard" and (o.x, o.z) == (60.0, 0.0) for o in kept)  # bollards stay where mapped
+
+
+def test_odd_numeric_tags_are_ignored_not_fatal():
+    # "²".isdigit() is True but int("²") fails: such tag values must not abort a build.
+    assert maxspeed("²") is None and maxspeed("5" * 40) is None
+    assert parse_signs("AT:52.10a[²]") == ([], "")
+    assert parse_signs("maxspeed", maxspeed="99999999999999999999") == ([], "")
+    lines = [line([10, 11], [[-100, 0], [100, 0]], "residential")]
+    osm = OsmFurniture()
+    osm.bicycle_parking = [(np.array([20.0, 8.0]), {"capacity": "³"})]
+    placed = place_furniture(lines, osm, {}, lambda tags: "bus_stop.pole")
+    assert placed[0].params == {}
+
+
+def test_odd_lane_counts_fall_back_to_the_default():
+    from omniabus_importer.road_profile import road_profile
+    assert road_profile({"highway": "residential", "lanes": "²"}).lanes == 2
+    assert road_profile({"highway": "primary", "lanes": "4", "lanes:forward": "³"}).lanes == 4
+
+
+def test_encode_enforces_the_game_limits():
+    ok = ("bollard", np.zeros(3), 0.0, 1.0, {})
+    with pytest.raises(ValueError):
+        encode([("bollard", np.array([0.0, float("nan"), 0.0]), 0.0, 1.0, {})], [])
+    with pytest.raises(ValueError):
+        encode([("bollard", np.array([60_000.0, 0.0, 0.0]), 0.0, 1.0, {})], [])
+    with pytest.raises(ValueError):
+        encode([("bench", np.zeros(3), 0.0, 1.0, {"length": 2**40})], [])  # plain int beyond i32
+    with pytest.raises(ValueError):
+        encode([ok], [{"id": "c1", "groups": {f"g{i}": {} for i in range(33)}}])
+    assert decode(encode([("x", np.zeros(3), 0.0, 1.0, {"stop": I64(2**40)})], []))[0][0]["params"]["stop"] == I64(2**40)
+
+
+def test_long_chains_of_signalised_crossings_are_split_into_valid_controllers():
+    xs = list(range(-600, 601, 20))  # 61 signalised crossings 20 m apart on one road
+    nodes = [10] + [100 + i for i in range(len(xs))] + [11]
+    lines = [line(nodes, [[-700, 0]] + [[x, 0] for x in xs] + [[700, 0]], "tertiary")]
+    layout = build_junctions(lines, set(), set())
+    _, ctrls = place_signals(lines, layout, set(), set(nodes[1:-1]))
+    assert len(ctrls) >= 2 and all(len(c.groups) <= 32 for c in ctrls)
+    assert sum(1 for c in ctrls for k, _ in c.groups.values() if k == "pedestrian") == len(xs)
+
+
+def test_sign_parsing_edge_cases():
+    assert parse_signs("AT:52.10a[30],54[Mo-Fr 7-9, 16-18]") == \
+        ([("sign.prohibition.speed_limit", "AT:52.10a", 30)], "Mo-Fr 7-9, 16-18")
+    assert parse_signs("AT:52.11a")[0] == [("sign.info.zone_30", "AT:52.11a", 30)]
+    from omniabus_importer.furniture import _compass
+    assert _compass({"direction": "nan"}) is None and _compass({"direction": "inf"}) is None
+
+
+def test_short_one_way_street_still_gets_its_signs():
+    lines = [line([10, 1, 11], [[-80, 0], [0, 0], [80, 0]], "secondary"),
+             line([1, 30], [[0, 0], [0, -15]], "residential", oneway="yes"),
+             line([30, 31, 32], [[0, -15], [-30, -15], [30, -15]], "residential")]
+    layout = build_junctions(lines, set(), set())
+    signs = place_signs(lines, layout, ["", "", ""], [])
+    assert any(s.cls == "sign.info.one_way" for s in signs)
