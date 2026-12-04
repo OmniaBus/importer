@@ -165,12 +165,13 @@ def carve_under_bridges(terrain, bridges: list[tuple[np.ndarray, np.ndarray, flo
             h[rr[inside], cc[inside]] = np.minimum(sub, limit).astype(h.dtype)
 
 
-def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: float, shoulder: float = 4.0) -> None:
+def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: float, shoulder: float = 4.0) -> np.ndarray:
     """Reshape terrain so it meets each road surface.
 
     `roads`: (points (m, 2), surface heights (m,), half width). Inside the half width the
     ground is set just below the road; across the shoulder it blends back to the original.
     Bridges must not be passed in (they span over the ground, see `carve_under_bridges`).
+    Returns the weight per cell (1 = set to the road, 0 = untouched), for later passes.
     """
     h = terrain.h
     orig = h.copy()
@@ -200,6 +201,7 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
             target[rr[sel], cc[sel]] = ground
     m = weight > 0
     h[m] = (orig[m] * (1 - weight[m]) + target[m] * weight[m]).astype(h.dtype)
+    return weight
 
 
 MAX_CAP_SLOPE = 0.15

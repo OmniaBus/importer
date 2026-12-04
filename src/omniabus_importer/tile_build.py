@@ -22,7 +22,8 @@ Format 0.7 = ADR 0012 migration steps "zstd + manifest" and "global grid", shipp
 
 Roads are ribbons draped over the terrain, cut back at junctions, which get their own polygons
 (see junctions.py); bridges are straight decks, tunnels are left out. Terrain carving order per
-tile: roads, then water.
+tile: roads, then water, then rail. Railway and tram tracks, switches, level crossings and
+overhead lines go to the optional part rail.bin (see rail.py).
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ import zstandard
 from scipy.ndimage import distance_transform_edt
 from shapely.geometry import LineString, Polygon, box
 
-from . import __version__, heightfield
+from . import __version__, heightfield, rail
 from .buildings import (SHOP_BUILDING_TYPES, building_mesh, building_spec, colours, facade_uv, is_shop_poi,
                         shopfront_faces)
 from .elevation import ElevationModel, Geoid
@@ -489,6 +490,12 @@ def _empty_glb() -> bytes:
                       "scenes": [{"nodes": []}]}, separators=(",", ":")).encode()
     doc += b" " * (-len(doc) % 4)
     return struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(doc)) + struct.pack("<I4s", len(doc), b"JSON") + doc
+
+
+def _road_widths(tags) -> tuple[float | None, float | None]:
+    """(carriageway width of a drivable road, width of a path) — one of them None."""
+    prof = road_profile(tags)
+    return (prof.width, None) if prof is not None else (None, path_width(tags))
 
 
 def _lines_bbox(lines) -> np.ndarray:
@@ -1175,8 +1182,24 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             paths.add(g)
             path_lift.append(np.full(len(g[0]), lift))
 
+    say("rail: tracks")
+    road_refs = [rail.RoadRef(nw.way_id, pts, ys, prof.width / 2, nw.bridge, prof.total_half_width)
+                 for nw, prof, pts, ys in profiles]
+    ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
+    rail_plan = rail.build_tracks(rail.read(cfg.pbf, to_w, region_box, _road_widths), surf.sample, road_refs,
+                                  _bucket_arrays(carriageway), ground_paths)
+    rail_lines = rail_plan.carve_lines()
+    # Footways near the tracks keep their ground (they are draped on it, not carved).
+    rail_zone = rail_plan.footprint(margin=8.0)
+    rail_keep = [(xz, pw / 2) for xz, pw in ground_paths
+                 if rail_zone is not None and LineString(xz).intersects(rail_zone)]
+    keep_box = _lines_bbox([(xz, None, hw) for xz, hw in rail_keep])
+    say(f"rail: {len(rail_plan.pieces)} track pieces, {len(rail_plan.switches)} switches, "
+        f"{len(rail_plan.crossings)} level crossings")
+
     say("terrain: sampling the elevation model per tile")
     carve_box = _lines_bbox(carve_lines)
+    rail_box = _lines_bbox(rail_lines)
     bridge_box = _lines_bbox(bridge_lines)
     reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
     axis = (np.arange(cfg.samples) - half)
@@ -1213,9 +1236,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 res.append((q[:, [0, 2]], q[:, 1], hw))
             return res
 
-        carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
+        road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
         carve_under_bridges(t.terrain, moved([bridge_lines[k] for k in near(bridge_box)]))
+        before_water = t.terrain.h.copy()
         water.carve(t.terrain, t.to_w, t.from_w)
+        # Rail beds after roads and water, never on road surfaces or water beds; structures come last.
+        rail.carve(t.terrain, moved([rail_lines[k] for k in near(rail_box)]),
+                   protect=(road_weight >= 1.0) | (t.terrain.h != before_water),
+                   keep=[(apply(t.from_w, np.column_stack([xz[:, 0], np.zeros(len(xz)), xz[:, 1]]))[:, [0, 2]], hw)
+                         for xz, hw in (rail_keep[k] for k in near(keep_box))])
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
         q, t.offset, t.step = heightfield.encode(t.terrain.h)
@@ -1226,10 +1255,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge]) if profiles else None
     buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union)
 
+    say("rail: overhead lines")
+    rail.place_overhead(rail_plan, road_refs, building_polys, surf.sample)
+    rail_tiles = rail.TileParts(rail_plan, owners)
+
     say("vegetation and ground cover")
     water_polys = water.cover_polygons()
+    rail_bed = rail_plan.footprint()
     blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable] +
-                                building_polys + water_polys)
+                                building_polys + water_polys + ([rail_bed] if rail_bed is not None else []))
     trees, ground_areas, surface_paints = _vegetation(cfg, to_w, region_box, blocked)
     surface_paints = SurfacePaints(surface_paints)
     ground_areas += [("water", p) for p in water_polys]
@@ -1434,6 +1468,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             parts["water.bin"] = {**_part(out, t.id, "water.bin", tile_water.data), "part_version": water_mod.VERSION}
             totals["water_areas"] += tile_water.areas
             totals["water_lines"] += tile_water.lines
+        rail_raw = rail_tiles.pack(ti, t.from_w, lambda q: t.terrain.sample(q[:, 0], q[:, 2]))
+        if rail_raw is not None:
+            if len(rail_raw) > rail.MAX_RAW_SIZE:
+                raise RegionError(f"tile {t.id} part rail.bin is {len(rail_raw)} bytes, more than the "
+                                  f"{rail.MAX_RAW_SIZE} the game accepts")
+            parts["rail.bin"] = {**_part(out, t.id, "rail.bin", rail_raw), "part_version": rail.PART_VERSION}
+            for k, v in rail_tiles.counts(ti).items():
+                totals[f"rail_{k}"] = totals.get(f"rail_{k}", 0) + v
         w_, s_, e_, n_ = t.id.bounds()
         manifest_tiles[str(t.id)] = {"format_version": FORMAT_VERSION, "min_mesher": MIN_MESHER,
                                      "origin": {"lon": o_lon, "lat": o_lat}, "bounds_lonlat": [w_, s_, e_, n_],
@@ -1467,4 +1509,5 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "shop_buildings": n_shopfronts, "trees": totals["trees"], "lamps": totals["lamps"],
             "stops": totals["stops"], "triangles": totals["triangles"], "bytes": totals["bytes"],
             "water_areas": totals["water_areas"], "water_lines": totals["water_lines"],
-            "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles)}
+            "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles),
+            **{k: v for k, v in totals.items() if k.startswith("rail_")}}

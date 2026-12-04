@@ -1,0 +1,443 @@
+"""Railway/tram tracks, switches, level crossings and overhead lines (part rail.bin)."""
+
+import hashlib
+import math
+
+import numpy as np
+import pytest
+from shapely.geometry import box
+from conftest import RegionView, build_town_region, make_town, read_part
+from omniabus_importer import rail
+from omniabus_importer.tile_build import Terrain
+
+TRAM, MAIN, SIDING, CROSSING_ROAD = 200, 210, 214, 105
+BESIDE, ZONE, OWN = 250, 260, 270  # trams beside a road, in a pedestrian street, on their own right of way
+
+
+def make_rail_town(b):
+    """The fixture town plus a tram in Hauptstrasse, an electrified main line with a level
+    crossing over road 105, a switch to a siding, and a short rail bridge."""
+    make_town(b)
+    # Tram along Hauptstrasse, 1 m north of its centre line (inside the carriageway).
+    for i, dx in enumerate((-250, -125, 0, 125, 250)):
+        b.node(201 + i, dx, 1.0)
+    b.way(TRAM, [201, 202, 203, 204, 205], railway="tram", gauge="900", electrified="contact_line", voltage="600")
+    # Road 105 runs north-south west of the side road; the main line crosses it at node 231.
+    b.node(230, -60, -200)
+    b.node(231, -60, -80, railway="level_crossing", **{"crossing:barrier": "half", "crossing:light": "yes"})
+    b.node(232, -60, -30)
+    b.way(CROSSING_ROAD, [230, 231, 232], highway="residential", name="Bahnweg")
+    # Main line west -> east at y = -80, switch at node 212, siding branching off to the south-east.
+    b.node(211, -250, -80)
+    b.node(212, 100, -80, railway="switch", **{"railway:switch": "default"})
+    b.node(213, 250, -80)
+    common = {"railway": "rail", "gauge": "1435", "electrified": "contact_line", "voltage": "15000"}
+    b.way(MAIN, [211, 231, 212, 213], **common)
+    b.node(215, 250, -100)
+    b.way(SIDING, [212, 215], service="siding", **common)
+    # Trams in streets but off the carriageway (paved), and one on its own right of way (ballast).
+    b.node(251, -250, 6.5)
+    b.node(252, -150, 6.5)
+    b.way(BESIDE, [251, 252], railway="tram", gauge="900")  # beside Hauptstrasse, on the sidewalk side
+    b.node(261, -250, 200)
+    b.node(262, -100, 200)
+    b.way(266, [261, 262], highway="pedestrian", name="Fussgaengerzone")
+    b.node(263, -240, 200.5)
+    b.node(264, -110, 200.5)
+    b.way(ZONE, [263, 264], railway="tram", gauge="900")
+    b.node(271, 100, 150)
+    b.node(272, 250, 150)
+    b.way(OWN, [271, 272], railway="tram", gauge="900")
+    # A disused track is never emitted.
+    b.node(240, -250, -150)
+    b.node(241, 250, -150)
+    b.way(220, [240, 241], railway="disused", gauge="1435")
+    return b
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """One built region shared by the integration tests (building takes a few seconds)."""
+    from conftest import OsmBuilder
+    import rasterio
+    from rasterio.transform import from_origin
+    from conftest import LAT0, LON0
+    d = tmp_path_factory.mktemp("rail")
+    pbf = make_rail_town(OsmBuilder()).write(d / "rail_town.osm.pbf")
+    dem = d / "dem.tif"
+    h = w = 400
+    data = 300.0 + np.tile(np.arange(w, dtype=np.float32) * 0.01, (h, 1))
+    with rasterio.open(dem, "w", driver="GTiff", width=w, height=h, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001), nodata=-9999.0) as ds:
+        ds.write(data, 1)
+    out = d / "region"
+    stats = build_town_region(pbf, str(dem), out, samples=257)
+    return out, stats, pbf, str(dem)
+
+
+def _rail_parts(region):
+    v = RegionView(region)
+    parts = {}
+    for k, t in v.manifest["tiles"].items():
+        if "rail.bin" in t["parts"]:
+            parts[k] = rail.unpack(read_part(region, k, "rail.bin"))
+    return v, parts
+
+
+def _view(v, key, pts):
+    return v._move(key, np.asarray(pts, float).reshape(-1, 3))
+
+
+# --- tags ---------------------------------------------------------------------------------------
+
+def test_track_tags():
+    t = rail.track_tags({"railway": "tram", "gauge": "900", "electrified": "contact_line"})
+    assert (t.kind, t.gauge, t.electrified, t.bed, t.wood, t.tracks) == (rail.TRAM, 900, True, rail.BALLAST, False, 1)
+    assert rail.track_tags({"railway": "disused"}) is None
+    assert rail.track_tags({"railway": "platform"}) is None
+    t = rail.track_tags({"railway": "rail", "service": "yard", "tunnel": "building_passage", "gauge": "1435;1000"})
+    assert t.service and t.wood and not t.tunnel and t.gauge == 1435
+    assert rail.track_tags({"railway": "rail", "tunnel": "yes"}).tunnel
+    assert rail.track_tags({"railway": "narrow_gauge", "gauge": "1000", "electrified": "rail"}).electrified is False
+    assert rail.track_tags({"railway": "tram", "surface": "grass"}).bed == rail.GRASS
+    assert rail.track_tags({"railway": "tram", "embedded": "yes"}).bed == rail.PAVED
+    assert rail.track_tags({"railway": "rail", "railway:sleeper": "wood"}).wood
+    assert rail.track_tags({"railway": "rail", "tracks": "2"}).tracks == 2
+    assert rail.track_tags({"railway": "rail", "tracks": "x"}).tracks == 1
+    assert rail.parse_gauge("abc") == rail.parse_gauge("5") == rail.parse_gauge(None) == 1435
+
+
+def test_crossing_flags():
+    assert rail.crossing_flags({"railway": "level_crossing", "crossing:barrier": "full"}, 0) == 1 | 8
+    assert rail.crossing_flags({"railway": "level_crossing", "crossing:barrier": "double_half",
+                                "crossing:light": "yes", "crossing:bell": "yes"}, 0) == 2 | 4 | 8 | 16
+    assert rail.crossing_flags({"railway": "tram_level_crossing"}, 0) == 0
+    assert rail.crossing_flags({"railway": "crossing", "crossing:saltire": "yes"}, 1) == 8
+
+
+def test_toe_half_width_scales_with_gauge():
+    assert rail.toe_half_width(1435) == pytest.approx(1.9675)
+    assert rail.toe_half_width(900) == pytest.approx(1.7)
+    assert rail.toe_half_width(300) == 1.4 and rail.toe_half_width(100) == 1.3
+
+
+# --- geometry helpers ---------------------------------------------------------------------------
+
+def test_split_by_owner_cuts_at_the_edge_and_drops_nothing():
+    owner = lambda p: np.where(np.asarray(p).reshape(-1, 3)[:, 0] < 0, 0, 1)  # noqa: E731
+    pts = np.array([[-10.0, 0, 0], [-3, 0, 0], [7, 0, 0]])
+    pieces = rail.split_by_owner(pts, owner)
+    assert [o for o, _, _ in pieces] == [0, 1]
+    assert np.array_equal(pieces[0][1][-1], pieces[1][1][0])
+    assert abs(pieces[0][1][-1][0]) < 1e-3
+    assert pieces[1][2] == pytest.approx(10.0, abs=1e-3)  # start distance of the second piece
+
+
+def test_split_by_owner_marks_outside_pieces():
+    owner = lambda p: np.where(np.abs(np.asarray(p).reshape(-1, 3)[:, 0]) < 5, 0, -1)  # noqa: E731
+    x = np.linspace(-10, 10, 11)  # dense points (tracks are densified to 2 m)
+    pieces = rail.split_by_owner(np.column_stack([x, np.zeros(11), np.zeros(11)]), owner)
+    assert [o for o, _, _ in pieces] == [-1, 0, -1]
+    assert pieces[1][1][0][0] == pytest.approx(-5, abs=1e-3) and pieces[1][2] == pytest.approx(5, abs=1e-3)
+
+
+def test_carve_sets_the_formation_and_spares_protected_cells():
+    t = Terrain(np.full((41, 41), 10.0, np.float32), 1.0, -20.0, -20.0)
+    pts = np.column_stack([np.linspace(-20, 20, 21), np.zeros(21)])
+    protect = np.zeros_like(t.h, bool)
+    protect[:, :5] = True
+    rail.carve(t, [(pts, np.full(21, 9.0), 2.0)], protect)
+    assert t.h[20, 20] == pytest.approx(9.0)  # on the track
+    assert t.h[20, 2] == pytest.approx(10.0)  # protected (road) cell
+    assert t.h[0, 20] == pytest.approx(10.0)  # far away
+    assert t.h[17, 20] == pytest.approx(9.5)  # 3 m out: half 2 m + blend over max(2 samples, 1.5 * 1 m)
+    assert t.h[16, 20] == pytest.approx(10.0)
+
+
+def test_pieces_split_where_the_bed_changes():
+    w = rail.RailWay(1, [1, 2], np.array([[0.0, 0], [10, 0]]), rail.track_tags({"railway": "rail"}))
+    pts = np.column_stack([np.arange(6) * 2.0, np.zeros(6)])
+    bed = np.array([0, 0, 1, 1, 0, 0])
+    road = np.array([0, 0, 7, 7, 0, 0])
+    t = rail.Track(w, 0, pts, np.arange(6), np.zeros(6, bool), bed, road, np.zeros(6))
+    ps = rail._pieces(t)
+    assert [(p.i0, p.i1, p.bed, p.road) for p in ps] == [(0, 2, 0, 0), (2, 3, 1, 7), (3, 5, 0, 0)]
+
+
+def test_structure_heights_run_straight_between_the_ends():
+    from scipy import sparse
+    pos = np.column_stack([np.arange(5) * 10.0, np.zeros(5)])
+    y = np.array([100.0, np.nan, np.nan, np.nan, 104.0])
+    rows = [0, 1, 2, 3, 1, 2, 3, 4]
+    cols = [1, 2, 3, 4, 0, 1, 2, 3]
+    adj = sparse.csr_matrix((np.ones(8), (rows, cols)), shape=(5, 5))
+    todo = np.isnan(y)
+    rail.structure_heights(y, todo, adj, pos, lambda x, z: np.zeros(len(x)))
+    assert y == pytest.approx([100, 101, 102, 103, 104])
+
+
+def test_pack_layout_sizes():
+    assert (rail.HEADER.size, rail.TRACK.size, rail.SWITCH.size, rail.CROSSING.size, rail.SUPPORT.size,
+            rail.WIRE.size) == (28, 32, 32, 44, 40, 24)
+    with pytest.raises(ValueError):
+        rail.unpack(rail.HEADER.pack(b"OBWT", 1, 0, 0, 0, 0, 0))
+    with pytest.raises(ValueError):
+        rail.unpack(rail.HEADER.pack(b"OBRL", 1, 0, 0, 0, 0, 0) + b"x")
+
+
+# --- region -------------------------------------------------------------------------------------
+
+def test_manifest_lists_rail_parts(built):
+    region, stats, _, _ = built
+    v, parts = _rail_parts(region)
+    assert parts and stats["rail_tracks"] > 0 and stats["rail_supports"] > 0
+    for k, t in v.manifest["tiles"].items():
+        p = t["parts"].get("rail.bin")
+        if p is None:
+            continue
+        blob = (region / k / "rail.bin.zst").read_bytes()
+        assert p["file"] == "rail.bin.zst" and p["part_version"] == 1
+        assert p["sha256"] == hashlib.sha256(blob).hexdigest() and p["size"] == len(blob)
+        assert p["raw_size"] == len(read_part(region, k, "rail.bin"))
+    assert all(t["format_version"] == "0.7" for t in v.manifest["tiles"].values())  # no bump by the part
+
+
+def test_tram_is_embedded_flush_with_the_road(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    trams = [(k, t) for k, p in parts.items() for t in p["tracks"] if t["osm_id"] == TRAM]
+    assert trams and all(t["kind"] == rail.TRAM and t["gauge"] == 900 for _, t in trams)
+    emb = [(k, t) for k, t in trams if t["bed"] == rail.EMBEDDED]
+    assert sum(len(t["points"]) for _, t in emb) > 200
+    assert {t["road_osm_id"] for _, t in emb} <= {100, 101} and all(t["flags"] & rail.F_ELECTRIFIED for _, t in emb)
+    road = v.triangles("roads")
+    from shapely import STRtree, polygons, points
+    tree = STRtree(polygons(road[:, :, [0, 2]]))
+    gaps = []
+    for k, t in emb:
+        p = _view(v, k, t["points"])[::7]
+        qi, ti = tree.query(points(p[:, [0, 2]]), predicate="intersects")
+        for q, tt in zip(qi, ti):
+            y = rail._tri_height(road[tt], p[q, [0, 2]])
+            if y is not None:
+                gaps.append(abs(y - p[q, 1]))
+    assert gaps and max(gaps) < 0.02  # the rail top lies on the road mesh
+
+
+def test_main_line_ballast_bed_and_level_crossing(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    main = [(k, t) for k, p in parts.items() for t in p["tracks"] if t["osm_id"] == MAIN]
+    beds = {t["bed"] for _, t in main}
+    assert rail.BALLAST in beds and rail.EMBEDDED in beds
+    # Road 105 at the tagged crossing node; road 103 is crossed without a shared node (geometry decides).
+    assert {t["road_osm_id"] for _, t in main if t["bed"] == rail.EMBEDDED} == {CROSSING_ROAD, 103}
+    assert all(t["road_osm_id"] == 0 for _, t in main if t["bed"] != rail.EMBEDDED)
+    # The terrain lies at the formation level under the ballast bed.
+    for k, t in main:
+        if t["bed"] != rail.BALLAST:
+            continue
+        for p in _view(v, k, t["points"])[::10]:
+            if abs(p[0] + 60) > 15 and abs(p[0]) > 15:  # away from the crossed roads
+                assert v.height(p[0], p[2]) == pytest.approx(p[1] - rail.FORMATION_DEPTH, abs=0.05)
+    xs = [(k, c) for k, p in parts.items() for c in p["crossings"]]
+    assert len(xs) == 1
+    k, c = xs[0]
+    assert (c["osm_id"], c["kind"], c["flags"], c["gauge"]) == (231, 0, 2 | 4 | 8, 1435)
+    assert c["road_width"] > 4
+    pos = _view(v, k, c["position"])[0]
+    assert pos[[0, 2]] == pytest.approx([-60, 80], abs=0.1)
+    # Track runs east-west, the road north-south (headings 0 = -z/north, mod pi).
+    assert abs(math.sin(c["track_heading"])) == pytest.approx(1, abs=0.02)
+    assert abs(math.sin(c["road_heading"])) == pytest.approx(0, abs=0.02)
+
+
+def test_switch_points_towards_the_diverging_tracks(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    sw = [(k, s) for k, p in parts.items() for s in p["switches"]]
+    assert [s["osm_id"] for _, s in sw] == [212]
+    k, s = sw[0]
+    assert s["kind"] == 0 and s["gauge"] == 1435
+    assert _view(v, k, s["position"])[0][[0, 2]] == pytest.approx([100, 80], abs=0.5)  # fixture lon/lat is approximate
+    # Both diverging branches head east (+x): heading of (+x, 0) is -pi/2.
+    assert s["heading"] == pytest.approx(-math.pi / 2, abs=0.1)
+    siding = [t for p in parts.values() for t in p["tracks"] if t["osm_id"] == SIDING]
+    assert siding and all(t["flags"] & rail.F_SERVICE and t["flags"] & rail.F_WOOD for t in siding)
+
+
+def test_tracks_continue_across_tile_edges(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    for osm in (TRAM, MAIN):
+        pieces = sorted(((t["start_m"], _view(v, k, t["points"])) for k, p in parts.items() for t in p["tracks"]
+                         if t["osm_id"] == osm), key=lambda x: x[0])
+        assert len(pieces) >= 2
+        for (s0, a), (s1, b) in zip(pieces, pieces[1:]):
+            assert np.linalg.norm(a[-1] - b[0]) < 0.01  # shared cut/boundary point
+            along = s0 + np.linalg.norm(np.diff(a, axis=0), axis=1).sum()
+            assert s1 == pytest.approx(along, abs=0.02)
+        assert pieces[0][0] == 0.0
+        for _, p in pieces:
+            assert np.linalg.norm(np.diff(p, axis=0), axis=1).max() <= 2.0 + 1e-3
+
+
+def test_overhead_line(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    supports = [(k, s) for k, p in parts.items() for s in p["supports"]]
+    wires = [(k, w) for k, p in parts.items() for w in p["wires"]]
+    assert {w["track_osm_id"] for _, w in wires} == {TRAM, MAIN, SIDING}
+    assert all(w["kind"] == (rail.TROLLEY if w["track_osm_id"] == TRAM else rail.CATENARY) for _, w in wires)
+    assert all(w["system_height"] == pytest.approx(0.0 if w["kind"] == rail.TROLLEY else rail.SYSTEM_HEIGHT)
+               for _, w in wires)
+    attach = {tuple(np.round(_view(v, k, s["attach"])[0], 2)) for k, s in supports}
+    wire_pts = {tuple(np.round(p, 2)) for k, w in wires for p in _view(v, k, w["points"])}
+    assert attach <= wire_pts  # every support holds a wire point
+    road = v.triangles("roads")
+    from shapely import STRtree, points, polygons
+    on_road = STRtree(polygons(road[:, :, [0, 2]]))
+    for k, s in supports:
+        foot = _view(v, k, s["foot"])[0]
+        att = _view(v, k, s["attach"])[0]
+        assert s["kind"] in (rail.MAST, rail.SPAN_POLE, rail.WALL_ANCHOR)
+        assert foot[1] == pytest.approx(v.height(foot[0], foot[2]), abs=0.05)
+        assert 0 < s["height"] <= 20 and s["height"] > att[1] - foot[1]
+        assert len(on_road.query(points(foot[[0, 2]]), predicate="intersects")) == 0
+    # Main line spans: about 55 m on straight track, contact wire 5.5 m above the rail top.
+    main = [w for _, w in wires if w["track_osm_id"] == MAIN]
+    pts = np.vstack([w["points"] for w in main])
+    assert len(pts) >= 8
+    tram = [_view(v, k, w["points"]) for k, w in wires if w["track_osm_id"] == TRAM]
+    gaps = np.concatenate([np.linalg.norm(np.diff(p, axis=0), axis=1) for p in tram])
+    assert gaps.max() <= rail.SPAN["tram"] + 0.01
+
+
+def test_spans_belong_to_the_tile_of_their_first_support(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    spans = 0
+    for k, p in parts.items():
+        feet = {tuple(np.round(s["attach"], 3)): s["foot"] for s in p["supports"]}
+        for w in p["wires"]:
+            spans += len(w["points"]) - 1
+            for q in w["points"][:-1]:
+                foot = feet.get(tuple(np.round(q, 3)))
+                pt = _view(v, k, foot if foot is not None else q)[0]
+                assert v.owner(pt[0], pt[2]) == k
+    assert spans > 0
+
+
+def test_disused_track_is_not_emitted(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    assert all(t["osm_id"] != 220 for p in parts.values() for t in p["tracks"])
+
+
+def test_rail_build_is_deterministic(built, tmp_path):
+    region, _, pbf, dem = built
+    out = tmp_path / "again"
+    build_town_region(pbf, dem, out, samples=257)
+    for k in RegionView(region).manifest["tiles"]:
+        a, b = region / k / "rail.bin.zst", out / k / "rail.bin.zst"
+        assert a.exists() == b.exists()
+        if a.exists():
+            assert a.read_bytes() == b.read_bytes()
+
+
+def test_region_without_rail_has_no_rail_part(town, flat_dem, tmp_path):
+    out = tmp_path / "r"
+    build_town_region(town, flat_dem, out)
+    v = RegionView(out)
+    assert all("rail.bin" not in t["parts"] for t in v.manifest["tiles"].values())
+
+
+def test_street_trams_are_paved_and_own_right_of_way_is_ballast(built):
+    region, _, _, _ = built
+    v, parts = _rail_parts(region)
+    beds = {}
+    for p in parts.values():
+        for t in p["tracks"]:
+            beds.setdefault(t["osm_id"], set()).add(t["bed"])
+    assert beds[BESIDE] == {rail.PAVED}
+    assert beds[ZONE] == {rail.PAVED}
+    assert beds[OWN] == {rail.BALLAST}
+    # A paved bed sits just above the ground (no ballast trench).
+    for k, p in parts.items():
+        for t in p["tracks"]:
+            if t["osm_id"] == ZONE:
+                for q in _view(v, k, t["points"])[::10]:
+                    assert q[1] - v.height(q[0], q[2]) == pytest.approx(rail.FLAT_BED_DEPTH, abs=0.05)
+
+
+def test_carve_keeps_footway_ground():
+    t = Terrain(np.full((41, 41), 10.0, np.float32), 1.0, -20.0, -20.0)
+    pts = np.column_stack([np.linspace(-20, 20, 21), np.zeros(21)])
+    footway = np.array([[-20.0, 3.0], [20.0, 3.0]])
+    rail.carve(t, [(pts, np.full(21, 9.0), 2.0)], keep=[(footway, 1.0)])
+    assert t.h[20, 20] == pytest.approx(9.0)
+    assert t.h[23, 20] == pytest.approx(10.0)  # on the footway
+    assert t.h[22, 20] == pytest.approx(10.0)  # its half width
+
+
+def test_tunnel_profile_keeps_cover_and_grade():
+    from scipy import sparse
+    n = 61
+    pos = np.column_stack([np.arange(n) * 10.0, np.zeros(n)])  # 600 m tunnel, 10 m steps
+    y = np.full(n, 100.0)  # straight between two portals at 100 m
+    todo = np.ones(n, bool)
+    todo[[0, -1]] = False
+    target = y.copy()
+    target[20:41] = 90.0  # the terrain demands a floor 10 m lower in the middle
+    rows = list(range(n - 1)) + list(range(1, n))
+    cols = list(range(1, n)) + list(range(n - 1))
+    w = sparse.csr_matrix((np.full(2 * (n - 1), 10.0 * 0.06), (rows, cols)), shape=(n, n))
+    rail.tunnel_profile(y, todo, target, w)
+    assert y[0] == y[-1] == 100.0  # portals stay
+    assert np.abs(np.diff(y)).max() <= 0.6 + 1e-6  # 6 % over 10 m
+    assert (y[17:44] <= target[17:44] + 1e-6).all()  # cover wherever the ramps allow it
+    assert y[30] == pytest.approx(90.0)
+    assert y[1] == 100.0 and y[19] == pytest.approx(90.6)  # straight until cover needs it, then 6 % down
+    assert pos.shape == (n, 2)
+
+
+def test_tunnel_profile_too_short_for_full_cover_ramps_from_both_portals():
+    from scipy import sparse
+    n = 21
+    y = np.full(n, 100.0)
+    todo = np.ones(n, bool)
+    todo[[0, -1]] = False
+    target = np.full(n, 90.0)
+    target[[0, -1]] = 100.0
+    rows = list(range(n - 1)) + list(range(1, n))
+    cols = list(range(1, n)) + list(range(n - 1))
+    rail.tunnel_profile(y, todo, target, sparse.csr_matrix((np.full(2 * (n - 1), 0.6), (rows, cols)), shape=(n, n)))
+    assert y[10] == pytest.approx(94.0)  # V-shaped: as deep as the grade allows
+    assert np.abs(np.diff(y)).max() <= 0.6 + 1e-6
+
+
+def test_tram_tunnel_runs_under_the_terrain():
+    """A tram tunnel between two ground tracks dips below the terrain (cover + clear height)."""
+    from conftest import OsmBuilder
+    b = OsmBuilder()
+    b.node(1, -300, 0)
+    b.node(2, -200, 0)
+    b.node(3, 200, 0)
+    b.node(4, 300, 0)
+    b.way(10, [1, 2], railway="tram", gauge="900")
+    b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", layer="-1")
+    b.way(12, [3, 4], railway="tram", gauge="900")
+    import tempfile, os
+    from conftest import _lonlat
+    with tempfile.TemporaryDirectory() as d:
+        pbf = b.write(os.path.join(d, "t.osm.pbf"))
+        data = rail.read(pbf, lambda lon, lat: ((np.asarray(lon) - 14.3) * 74_100.0,
+                                                 -(np.asarray(lat) - 48.3) * 111_200.0),
+                         box(-1e4, -1e4, 1e4, 1e4), lambda tags: (None, None))
+    plan = rail.build_tracks(data, lambda x, z: np.full(np.shape(x), 300.0), [])
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    clear = rail.TUNNEL_CLEAR_HEIGHT["tram"] + rail.TUNNEL_COVER
+    mid = len(t.y) // 2
+    assert t.y[mid] - rail.FORMATION_DEPTH == pytest.approx(300.0 - clear, abs=0.01)
+    assert np.abs(np.diff(t.y)).max() <= rail.DENSIFY * rail.TUNNEL_MAX_GRADE["tram"] + 1e-6
+    assert t.y[0] == pytest.approx(300.0 + rail.LIFT[rail.BALLAST], abs=0.01)  # portal on the ground track
