@@ -70,6 +70,8 @@ def main(argv=None) -> int:
     man = json.loads((a.region / "manifest.json").read_text())
     entry = man["tiles"][a.tile]["parts"]
     meta = json.loads(part(a.region, a.tile, "tile.json"))
+    if meta.get("ground", {}).get("preview"):
+        sys.exit(f"{a.tile} was built with --ground-preview (sunk terrain, no road meshes): measure a build without it")
     tm = meta["terrain"]
     q = heightfield.unpack((a.region / a.tile / "terrain.bin.zst").read_bytes(), tm["width"], tm["depth"])
     terrain = Terrain(heightfield.decode(q, tm["offset"], tm["step"]), tm["spacing"], tm["min_x"], tm["min_z"])

@@ -93,20 +93,34 @@ class GroundPart:
         if version != PART_VERSION:
             raise ValueError(f"ground part version {version} is not supported")
         off = 16
+
+        def need(n: int) -> None:  # every count is checked against the bytes left before use
+            if off + n > len(blob):
+                raise ValueError("truncated ground part")
+
+        need(8 * nv)
         xz = np.frombuffer(blob, "<i4", 2 * nv, off).reshape(-1, 2).astype(np.int64)
         off += 8 * nv
         faces = []
         for _ in range(nf):
+            need(4)
             cls, _, nr = struct.unpack_from("<BBH", blob, off)
             off += 4
+            if cls >= len(CLASSES) or nr == 0:
+                raise ValueError(f"bad ground face (class {cls}, {nr} rings)")
+            need(4 * nr)
             sizes = np.frombuffer(blob, "<u4", nr, off)
             off += 4 * nr
             rings, heights = [], []
-            for n in sizes:
-                rings.append(np.frombuffer(blob, "<u4", int(n), off).astype(np.int64))
-                off += 4 * int(n)
-                heights.append(np.frombuffer(blob, "<i4", int(n), off).astype(np.int64))
-                off += 4 * int(n)
+            for n in sizes.tolist():
+                need(8 * n)
+                r = np.frombuffer(blob, "<u4", n, off).astype(np.int64)
+                if n < 3 or r.max() >= nv:
+                    raise ValueError("bad ground ring (fewer than 3 vertices or an index out of range)")
+                rings.append(r)
+                off += 4 * n
+                heights.append(np.frombuffer(blob, "<i4", n, off).astype(np.int64))
+                off += 4 * n
             faces.append(Face(cls, rings, heights))
         if off != len(blob):
             raise ValueError("trailing bytes after the ground part")
@@ -184,12 +198,18 @@ def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polyg
     between them take the class of the highest-priority outline around them, and neighbouring
     faces of one class (within one chunk) are merged again."""
     quad_poly = shapely.set_precision(Polygon(quad), QUANT)
-    ranked: list[tuple[str, object]] = [("hole", shapely.union_all(holes, grid_size=QUANT) if holes else Polygon())]
-    ranked += [(c, shapely.segmentize(shapely.simplify(soups[c].footprint(), SIMPLIFY_DECIDED), MAX_EDGE_DECIDED))
-               for c in ("road", "sidewalk", "path") if c in soups]
     simple = [(c, shapely.simplify(p, SIMPLIFY_AREA)) for c, p in areas]
-    ranked += [(c, p) for k in ("rail", "water") for c, p in simple if c == k]
-    ranked += list(reversed([(c, p) for c, p in simple if c not in ("rail", "water")]))
+    ranked: list[tuple[str, object]] = []
+    for cls in PRIORITY:
+        if cls == "hole":
+            ranked.append(("hole", shapely.union_all(holes, grid_size=QUANT) if holes else Polygon()))
+        elif cls in DECIDED:
+            if cls in soups:
+                fp = shapely.simplify(soups[cls].footprint(), SIMPLIFY_DECIDED)
+                ranked.append((cls, shapely.segmentize(fp, MAX_EDGE_DECIDED)))
+        else:
+            ranked += [(c, p) for c, p in simple if c == cls]
+    ranked += list(reversed([(c, p) for c, p in simple if c not in PRIORITY]))
     polys, rank = [], []
     for k, (cls, geom) in enumerate(ranked):
         for p in shapely.get_parts(shapely.intersection(geom, quad_poly, grid_size=QUANT)):
@@ -546,18 +566,20 @@ def _repair_t_junctions(t: np.ndarray, h: np.ndarray, c: np.ndarray, boundary: _
     keep = ~lone.any(axis=1)
     out_t, out_h, out_c = [t[keep]], [h[keep]], [c[keep]]
     for k in np.nonzero(~keep)[0]:
-        for tt, hh in _split(t[k], h[k], lone[k], pts, tree, stats, 0):
+        for tt, hh in _split(t[k], h[k], tuple(lone[k]), pts, tree, stats, 0):
             out_t.append(tt[None])
             out_h.append(hh[None])
             out_c.append(c[k:k + 1])
     return np.vstack(out_t), np.vstack(out_h), np.concatenate(out_c)
 
 
-def _split(t: np.ndarray, h: np.ndarray, lone, pts: np.ndarray, tree, stats: dict, depth: int) -> list:
+def _split(t: np.ndarray, h: np.ndarray, check, pts: np.ndarray, tree, stats: dict, depth: int) -> list:
+    """Split `t` at every lattice point in `pts` that lies on one of its edges flagged in `check`
+    (the edges with one triangle; after a split, the parts of those edges)."""
     if depth > 16:
         return [(t, h)]
-    for i in (range(3) if depth == 0 else (0,)):  # the halves keep the split edge's parts at index 0
-        if depth == 0 and not lone[i]:
+    for i in range(3):
+        if not check[i]:
             continue
         a, b = t[i], t[(i + 1) % 3]
         d = (b - a).astype(float)
@@ -570,6 +592,10 @@ def _split(t: np.ndarray, h: np.ndarray, lone, pts: np.ndarray, tree, stats: dic
                 j, k = (i + 1) % 3, (i + 2) % 3
                 hq = h[i] + s * (h[j] - h[i])
                 stats["repaired_t_junctions"] += 1
-                return (_split(np.array([t[i], q, t[k]]), np.array([h[i], hq, h[k]]), None, pts, tree, stats, depth + 1) +
-                        _split(np.array([q, t[j], t[k]]), np.array([hq, h[j], h[k]]), None, pts, tree, stats, depth + 1))
+                # Halves (t[i], q, t[k]) and (q, t[j], t[k]): the split edge's parts stay checked,
+                # the new inner edge q-t[k] is not, the other edges keep their flags.
+                return (_split(np.array([t[i], q, t[k]]), np.array([h[i], hq, h[k]]), (True, False, check[k]), pts,
+                               tree, stats, depth + 1) +
+                        _split(np.array([q, t[j], t[k]]), np.array([hq, h[j], h[k]]), (True, check[j], False), pts,
+                               tree, stats, depth + 1))
     return [(t, h)]

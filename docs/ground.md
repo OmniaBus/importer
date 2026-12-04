@@ -62,6 +62,11 @@ F times:
 Faces are sorted by the first vertex of their outer ring, holes by their first vertex: the same
 input gives the same bytes.
 
+A reader must check every count against the bytes left before using it, and reject (skip) the
+part on a bad magic or version, a class ≥ the class count, a face without rings, a ring with
+fewer than 3 vertices, a vertex index ≥ V, or trailing bytes (`GroundPart.decode` does).
+`tile.json` `ground.preview` is true for a debug `--ground-preview` build (see below).
+
 ## How the game meshes it (contract proposal)
 
 1. Per face (chunk by chunk): a constrained Delaunay triangulation of its rings.

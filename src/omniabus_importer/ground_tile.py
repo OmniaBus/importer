@@ -26,6 +26,19 @@ PREVIEW_RGBA = {"roads_ground": [0.27, 0.27, 0.29, 1.0], "sidewalks_ground": [0.
                 "kerbs_ground": [0.70, 0.70, 0.68, 1.0], "terrain_ground": [1.0, 1.0, 1.0, 1.0]}
 
 
+# The game's ground-cover tints (omniabus game/world/ground_cover.gd), for the preview only.
+PREVIEW_COVER = {
+    "default": (0.36, 0.48, 0.27), "forest": (0.20, 0.32, 0.16), "wood": (0.20, 0.32, 0.16), "scrub": (0.33, 0.40, 0.22),
+    "meadow": (0.42, 0.55, 0.28), "grass": (0.40, 0.54, 0.29), "village_green": (0.40, 0.54, 0.29),
+    "park": (0.38, 0.52, 0.28), "garden": (0.37, 0.50, 0.27), "orchard": (0.38, 0.49, 0.25),
+    "farmland": (0.52, 0.47, 0.30), "farmyard": (0.47, 0.44, 0.36), "residential": (0.43, 0.46, 0.36),
+    "commercial": (0.47, 0.47, 0.44), "retail": (0.47, 0.47, 0.44), "industrial": (0.46, 0.45, 0.42),
+    "railway": (0.42, 0.39, 0.35), "cemetery": (0.36, 0.45, 0.28), "allotments": (0.40, 0.48, 0.28),
+    "construction": (0.50, 0.45, 0.38), "parking": (0.40, 0.40, 0.40), "water": (0.22, 0.33, 0.40),
+    "wetland": (0.32, 0.40, 0.30),
+}
+
+
 @dataclass
 class TileGround:
     part: gm.GroundPart
@@ -104,8 +117,7 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float, surfaces: dict[str, t
             holes.append(p if p.is_valid else shapely.make_valid(p))
     part = gm.build(np.asarray(tile.corners, float), soups, areas, holes)
     t1 = time.perf_counter()
-    n = terrain.h.shape[0]
-    axis = terrain.min_x + np.arange(0, n, step) * terrain.spacing
+    axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]
     axis_z = terrain.min_z + np.arange(0, terrain.h.shape[0], step) * terrain.spacing
     m = gm.mesh(part, terrain.sample, axis, axis_z)
     t2 = time.perf_counter()
@@ -115,10 +127,13 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float, surfaces: dict[str, t
     return TileGround(part, m, stats)
 
 
-def preview_nodes(m: gm.GroundMesh, chunk_size: float, chunk) -> dict:
+def preview_nodes(m: gm.GroundMesh, chunk_size: float, chunk, cover=None) -> dict:
     """The reference mesh as meshes.glb nodes the current game draws and collides with:
     decided surfaces under the road/sidewalk names, walls as kerbs, the rest as terrain.
-    `chunk` is tile_build._chunk (name, verts, faces, rgba, alpha, size, out)."""
+    `chunk` is tile_build._chunk (name, verts, faces, rgba, alpha, size, out); `cover(verts)`
+    gives the ground-cover class names at tile-frame vertices: the game's terrain material
+    takes its tint from the vertex colour (preview only; the real game colours its own mesh)."""
+    import trimesh
     out: dict = {}
     names = np.array([PREVIEW_NAME.get(c, "terrain_ground") for c in gm.CLASSES] + ["kerbs_ground"])
     tri_names = names[m.cls]
@@ -126,4 +141,11 @@ def preview_nodes(m: gm.GroundMesh, chunk_size: float, chunk) -> dict:
         sel = tri_names == name
         used, inverse = np.unique(m.tris[sel].ravel(), return_inverse=True)
         chunk(name, m.verts[used], inverse.reshape(-1, 3), PREVIEW_RGBA[name], np.zeros(len(used)), chunk_size, out)
+    if cover is not None:
+        for key, (sub, centre) in out.items():
+            if not key.startswith("terrain_ground"):
+                continue
+            rgb = np.array([PREVIEW_COVER.get(c, PREVIEW_COVER["default"]) for c in cover(sub.vertices + centre)])
+            colours = np.column_stack([rgb, np.zeros(len(rgb))])
+            sub.visual = trimesh.visual.ColorVisuals(sub, vertex_colors=np.round(colours * 255).astype(np.uint8))
     return out

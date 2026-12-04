@@ -1446,6 +1446,12 @@ def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tu
                                             "holes": len(holes)}
 
 
+def _part_faces(bucket: _MeshBucket, parts: set[int]) -> np.ndarray:
+    """Per face of _bucket_arrays(bucket): does it belong to one of `parts`?"""
+    return np.repeat([k in parts for k in range(len(bucket.parts))],
+                     [len(p.faces) for p in bucket.parts]).astype(bool)
+
+
 def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _MeshBucket, elevated: dict,
                    paths, surface_paints: SurfacePaints, water_polys, rail_bed, holes) -> tuple:
     """The ground pilot's inputs (working frame), shared by every pilot tile (ground_tile)."""
@@ -1656,12 +1662,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
         f"{len(holes)} portal holes")
-    elevated = {"roads": set(), "sidewalks": set()}  # bucket parts on bridges / in tunnels (not ground)
+    elevated = {"roads": set(), "sidewalks": set(), "kerbs": set()}  # bucket parts on bridges / in tunnels (not ground)
     for li, ln in enumerate(lines):
         c = _centreline_from(ln.pts, ln.ys, bank(li, ln.dist))
         if c is None:
             continue
-        marks = (len(carriageway.parts), len(sidewalks.parts))
+        marks = (len(carriageway.parts), len(sidewalks.parts), len(kerbs.parts))
         pieces = []
         for p in split_line(ln, layout.cuts.get(li, [])):
             dd = p.d0 + np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p.pts, axis=0), axis=1))])
@@ -1671,6 +1677,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if ln.bridge:  # bridges and tunnels
             elevated["roads"].update(range(marks[0], len(carriageway.parts)))
             elevated["sidewalks"].update(range(marks[1], len(sidewalks.parts)))
+            elevated["kerbs"].update(range(marks[2], len(kerbs.parts)))
     say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
         f"stripes, {len(layout.stop_lines)} stop lines")
     _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank)
@@ -1696,8 +1703,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if sw.carries == structures.PATH:
             c = _centreline_from(sw.pts, sw.y)
             if c is not None:
-                elevated["sidewalks"].add(len(sidewalks.parts))
+                n = len(sidewalks.parts)
                 sidewalks.add(_strip(c, -sw.half, sw.half))
+                elevated["sidewalks"].update(range(n, len(sidewalks.parts)))
 
     say("rail: tracks")
     rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
@@ -1878,6 +1886,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     say("meshes and parts")
     buckets = []
+    bucket_of = {"roads": carriageway, "sidewalks": sidewalks, "kerbs": kerbs}
     for name, bucket, rgba in (("roads", carriageway, [0.27, 0.27, 0.29, 1.0]),
                                ("sidewalks", sidewalks, [0.62, 0.62, 0.60, 1.0]),
                                ("kerbs", kerbs, [0.70, 0.70, 0.68, 1.0]),
@@ -1926,7 +1935,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             if cfg.ground_preview:
                 for key in [k for k in nodes if k.startswith(("roads_", "sidewalks_", "kerbs_"))]:
                     del nodes[key]
-                nodes.update(ground_tile.preview_nodes(ground.mesh, cfg.chunk_size, _chunk))
+                # Bridges and tunnels are not ground: they keep their own surfaces.
+                for name, rgba, v, f, alpha, own in buckets:
+                    if name in elevated:
+                        used, nf, _ = _select(v, f, (own == ti) & _part_faces(bucket_of[name], elevated[name]))
+                        _chunk(f"{name}_elevated", apply(t.from_w, v[used]), nf, rgba, alpha[used], cfg.chunk_size, nodes)
+                def cover_at(v, t=t):
+                    w = apply(t.to_w, np.asarray(v, float))
+                    return [GROUND_PALETTE[k] for k in rasterize_ground(ground_areas, w[:, 0:1], w[:, 2:3]).ravel()]
+                nodes.update(ground_tile.preview_nodes(ground.mesh, cfg.chunk_size, _chunk, cover_at))
                 q, t.offset, t.step = heightfield.encode(t.terrain.h - ground_tile.PREVIEW_DROP)
                 t.stats["terrain"] = heightfield.residual_bytes(q)
         if nodes:
@@ -2022,7 +2039,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                   f"{ground_mesh.MAX_RAW_SIZE} the game accepts")
             meta["ground"] = {"encoding": ground_mesh.ENCODING, "classes": list(ground_mesh.CLASSES),
                               "chunk": ground_mesh.CHUNK, "faces": len(ground.part.faces),
-                              "vertices": len(ground.part.xz)}
+                              "vertices": len(ground.part.xz), "preview": cfg.ground_preview}
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
             "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),

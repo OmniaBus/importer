@@ -188,10 +188,15 @@ def test_region_pilot_tile_gets_ground_part_and_preview(town, flat_dem, tmp_path
     assert len(part.faces) == meta["ground"]["faces"]
     assert {"road", "ground"} <= {gm.CLASSES[f.cls] for f in part.faces}
     import trimesh
-    names = set(trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry)
+    geoms = trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry
+    names = set(geoms)
+    # The preview terrain carries the ground-cover tint (the game's terrain material reads it).
+    rgb = np.vstack([g.visual.vertex_colors[:, :3] for n, g in geoms.items() if n.startswith("terrain_ground_")])
+    assert rgb[:, 1].max() < 200 and rgb[:, 1].min() > 50
     assert any(n.startswith("roads_ground_") for n in names)
     assert any(n.startswith("terrain_ground_") for n in names)
-    assert not any(n.startswith("roads_") and not n.startswith("roads_ground_") for n in names)
+    assert not any(n.startswith("roads_") and not n.startswith(("roads_ground_", "roads_elevated_")) for n in names)
+    assert meta["ground"]["preview"] is True
 
 
 def test_region_default_has_no_ground_part(town, flat_dem, tmp_path):
@@ -241,3 +246,45 @@ def test_build_tile_ground_gathers_paths_areas_and_holes():
     assert height_at(g.mesh, 21.0, 0.0, "path") == pytest.approx(plane(22.0, 0.0) + 0.08, abs=0.02)
     nodes = ground_tile.preview_nodes(g.mesh, 256.0, lambda name, v, f, rgba, a, size, out: out.__setitem__(name, len(f)))
     assert {"roads_ground", "sidewalks_ground", "terrain_ground"} <= set(nodes)
+
+
+def test_t_junctions_on_two_edges_of_one_triangle_are_both_repaired():
+    big = np.array([[[0, 0], [1000, 0], [0, 1000]]], np.int64)
+    h = np.array([[0.0, 1.0, 2.0]])
+    # Neighbours put vertices on two edges of `big`: (500, 0) and (500, 500).
+    nb = np.array([[[1000, 0], [500, 0], [500, -500]], [[500, 0], [0, 0], [500, -500]],
+                   [[1000, 0], [1000, 1000], [500, 500]], [[500, 500], [1000, 1000], [0, 1000]]], np.int64)
+    t = np.vstack([big, nb])
+    hh = np.vstack([h, np.zeros((4, 3))])
+    part = gm.GroundPart(np.array([[-5000, -5000], [5000, -5000], [5000, 5000], [-5000, 5000]]), [])
+    stats = {"repaired_t_junctions": 0}
+    t2, _, _ = gm._repair_t_junctions(t, hh, np.zeros(5, np.int64), gm._Boundary(part), stats)
+    assert stats["repaired_t_junctions"] == 2
+    verts = {tuple(v) for tri in t2[:-4] for v in tri}
+    assert {(500, 0), (500, 500)} <= verts
+
+
+def test_decode_rejects_corrupt_parts():
+    part, _ = scene()
+    blob = part.encode()
+    with pytest.raises(ValueError, match="truncated"):
+        gm.GroundPart.decode(blob[:-3])
+    bad = gm.GroundPart(part.xz, [gm.Face(len(gm.CLASSES), part.faces[0].rings, part.faces[0].heights)])
+    with pytest.raises(ValueError, match="bad ground face"):
+        gm.GroundPart.decode(bad.encode())
+    f = part.faces[0]
+    bad = gm.GroundPart(part.xz, [gm.Face(f.cls, [f.rings[0][:2]], [f.heights[0][:2]])])
+    with pytest.raises(ValueError, match="bad ground ring"):
+        gm.GroundPart.decode(bad.encode())
+    bad = gm.GroundPart(part.xz[:2], [f])
+    with pytest.raises(ValueError, match="bad ground ring"):
+        gm.GroundPart.decode(bad.encode())
+
+
+def test_part_faces_marks_the_faces_of_elevated_parts():
+    from omniabus_importer.tile_build import _MeshBucket, _part_faces
+    b = _MeshBucket()
+    b.add(strip(0, 1, 0, 10, 0.0, n=3))  # 4 faces
+    b.add(strip(0, 1, 0, 10, 0.0, n=2))  # 2 faces
+    assert _part_faces(b, {1}).tolist() == [False] * 4 + [True] * 2
+    assert _part_faces(_MeshBucket(), set()).tolist() == []
