@@ -211,7 +211,7 @@ def test_quality_issues(tmp_path):
     b.relation(501, [("w", 100, "")], type="route", route="trolleybus", ref="2")
     b.relation(502, [("n", 20, "stop")], type="route", route="bus", ref="")
     b.relation(503, [("n", 20, "stop")], type="route", route="tram", ref="T")  # not a wanted mode
-    files = build_catalogue([scan_extract(b.write(tmp_path / "q.osm.pbf"))], snapshot=SNAP)
+    files = build_catalogue([scan_extract(b.write(tmp_path / "q.osm.pbf"))], snapshot=SNAP, fallback_cc="ZZ")
     doc = json.loads(zstandard.ZstdDecompressor().decompress(files.files[files.countries[0]["file"]]))
     assert files.countries[0]["cc"] == "ZZ"
     by = {l["id"]: l for l in doc["lines"]}
@@ -221,7 +221,7 @@ def test_quality_issues(tmp_path):
     assert by["r501"]["mode"] == "trolleybus" and by["r501"]["variants"][0]["issues"] == ["no_stops"]
     assert by["r502"]["variants"][0]["issues"] == ["no_ways", "stop_without_platform"]
     assert by["r502"]["variants"][0]["tiles"]  # tiles from the stops when there are no ways
-    tram = build_catalogue([scan_extract(str(tmp_path / "q.osm.pbf"), modes=["tram"])], snapshot=SNAP)
+    tram = build_catalogue([scan_extract(str(tmp_path / "q.osm.pbf"), modes=["tram"])], snapshot=SNAP, fallback_cc="ZZ")
     assert tram.line_count == 1
 
 
@@ -234,7 +234,7 @@ def test_lone_routes_are_grouped_only_when_close(tmp_path):
     b.way(110, [40, 41])
     b.relation(510, [("w", 110, "")], type="route", route="bus", ref="7", network="Net", operator="Op",
                name="Other 7")
-    files = build_catalogue([scan_extract(b.write(tmp_path / "l.osm.pbf"))], snapshot=SNAP)
+    files = build_catalogue([scan_extract(b.write(tmp_path / "l.osm.pbf"))], snapshot=SNAP, fallback_cc="AT")
     doc = json.loads(zstandard.ZstdDecompressor().decompress(files.files[files.countries[0]["file"]]))
     assert [(l["id"], [v["relation"] for v in l["variants"]]) for l in doc["lines"]] == \
         [("r500", [500, 501]), ("r510", [510])]
@@ -336,3 +336,135 @@ def test_admin_level_parsing_ignores_bad_values(tmp_path):
     scan = scan_extract(b.write(tmp_path / "a.osm.pbf"))
     assert set(scan["regions"]) == {"9000"} and scan["regions"]["9000"]["cc"] == ""
     assert cat.stop_path("n20", cat.union_scans([scan]), "ZZ").cc == "ZZ"
+
+
+def test_unknown_country_lines_are_left_out_without_fallback(tmp_path):
+    b = OsmBuilder()
+    line_osm(b)
+    files = build_catalogue([scan_extract(b.write(tmp_path / "u.osm.pbf"))], snapshot=SNAP)
+    assert (files.line_count, files.skipped_unknown, files.countries) == (0, 1, [])
+
+
+def test_mixed_snapshots_and_modes_are_refused(simple):
+    s1 = scan_extract(simple)
+    s2 = dict(s1, snapshot="20261101T000000Z")
+    s1 = dict(s1, snapshot="20261201T000000Z")
+    with pytest.raises(CatalogueError, match="different OSM snapshots"):
+        build_catalogue([s1, s2])
+    assert build_catalogue([s1, s2], snapshot=SNAP).line_count == 1
+    with pytest.raises(CatalogueError, match="modes"):
+        build_catalogue([s1, dict(s1, modes=["tram"])])
+
+
+def test_union_is_order_independent(tmp_path):
+    a, b = cross_border(tmp_path)
+    sa, sb = scan_extract(a), scan_extract(b)
+    assert build_catalogue([sa, sb], snapshot=SNAP).files == build_catalogue([sb, sa], snapshot=SNAP).files
+
+
+def test_union_prefers_higher_relation_version(simple):
+    s1 = scan_extract(simple)
+    s2 = json.loads(json.dumps(s1))
+    s2["routes"]["500"]["v"] += 1
+    s2["routes"]["500"]["tags"]["name"] = "Newer"
+    merged = cat.union_scans([s1, s2])
+    assert merged["routes"]["500"]["tags"]["name"] == "Newer"
+    assert cat.union_scans([s2, s1])["routes"]["500"]["tags"]["name"] == "Newer"
+
+
+def test_corrupt_scan_files_raise_scan_error(tmp_path):
+    p = tmp_path / "bad.zst"
+    p.write_bytes(b"not zstd")
+    with pytest.raises(ScanError):
+        read_scan(str(p))
+    p.write_bytes(zstandard.ZstdCompressor().compress(b"{not json"))
+    with pytest.raises(ScanError):
+        read_scan(str(p))
+    write_scan({"format": "omniabus-catalogue-scan", "version": 1}, str(p))
+    with pytest.raises(ScanError, match="lacks"):
+        read_scan(str(p))
+    assert main(["catalogue", "--scan", str(p), "--out", str(tmp_path / "o"), "--snapshot", SNAP]) == 2
+    assert main(["catalogue", "--scan", str(p), "--out", str(tmp_path / "o"), "--country", "AUT"]) == 2
+
+
+def test_gap_restarts_first_way_flip():
+    # 1-2, gap, then a new chain whose first way (3-4) is stored reversed: 4-3 then 3-5
+    chains, gaps, _ = chain_ways([100, 101, 102], ways_of([1, 2], [3, 4], [3, 5]))
+    assert gaps == 1 and [n[0] // 10 for n in chains[1]] == [4, 3, 5]
+
+
+def test_roundabout_exit_via_way_end():
+    # entered at node 2, left at node 4 by a way stored reversed (9 -> 4)
+    chains, gaps, _ = chain_ways([100, 101, 102], ways_of([1, 2], [5, 2, 3, 4, 5], [9, 4]))
+    assert gaps == 0 and [n[0] // 10 for n in chains[0]] == [1, 2, 3, 4, 9]
+
+
+def test_platform_pairing_rules():
+    places = {
+        "n1": {"name": "A", "lat": 0, "lon": 0},
+        "n2": {"name": "A", "lat": 3000, "lon": 0},     # same name, ~330 m away -> paired
+        "n3": {"name": "B", "lat": 10000, "lon": 0},
+        "n4": {"name": "B", "lat": 60000, "lon": 0},    # same name but ~5.5 km away -> separate
+        "n5": {"name": "C", "lat": 80000, "lon": 0},
+        "n6": {"name": "", "lat": 80500, "lon": 0},     # unnamed, 55 m away -> paired
+    }
+    members = [["n", 1, "stop"], ["n", 2, "platform"], ["n", 3, "stop"], ["n", 3, "stop"],
+               ["n", 4, "platform"], ["n", 5, "stop_entry_only"], ["n", 6, "platform_exit_only"]]
+    stops, issues, missing = cat._stops(members, places)
+    assert [s.key for s in stops] == ["n1", "n3", "n4", "n5"]
+    assert issues == {"stop_without_platform"} and missing == 0
+
+
+def test_region_majority_and_also_in(tmp_path):
+    b = OsmBuilder()
+    square(b, 9000, 9000, -5000, -5000, 5000, 5000)
+    admin(b, 9000, 9000, 2, "Land", **{"ISO3166-1:alpha2": "AT"})
+    square(b, 9010, 9001, -4000, -4000, 4000, 4000)
+    admin(b, 9001, 9001, 4, "State")
+    square(b, 9020, 9002, -3000, -3000, 100, 3000)    # west town: stop Alpha
+    admin(b, 9002, 9002, 8, "West")
+    square(b, 9030, 9003, 100, -3000, 3000, 3000)     # east town: stops Beta + Gamma
+    admin(b, 9003, 9003, 8, "East")
+    line_osm(b)
+    files = build_catalogue([scan_extract(b.write(tmp_path / "r.osm.pbf"))], snapshot=SNAP)
+    doc = json.loads(zstandard.ZstdDecompressor().decompress(files.files[files.countries[0]["file"]]))
+    (line,) = doc["lines"]
+    names = [r["name"] for r in doc["regions"]]
+    assert doc["regions"][line["region"]]["name"] == "East"
+    assert [names[i] for i in line["also_in"]] == ["West"]
+    assert doc["regions"][line["region"]]["parent"] == names.index("State")
+
+
+def test_region_falls_back_to_state(tmp_path):
+    b = OsmBuilder()
+    town(b, with_state=False)
+    square(b, 9010, 9001, -4000, -4000, 4000, 4000)
+    admin(b, 9001, 9001, 4, "Only State")
+    line_osm(b)
+    files = build_catalogue([scan_extract(b.write(tmp_path / "s.osm.pbf"))], snapshot=SNAP)
+    doc = json.loads(zstandard.ZstdDecompressor().decompress(files.files[files.countries[0]["file"]]))
+    assert doc["regions"][doc["lines"][0]["region"]]["name"] == "Only State"
+
+
+def test_boundary_with_dangling_way_is_rejected(tmp_path):
+    b = OsmBuilder()
+    town(b, with_state=False)
+    b.node(9500, 0, 0)
+    b.node(9501, 10, 10)
+    b.way(9500, [9500, 9501])
+    b.relation(9800, [("w", 9000, "outer"), ("w", 9500, "outer")], type="boundary", boundary="administrative",
+               admin_level="4", name="Broken")
+    line_osm(b)
+    scan = scan_extract(b.write(tmp_path / "d.osm.pbf"))
+    assert "9800" not in scan["regions"] and "9000" in scan["regions"]
+
+
+def test_lone_route_clustering_is_transitive():
+    def v(rid, west):
+        return cat.Variant(relation=rid, mode="bus", tags={}, stops=[], chains=[], length_m=0, tiles=[], issues=[],
+                           bbox=(48_000_000, west, 48_001_000, west + 1000))
+    # 0.025 deg lon ~ 1.9 km at 48 deg: A-B and B-C are near, A-C are not; any order gives one cluster
+    for order in ([1, 2, 3], [3, 1, 2], [1, 3, 2]):
+        vs = {1: v(1, 14_000_000), 2: v(2, 14_026_000), 3: v(3, 14_052_000)}
+        assert cat._cluster([vs[i] for i in order]) == [[1, 2, 3]]
+    assert sorted(cat._cluster([v(1, 14_000_000), v(2, 14_100_000)])) == [[1], [2]]

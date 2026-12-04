@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from .catalogue import CatalogueError, build_catalogue, write_catalogue
@@ -22,6 +23,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
 
 def _cmd_catalogue(args: argparse.Namespace) -> int:
+    if args.country is not None and not re.fullmatch(r"[A-Za-z]{2}", args.country):
+        print("error: --country must be a two-letter ISO 3166-1 code", file=sys.stderr)
+        return 2
     try:
         scans = [read_scan(p) for p in args.scan or []]
         scans += [scan_extract(p, modes=args.modes, progress=_progress) for p in args.pbf or []]
@@ -31,6 +35,8 @@ def _cmd_catalogue(args: argparse.Namespace) -> int:
         return 2
     write_catalogue(cat, args.out)
     print(f"catalogue {cat.snapshot} -> {args.out}: {cat.line_count} lines")
+    if cat.skipped_unknown:
+        print(f"  left out {cat.skipped_unknown} lines without a known country (see --country)")
     for c in cat.countries:
         print(f"  {c['cc']} {c['name'] or '?'}: {c['lines']} lines, {c['size']} bytes zstd "
               f"({c['raw_size']} raw) {c['file']}")
@@ -49,7 +55,8 @@ def register(sub) -> None:
     p.add_argument("--scan", nargs="+", help="scan files written by catalogue-scan")
     p.add_argument("--out", required=True, help="output directory (= CDN prefix catalogue/<major>/)")
     p.add_argument("--snapshot", help="OSM snapshot id; default: replication timestamp of the extracts")
-    p.add_argument("--country", default="ZZ",
-                   help="country code for stops outside every complete country boundary (default ZZ = unknown)")
+    p.add_argument("--country",
+                   help="country code for stops outside every complete country boundary; without it, lines "
+                        "with no known country are left out")
     p.add_argument("--modes", nargs="+", default=list(DEFAULT_MODES), help="route modes for --pbf")
     p.set_defaults(func=_cmd_catalogue)

@@ -38,8 +38,10 @@ ZSTD_LEVEL = 19
 # Admin level of a country's states ("the level each country uses", ADR 0017 §1).
 STATE_LEVELS = {"default": 4}
 MUNICIPALITY_MAX_LEVEL = 8
-# A platform belongs to the stop position just before / after it if the names match or it is this close.
+# A platform belongs to the stop position just before / after it if it is this close, or
+# carries the same name and is at most PLATFORM_NAME_MATCH_M away.
 PLATFORM_MATCH_M = 150.0
+PLATFORM_NAME_MATCH_M = 400.0
 
 
 class CatalogueError(ValueError):
@@ -208,6 +210,8 @@ def chain_ways(way_ids: list[int], ways: dict[str, list]) -> tuple[list[list[tup
             cur = list(seq)
             if closed:
                 ring, cur = list(seq), [seq[0]]
+            first = True  # a new chain: its first way may be reversed too
+            continue
         first = False
     if cur is not None:
         close_ring()
@@ -240,6 +244,7 @@ class Variant:
     length_m: int
     tiles: list[tuple[int, int]]
     issues: list[str]
+    bbox: tuple[int, int, int, int] | None = None  # (south, west, north, east) of ways + stops
 
 
 @dataclass
@@ -256,9 +261,8 @@ def _stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
 
     def near(a: str, b: str) -> bool:
         pa, pb = places[a], places[b]
-        if pa["name"] and pa["name"] == pb["name"]:
-            return True
-        return haversine_m(pa["lat"], pa["lon"], pb["lat"], pb["lon"]) <= PLATFORM_MATCH_M
+        d = haversine_m(pa["lat"], pa["lon"], pb["lat"], pb["lon"])
+        return d <= PLATFORM_MATCH_M or (bool(pa["name"]) and pa["name"] == pb["name"] and d <= PLATFORM_NAME_MATCH_M)
 
     for typ, ref, role in members:
         is_stop, is_platform = role in STOP_ROLES, role in PLATFORM_ROLES
@@ -270,6 +274,8 @@ def _stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
             continue
         mine, other = ("stop", "platform") if is_stop else ("platform", "stop")
         last = entries[-1] if entries else None
+        if last is not None and key in (last["stop"], last["platform"]):
+            continue  # the same element listed twice in a row
         if last is not None and last[mine] is None and last[other] is not None and near(last[other], key):
             last[mine] = key
         else:
@@ -306,23 +312,19 @@ def build_variant(rid: int, rel: dict, merged: dict) -> Variant:
         issues.add("no_ways")
     length = sum(haversine_m(*a, *b) for c in chains for a, b in zip(c, c[1:]))
     shape = chains if any(len(c) > 1 for c in chains) else [[(s.lat, s.lon) for s in stops]]
+    pts = [p for c in chains for p in c] + [(s.lat, s.lon) for s in stops]
+    bbox = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) \
+        if pts else None
     return Variant(relation=rid, mode=tags.get("route", ""), tags=tags, stops=stops, chains=chains,
-                   length_m=int(round(length)), tiles=route_tiles(shape), issues=sorted(issues))
+                   length_m=int(round(length)), tiles=route_tiles(shape), issues=sorted(issues), bbox=bbox)
 
 
 LONE_ROUTE_JOIN_M = 2000.0
 
 
-def _bbox(v: Variant) -> tuple[int, int, int, int] | None:
-    pts = [p for c in v.chains for p in c] + [(s.lat, s.lon) for s in v.stops]
-    if not pts:
-        return None
-    return min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)
-
-
 def _near_routes(a: Variant, b: Variant) -> bool:
     """True if the bounding boxes of two variants are at most LONE_ROUTE_JOIN_M apart."""
-    ba, bb = _bbox(a), _bbox(b)
+    ba, bb = a.bbox, b.bbox
     if ba is None or bb is None:
         return False
 
@@ -337,6 +339,35 @@ def _near_routes(a: Variant, b: Variant) -> bool:
     lat_a, lat_b = closest(ba[0], ba[2], bb[0], bb[2])
     lon_a, lon_b = closest(ba[1], ba[3], bb[1], bb[3])
     return haversine_m(lat_a, lon_a, lat_b, lon_b) <= LONE_ROUTE_JOIN_M
+
+
+# Latitude band (micro-degrees) that certainly contains LONE_ROUTE_JOIN_M: 1e-6 deg lat >= 0.11 m.
+_JOIN_BAND_E6 = int(LONE_ROUTE_JOIN_M / 0.11) + 1
+
+
+def _cluster(variants: list[Variant]) -> list[list[int]]:
+    """Connected components (single linkage, order independent) of variants whose extents are
+    at most LONE_ROUTE_JOIN_M apart. A sweep over the southern edges keeps it near-linear."""
+    parent = {v.relation: v.relation for v in variants}
+
+    def find(r):
+        while parent[r] != r:
+            parent[r] = parent[parent[r]]
+            r = parent[r]
+        return r
+
+    boxed = sorted((v for v in variants if v.bbox is not None), key=lambda v: (v.bbox[0], v.relation))
+    for i, a in enumerate(boxed):
+        for b in boxed[i + 1:]:
+            if b.bbox[0] > a.bbox[2] + _JOIN_BAND_E6:
+                break
+            if find(a.relation) != find(b.relation) and _near_routes(a, b):
+                ra, rb = sorted((find(a.relation), find(b.relation)))
+                parent[rb] = ra
+    out: dict[int, list[int]] = {}
+    for v in variants:
+        out.setdefault(find(v.relation), []).append(v.relation)
+    return [sorted(c) for c in out.values()]
 
 
 def build_lines(merged: dict) -> list[Line]:
@@ -363,11 +394,7 @@ def build_lines(merged: dict) -> list[Line]:
     # line when mode, ref, network and operator agree and they lie close together; the line id
     # is the lowest relation id of the group.
     for rids in lone.values():
-        clusters: list[list[int]] = []
-        for r in rids:
-            hit = next((c for c in clusters if any(_near_routes(built[r], built[o]) for o in c)), None)
-            hit.append(r) if hit is not None else clusters.append([r])
-        for c in clusters:
+        for c in _cluster([built[r] for r in rids]):
             groups[min(c)] = c
     lines = []
     for lid in sorted(groups):
@@ -445,25 +472,44 @@ class CatalogueFiles:
     files: dict[str, bytes]  # relative path -> bytes
     countries: list[dict]
     line_count: int
+    skipped_unknown: int = 0  # lines without any known country (and no fallback given)
 
 
-def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc: str = UNKNOWN_COUNTRY) -> CatalogueFiles:
-    """Build every catalogue file in memory (relative path -> bytes)."""
+def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc: str | None = None) -> CatalogueFiles:
+    """Build every catalogue file in memory (relative path -> bytes).
+
+    All scans must come from the same OSM snapshot and use the same modes. `fallback_cc` is the
+    country of stops outside every complete country boundary; without it, lines with no known
+    country at all (typically the truncated foreign lines a country extract carries along its
+    border) are left out and counted in `skipped_unknown`."""
+    if len({tuple(s.get("modes") or ()) for s in scans}) > 1:
+        raise CatalogueError("the scans were made for different route modes")
+    snapshots = {s["snapshot"] for s in scans if s.get("snapshot")}
+    if len(snapshots) > 1 and not snapshot:
+        raise CatalogueError(f"the extracts come from different OSM snapshots ({', '.join(sorted(snapshots))}); "
+                             "use extracts of one snapshot, or name it explicitly if they really agree")
     merged = union_scans(scans)
     snapshot = snapshot or merged["snapshot"]
     if not snapshot:
         raise CatalogueError("no OSM snapshot id in the extracts; pass one explicitly")
     if not valid_snapshot(snapshot):
         raise CatalogueError(f"invalid snapshot id {snapshot!r}")
-    fallback_cc = fallback_cc.upper()
+    explicit_cc = fallback_cc is not None
+    fallback_cc = (fallback_cc or UNKNOWN_COUNTRY).upper()
     lines = build_lines(merged)
     names = country_names(merged)
 
     per_country: dict[str, list[tuple[Line, list[list[Path_]]]]] = {}
     files: dict[str, bytes] = {}
+    skipped = 0
+    kept = 0
     for line in lines:
         paths = [[stop_path(s.key, merged, fallback_cc) for s in v.stops] for v in line.variants]
         ccs = line_countries(paths, fallback_cc)
+        if ccs == [UNKNOWN_COUNTRY] and not explicit_cc:
+            skipped += 1
+            continue
+        kept += 1
         for cc in ccs:
             per_country.setdefault(cc, []).append((line, paths))
         files[f"{snapshot}/lines/{line.id}.json"] = _json_bytes(_line_object(line, ccs, snapshot))
@@ -485,7 +531,8 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
                          "snapshot": snapshot, "countries": countries})
     files[f"{hashlib.sha256(index).hexdigest()}.index.json"] = index
     files["index.json"] = index
-    return CatalogueFiles(snapshot=snapshot, files=files, countries=countries, line_count=len(lines))
+    return CatalogueFiles(snapshot=snapshot, files=files, countries=countries, line_count=kept,
+                          skipped_unknown=skipped)
 
 
 def _line_object(line: Line, ccs: list[str], snapshot: str) -> dict:
@@ -521,6 +568,7 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
     out_lines = []
     for line, paths in entries:
         muni_count: Counter = Counter()
+        state_count: Counter = Counter()
         first_seen: dict[int, int] = {}
         variants = []
         for v, vpaths in zip(line.variants, paths):
@@ -531,19 +579,22 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
                     stops.append([s.name, s.lat, s.lon, s.osm_id])
                 idxs.append(stop_idx[s.key])
                 if p.cc == cc:
-                    m = region(p.municipality, region(p.state, -1))
-                    if m >= 0:
-                        muni_count[m] += 1
-                        first_seen.setdefault(m, len(first_seen))
+                    st = region(p.state, -1)
+                    m = region(p.municipality, st) if p.municipality else -1
+                    for counter, idx in ((muni_count, m), (state_count, st)):
+                        if idx >= 0:
+                            counter[idx] += 1
+                            first_seen.setdefault(idx, len(first_seen))
             t = v.tags
             variants.append({"relation": v.relation, "name": t.get("name", ""), "from": t.get("from", ""),
                              "to": t.get("to", ""), "length_m": v.length_m, "stops": idxs,
                              "tiles": delta_code(v.tiles), "issues": v.issues})
-        ranked = sorted(muni_count, key=lambda m: (-muni_count[m], first_seen[m]))
-        pts = [p for v in line.variants for c in v.chains for p in c] + \
-              [(s.lat, s.lon) for v in line.variants for s in v.stops]
-        bbox = [min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)] \
-            if pts else []
+        # The municipality with most stops; the state only for lines without any municipality.
+        counts = muni_count or state_count
+        ranked = sorted(counts, key=lambda m: (-counts[m], first_seen[m]))
+        boxes = [v.bbox for v in line.variants if v.bbox is not None]
+        bbox = [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes),
+                max(b[3] for b in boxes)] if boxes else []
         out_lines.append({
             "id": line.id, "mode": line.mode, "ref": line.tags["ref"], "name": line.tags["name"],
             "network": line.tags["network"], "operator": line.tags["operator"],

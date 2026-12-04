@@ -22,7 +22,12 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
   extracts cut by `omniabus-import extract` do not, so pass it there. The id is also a
   directory name: 1–64 characters `0-9 A-Z a-z . _ -`, starting with a letter or digit.
 - `--country CC` is the country of stops that lie in no complete country boundary of any
-  extract (small bbox extracts cut the boundary relations); default `ZZ` (unknown).
+  extract (small bbox extracts cut the boundary relations). Without it, such stops count as
+  unknown (`ZZ`), and lines with no known country at all — typically the truncated foreign
+  lines a country extract carries along its border — are left out (the build reports how
+  many). With a full set of extracts every stop has a country.
+- All scans must come from one OSM snapshot and use the same modes; the build refuses mixed
+  snapshots unless `--snapshot` names one explicitly.
 - `--modes` selects the OSM `route=*` values (default `bus trolleybus`; `tram` works the same way).
 
 ## How lines are built
@@ -37,16 +42,17 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
    different versions of a relation, the higher version wins.
 3. **Lines:** routes are grouped by their `route_master` (line id `r<master id>`). Routes
    without a master are grouped when mode, `ref`, `network` and `operator` agree and their
-   extents are at most 2 km apart (line id `r<lowest relation id>`); otherwise a route is a
+   extents are at most 2 km apart, also transitively (line id `r<lowest relation id>`); otherwise a route is a
    line of its own (`r<route id>`).
 4. **Variants:** the route's ways are chained end to end (a reversed first way and roundabouts
    entered and left at any node are handled); stops come from members with role `stop*` and
-   `platform*`, a platform being paired with the stop position before or after it when the names
-   match or they are within 150 m. The stop position gives the position when there is one.
+   `platform*`, a platform being paired with the stop position before or after it when they
+   are within 150 m, or within 400 m and carry the same name; an element listed twice in a row
+   counts once. The stop position gives the position when there is one.
 5. **Region path:** country = the `admin_level=2` boundary with an ISO 3166-1 code; state =
    `admin_level=4` (`STATE_LEVELS` per country); municipality = the deepest level above the
    state up to 8. A line's `region` is the municipality with most of its stops in that
-   country, `also_in` the others.
+   country, `also_in` the others; a line without any municipality falls back to its states.
 6. **Tiles:** every z14 Web-Mercator tile (ADR 0012) a variant's polyline touches, each followed
    by its unseen ring neighbours, in route order; a variant without ways uses its stops.
 
@@ -55,7 +61,7 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
 | Issue | Meaning |
 |---|---|
 | `gap` | The ways do not chain or members are missing in every extract — **route incomplete** |
-| `missing_members` | Ways or stops are missing in every extract (always with `gap`) |
+| `missing_members` | Ways or stops are missing in every extract (with `gap` when a way is missing) |
 | `unordered` | A stop / platform member comes after the first way (PTv2 order) |
 | `ptv1` | `public_transport:version=1` |
 | `stop_without_platform` | A stop position without a platform |
@@ -69,12 +75,14 @@ Each variant links to `https://www.openstreetmap.org/relation/<relation>`.
 `<out>` corresponds to the CDN prefix `catalogue/<major>/` (major `0`). Every byte is
 deterministic: JSON with sorted keys, no spaces, UTF-8 without `\u` escapes; zstd level 19, one
 frame with the content size (the game needs it). Content addresses are the sha256 of the bytes
-as served (the `.zst` file), so they are stable for a pinned `zstandard` version.
+as served (the `.zst` file). The JSON is fully deterministic; the compressed bytes are stable
+only for one zstd library version, so the release job must pin `zstandard` (it is only bounded
+from below in `pyproject.toml`).
 
 | File | Content |
 |---|---|
 | `<sha256>.index.json` | Country list (also written as `index.json` for local use) |
-| `<sha256>.<CC>.json.zst` | One country (`CC` upper case ISO 3166-1 alpha-2, `ZZ` = unknown) |
+| `<sha256>.<CC>.json.zst` | One country (`CC` upper case ISO 3166-1 alpha-2, `ZZ` = unknown, only with `--country ZZ`) |
 | `<snapshot>/lines/<line id>.json` | Tiny per-line object for the build service (ADR 0017 §1, §3) |
 
 **Index:**

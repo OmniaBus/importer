@@ -167,7 +167,12 @@ def _polygon(b: dict, lines: dict[int, list]) -> shapely.Geometry | None:
         segs = [shapely.LineString(lines[w]) for w in way_ids if w in lines and len(lines[w]) >= 2]
         if len(segs) != len(way_ids):
             return None
-        return shapely.union_all(shapely.get_parts(shapely.polygonize(segs))) if segs else shapely.Polygon()
+        if not segs:
+            return shapely.Polygon()
+        polys, cuts, dangles, invalid = shapely.polygonize_full(segs)
+        if not (shapely.is_empty(cuts) and shapely.is_empty(dangles) and shapely.is_empty(invalid)):
+            return None  # a ring is open or broken: a smaller polygon would assign stops wrongly
+        return shapely.union_all(shapely.get_parts(polys))
 
     outer = rings(b["outer"])
     if outer is None or outer.is_empty:
@@ -201,6 +206,9 @@ def _locate(places: dict[str, dict], boundaries: dict[int, dict], lines: dict[in
             {k: sorted(v, key=lambda r: (regions[r]["level"], r)) for k, v in found.items() if v})
 
 
+_SCAN_KEYS = ("routes", "masters", "ways", "places", "regions", "place_regions")
+
+
 def write_scan(scan: dict, path: str) -> None:
     raw = json.dumps(scan, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     with open(path, "wb") as f:
@@ -208,9 +216,15 @@ def write_scan(scan: dict, path: str) -> None:
 
 
 def read_scan(path: str) -> dict:
-    with open(path, "rb") as f:
-        with zstandard.ZstdDecompressor().stream_reader(f) as r:
-            scan = json.load(io.TextIOWrapper(r, encoding="utf-8"))
-    if scan.get("format") != SCAN_FORMAT or scan.get("version") != SCAN_VERSION:
+    try:
+        with open(path, "rb") as f:
+            with zstandard.ZstdDecompressor().stream_reader(f) as r:
+                scan = json.load(io.TextIOWrapper(r, encoding="utf-8"))
+    except (OSError, zstandard.ZstdError, ValueError) as e:  # ValueError covers JSON and UTF-8 errors
+        raise ScanError(f"{path}: cannot read scan: {e}") from e
+    if not isinstance(scan, dict) or scan.get("format") != SCAN_FORMAT or scan.get("version") != SCAN_VERSION:
         raise ScanError(f"{path}: not a catalogue scan of version {SCAN_VERSION}")
+    missing = [k for k in _SCAN_KEYS if not isinstance(scan.get(k), dict)]
+    if missing:
+        raise ScanError(f"{path}: scan lacks {', '.join(missing)}")
     return scan
