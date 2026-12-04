@@ -4,7 +4,8 @@ from shapely.geometry import Polygon
 from shapely.geometry import LineString
 
 from omniabus_importer.buildings import (Passage, building_mesh, building_spec, colours, facade_uv, is_passage,
-                                        is_shop_poi, passage_clearance, passage_for_way, shopfront_faces)
+                                        is_shop_poi, neighbour_passage_faces, passage_clearance, passage_for_way,
+                                        passage_wall_faces, passage_zones, shopfront_faces, split_footprint)
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -50,6 +51,10 @@ def test_levels_and_facade_uv():
     assert np.allclose(uv[0], [5762.5, 277.5])
     levels, rest = divmod(uv[0, 0], 1000.0)
     assert levels == 5 and np.isclose(rest - 500.0, 262.5)
+    # Blind walls (passage sides): eave below the ground, so the shader draws no window row or cornice.
+    uv = facade_uv(3, 262.5, 5, 277.5, blind=np.array([False, True, False]))
+    assert np.allclose(uv[:, 1], [277.5, 261.5, 277.5])
+    assert np.allclose(uv[:, 0], 5762.5)
 
 
 def test_shop_fronts_only_on_the_road_side():
@@ -229,3 +234,80 @@ def test_passage_ending_on_a_wall_vertex_leaves_no_sliver_of_wall():
     walls, _ = building_mesh(spec, base=0.0, passages=[Passage(1, line, 1.75, 3.5, 0.0)])
     d = np.array([8.39, 6.22]) / np.hypot(8.39, 6.22)
     assert _hits(walls, [-12.05 - 8 * d[0], 1.5, -10.12 - 8 * d[1]], [d[0], 0, d[1]]) == [], "open at both ends"
+
+
+def test_passage_side_walls_are_blind_and_the_facades_are_not():
+    walls = _block([_passage()])
+    blind = passage_wall_faces(walls, BLOCK.boundary)
+    centres = walls.triangles_center
+    assert blind.any()
+    # Side walls at z = 6 +- 1.5 inside the building; the outer walls (incl. above the opening) keep windows.
+    assert np.allclose(np.abs(centres[blind][:, 2] - 6.0), 1.5)
+    assert np.all((centres[blind][:, 0] > 0) & (centres[blind][:, 0] < 20))
+    facade = (np.abs(walls.face_normals[:, 1]) < 0.3) & ~blind
+    on_outline = (np.isclose(centres[:, 0], 0) | np.isclose(centres[:, 0], 20)
+                  | np.isclose(centres[:, 2], 0) | np.isclose(centres[:, 2], 12))
+    assert np.all(on_outline[facade])
+    assert not passage_wall_faces(_block(), BLOCK.boundary).any(), "no passage, no blind walls"
+
+
+def test_passage_zones_follow_the_cut():
+    zones = passage_zones(BLOCK, [_passage()], 115.0)
+    assert len(zones) == 1
+    assert zones[0].region.bounds == (0.0, 4.5, 20.0, 7.5), "what is cut"
+    assert zones[0].area.bounds == (-1.0, 4.5, 21.0, 7.5), "candidate walls up to 1 m past the building"
+    assert passage_zones(BLOCK, [_passage()], 102.4) == [], "too low to be cut: no zone"
+    assert passage_zones(BLOCK, [_passage(line=((-3, 30), (23, 30)))], 115.0) == []
+
+
+def _neighbour_blind(cut: Polygon, passage: Passage, neighbour: Polygon):
+    """Centres (x, z) of the neighbour's blind wall faces and of its other vertical faces."""
+    zones = passage_zones(cut, [passage], 115.0)
+    spec = building_spec(8, {"building": "apartments", "building:levels": "5", "roof:shape": "flat"},
+                         split_footprint(neighbour, zones))
+    walls = building_mesh(spec, base=100.0)[0]
+    blind = neighbour_passage_faces(walls, zones)
+    vertical = np.abs(walls.face_normals[:, 1]) < 0.3
+    return walls.triangles_center[blind][:, [0, 2]], walls.triangles_center[vertical & ~blind][:, [0, 2]]
+
+
+def test_neighbour_wall_is_blind_exactly_along_the_passage():
+    # The way runs 1.3 m from the block's north wall (z = 12); the neighbour's wall (z = 12.2) is
+    # longer than the block on both sides and stands inside the corridor (half width 1.5).
+    blind, other = _neighbour_blind(BLOCK, _passage(line=((-3, 10.7), (23, 10.7))),
+                                    Polygon([(-8, 12.2), (28, 12.2), (28, 20), (-8, 20)]))
+    assert len(blind) and np.allclose(blind[:, 1], 12.2)
+    assert blind[:, 0].min() > 0 and blind[:, 0].max() < 20, "only along the block, not past the mouths"
+    wall = other[np.isclose(other[:, 1], 12.2)]
+    assert np.any(wall[:, 0] < 0) and np.any(wall[:, 0] > 20), "the rest of that wall keeps its windows"
+
+
+def test_neighbour_wall_at_an_oblique_passage_mouth():
+    # A parallelogram block (45 degree end walls); the blind part of the neighbour's wall ends where
+    # the block's slanted walls meet it, not where a cut square to the way would.
+    rhombus = Polygon([(0, 0), (20, 0), (32, 12), (12, 12)])
+    blind, other = _neighbour_blind(rhombus, _passage(line=((-3, 10.7), (40, 10.7))),
+                                    Polygon([(0, 12.2), (45, 12.2), (45, 20), (0, 20)]))
+    assert len(blind)
+    assert blind[:, 0].min() > 11.5 and blind[:, 0].max() < 32.5
+    wall = other[np.isclose(other[:, 1], 12.2)]
+    assert np.any(wall[:, 0] < 11.5) and np.any(wall[:, 0] > 32.5)
+
+
+def test_neighbour_wall_when_the_way_ends_just_inside_the_walls():
+    # The way stops 0.5 m short of both end walls; the cut (and the blind wall) still spans the block.
+    blind, other = _neighbour_blind(BLOCK, _passage(line=((0.5, 10.7), (19.5, 10.7))),
+                                    Polygon([(0, 12.2), (20, 12.2), (20, 20), (0, 20)]))
+    assert len(blind) == 2 and np.allclose(blind[:, 1], 12.2), "the whole wall, not split 0.5 m short"
+    assert not np.any(np.isclose(other[:, 1], 12.2))
+
+
+def test_split_footprint_adds_vertices_next_to_the_cut_corners():
+    zones = passage_zones(BLOCK, [_passage(line=((-3, 10.7), (23, 10.7)))], 115.0)
+    neighbour = Polygon([(-8, 12.2), (28, 12.2), (28, 20), (-8, 20)])
+    split = split_footprint(neighbour, zones)
+    assert split.equals(neighbour)
+    added = {tuple(np.round(c, 6)) for c in split.exterior.coords} - {tuple(c) for c in neighbour.exterior.coords}
+    assert added == {(0.0, 12.2), (20.0, 12.2)}
+    far = Polygon([(-8, 30), (28, 30), (28, 40), (-8, 40)])
+    assert list(split_footprint(far, zones).exterior.coords) == list(far.exterior.coords)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 import shapely
@@ -94,12 +95,22 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
     return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))))
 
 
-def facade_uv(n_vertices: int, base: float, levels: int, eave: float) -> np.ndarray:
+BLIND_EAVE_DROP = 1.0  # m: blind walls get their eave this far below the ground (facade_uv)
+
+
+def facade_uv(n_vertices: int, base: float, levels: int, eave: float,
+              blind: np.ndarray | None = None) -> np.ndarray:
     """Per-vertex facade data for the game's building shader, stored as UV:
     u = levels * 1000 + (base + 500), v = eave height (absolute metres).
     The shader derives storey height = (eave - base) / levels and lays out window rows
-    from the ground floor up; nothing above the eave (gables) gets windows."""
-    return np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
+    from the ground floor up; nothing above the eave (gables) gets windows.
+    `blind` (per-vertex mask): plain walls without windows or cornice, e.g. inside a passage.
+    Their eave is put below the ground height (BLIND_EAVE_DROP), so no storey row lies below it
+    and the cornice band under the eave stays underground."""
+    uv = np.tile([levels * 1000.0 + base + 500.0, eave], (n_vertices, 1))
+    if blind is not None:
+        uv[blind, 1] = base - BLIND_EAVE_DROP
+    return uv
 
 
 def _gable_rise(rect: Polygon) -> float:
@@ -163,8 +174,8 @@ def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool =
 
 
 def _opening(poly: Polygon, passage: Passage):
-    """(part of the building the passage runs through, the whole corridor); None unless the
-    passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
+    """(part of the building the passage runs through, the whole corridor, its axis: the way
+    extended past the walls); None unless the passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
     not with the part inside: a way node on a wall would leave a zero-width sliver of wall."""
     line = passage.line
     pts = [np.array(c) for c in line.coords]
@@ -177,12 +188,12 @@ def _opening(poly: Polygon, passage: Passage):
         # A way that ends inside the building (not at a wall) stays a dead end.
         return [pts[end] + d / n * PASSAGE_END_OVERSHOOT] if n > 0 and at_wall else []
 
-    pts = beyond(0, 1) + pts + beyond(-1, -2)
-    corridor = LineString(pts).buffer(passage.half_width, cap_style="flat", join_style="mitre")
+    axis = LineString(beyond(0, 1) + pts + beyond(-1, -2))
+    corridor = axis.buffer(passage.half_width, cap_style="flat", join_style="mitre")
     region = corridor.intersection(poly)
     if region.is_empty or region.area < 1.0 or poly.boundary.intersection(region).length < 0.5:
         return None
-    return region, corridor
+    return region, corridor, axis
 
 
 def _polygons(g) -> list[Polygon]:
@@ -300,6 +311,91 @@ def is_shop_poi(tags) -> bool:
     return "shop" in tags or tags.get("amenity") in SHOP_AMENITIES
 
 
+def _on_outline(walls: trimesh.Trimesh, outline) -> np.ndarray:
+    """Boolean mask of faces lying on `outline` (the footprint's boundary, tile frame (x, z))."""
+    return shapely.distance(shapely.points(walls.triangles_center[:, [0, 2]]), outline) < 1e-3
+
+
+def passage_wall_faces(walls: trimesh.Trimesh, outline) -> np.ndarray:
+    """Boolean mask of the side walls of passages: vertical faces off the footprint's boundary
+    (outer ring and courtyards). They get no windows (facade_uv `blind`)."""
+    return (np.abs(walls.face_normals[:, 1]) < 0.3) & ~_on_outline(walls, outline)
+
+
+PASSAGE_NEIGHBOUR_REACH = 1.0  # m: a neighbour's wall this close to a cut building borders its passage
+
+
+class PassageZone(NamedTuple):
+    """A passage cut through a building, as its neighbours see it."""
+    area: Polygon  # the corridor near the building (within PASSAGE_NEIGHBOUR_REACH): candidate walls
+    region: Polygon  # the part of the building the passage runs through (what is cut)
+    axis: LineString  # the way, extended past the walls like the cut
+    half_width: float
+
+
+def passage_zones(poly: Polygon, passages, top: float) -> list[PassageZone]:
+    """The passages cut through the building `poly` (as building_mesh cuts them, `top` = absolute
+    roof deck height), for the walls of neighbours they run along."""
+    reach = poly.buffer(PASSAGE_NEIGHBOUR_REACH)
+    out = []
+    for p in passages:  # one at a time, to keep each one's axis (crossing passages share a cut)
+        if not _openings(poly, [p], top):
+            continue  # not cut (e.g. too low)
+        region, corridor, axis = _opening(poly, p)
+        area = corridor.intersection(reach)
+        if not area.is_empty:
+            out.append(PassageZone(area, region, axis, p.half_width))
+    return out
+
+
+def split_footprint(poly: Polygon, zones) -> Polygon:
+    """`poly` with extra vertices next to the corners of the cut `zones` (PassageZone.region) within
+    PASSAGE_NEIGHBOUR_REACH, so a wall along a passage is split where the passage ends (a wall is
+    extruded as two full-height triangles per segment, classified by their centres)."""
+    corners = shapely.points(np.vstack([shapely.get_coordinates(z.region.boundary) for z in zones]))
+
+    def ring(coords):
+        line = LineString(coords)
+        near = corners[shapely.distance(corners, line) <= PASSAGE_NEIGHBOUR_REACH]
+        if not len(near):
+            return list(coords)
+        d = sorted({line.project(q) for q in shapely.points([c[:2] for c in coords[:-1]])}
+                   | {line.project(q) for q in near})
+        out = [line.interpolate(x).coords[0] for x in d]
+        out = [c for k, c in enumerate(out) if k == 0 or np.hypot(c[0] - out[k - 1][0], c[1] - out[k - 1][1]) > 1e-6]
+        return out + [out[0]]
+
+    return Polygon(ring(list(poly.exterior.coords)), [ring(list(r.coords)) for r in poly.interiors])
+
+
+def neighbour_passage_faces(walls: trimesh.Trimesh, zones) -> np.ndarray:
+    """Boolean mask of a building's vertical faces that form a side of the passages `zones` cut
+    through other buildings (the way runs along its wall), so they get no windows. A face counts
+    when it lies in a zone's area, faces the way, and a ray from it sideways towards the way meets
+    the cut part of the building within PASSAGE_NEIGHBOUR_REACH: a street facade at the passage
+    mouth, or a wall continuing past the mouth, keeps its facade."""
+    normals = walls.face_normals
+    mask = np.zeros(len(normals), bool)
+    vertical = np.abs(normals[:, 1]) < 0.3
+    if not zones or not vertical.any():
+        return mask
+    centres = walls.triangles_center[:, [0, 2]]
+    pts = shapely.points(centres)
+    for z in zones:
+        idx = np.flatnonzero(vertical & shapely.intersects(pts, z.area))
+        if not len(idx):
+            continue
+        near = shapely.get_coordinates(shapely.line_interpolate_point(z.axis, shapely.line_locate_point(z.axis, pts[idx])))
+        d = near - centres[idx]
+        dist = np.linalg.norm(d, axis=1)
+        d /= np.maximum(dist[:, None], 1e-9)
+        facing = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d) > 0.7
+        # A short ray from the wall sideways towards the way must meet the cut part of the building.
+        ray = shapely.linestrings(np.stack([centres[idx], centres[idx] + d * np.minimum(dist, PASSAGE_NEIGHBOUR_REACH)[:, None]], axis=1))
+        mask[idx[facing & shapely.intersects(ray, z.region)]] = True
+    return mask
+
+
 def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     """Boolean mask of wall faces that face a road (shop fronts).
 
@@ -323,5 +419,5 @@ def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
     toward = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d / np.maximum(dist[:, None], 1e-9))
     mask[idx] = (dist < SHOPFRONT_ROAD_DISTANCE) & (toward > 0.4)
     if outline is not None:
-        mask &= shapely.distance(shapely.points(centres[:, [0, 2]]), outline) < 1e-3
+        mask &= _on_outline(walls, outline)
     return mask
