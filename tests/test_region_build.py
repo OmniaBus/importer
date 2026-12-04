@@ -350,3 +350,37 @@ def test_cli_reports_input_errors_without_traceback(town, flat_dem, tmp_path, ca
         assert main(argv) == 2, argv
         err = capsys.readouterr().err
         assert "error:" in err and msg in err and "Traceback" not in err
+
+
+def test_region_dir_gets_normal_permissions(town, flat_dem, tmp_path):
+    import os
+    cfg, routes = _cfg(town, flat_dem)
+    out = tmp_path / "o" / "region"
+    build_region(cfg, routes, str(out))
+    sibling = tmp_path / "o" / "plain"
+    sibling.mkdir()
+    assert (out.stat().st_mode & 0o777) == (sibling.stat().st_mode & 0o777)
+    build_region(cfg, routes, str(out))  # also after a rebuild (swap)
+    assert (out.stat().st_mode & 0o777) == (sibling.stat().st_mode & 0o777)
+    assert os.access(out, os.R_OK | os.X_OK)
+
+
+def test_region_dir_with_foreign_files_is_not_replaced(town, flat_dem, tmp_path):
+    cfg, routes = _cfg(town, flat_dem)
+    out = tmp_path / "o" / "region"
+    build_region(cfg, routes, str(out))
+    (out / "notes.txt").write_text("mine")
+    with pytest.raises(RegionError, match="not a region directory"):
+        build_region(cfg, routes, str(out))
+    assert (out / "notes.txt").read_text() == "mine"
+
+
+def test_part_and_samples_limits(town, flat_dem, tmp_path, monkeypatch):
+    from omniabus_importer import tile_build
+    with pytest.raises(RegionError, match="samples"):
+        RegionConfig("t", town, flat_dem, [TileId(Z, 70741, 45398)], samples=tile_build.MAX_SAMPLES + 2)
+    monkeypatch.setattr(tile_build, "MAX_PART_RAW_SIZE", 100)
+    cfg, routes = _cfg(town, flat_dem)
+    with pytest.raises(RegionError, match="more than the 100"):
+        build_region(cfg, routes, str(tmp_path / "x"))
+    assert not (tmp_path / "x").exists()

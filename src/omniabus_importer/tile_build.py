@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import random
 import shutil
 import tempfile
@@ -73,6 +74,8 @@ LAMP_RECORD = 13  # floats per lamp in lamps.bin
 OWNER_TOLERANCE = 1e-3  # m, precision of route split points
 MIN_PIECE_LENGTH = 0.05  # m, shorter route pieces (a line clipping a tile corner) merge into the previous one
 MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
+MAX_PART_RAW_SIZE = 512 * 1024 * 1024  # bytes; the game refuses bigger parts (contract tile-0.7)
+MAX_SAMPLES = 4097  # heightfield samples per tile edge
 MAX_TILES = 64  # default cap: every tile keeps ~10 MB of terrain in memory during the build
 ATTRIBUTION_OSM = "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
 
@@ -123,8 +126,8 @@ class RegionConfig:
         if extent > 4 * self.max_tiles:
             raise RegionError(f"the tiles span {extent} grid cells; a region must be compact (at most "
                               f"{4 * self.max_tiles} for max_tiles {self.max_tiles})")
-        if self.samples < 5 or self.samples % 2 == 0:
-            raise RegionError(f"samples must be odd and >= 5, got {self.samples}")
+        if not 5 <= self.samples <= MAX_SAMPLES or self.samples % 2 == 0:
+            raise RegionError(f"samples must be odd and within 5..{MAX_SAMPLES}, got {self.samples}")
 
 
 class Terrain:
@@ -874,6 +877,8 @@ def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.nd
 
 def _part(out_dir: Path, tile: TileId, name: str, raw: bytes) -> dict:
     """Write one part as a single zstd frame; its manifest entry."""
+    if len(raw) > MAX_PART_RAW_SIZE:
+        raise RegionError(f"tile {tile} part {name} is {len(raw)} bytes, more than the {MAX_PART_RAW_SIZE} the game accepts")
     blob = zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_content_size=True).compress(raw)
     d = out_dir / str(tile.z) / str(tile.x) / str(tile.y)
     d.mkdir(parents=True, exist_ok=True)
@@ -938,6 +943,9 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     # automatically: it may belong to a build that is still running).
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.partial-", dir=out.parent))
+    umask = os.umask(0)
+    os.umask(umask)
+    tmp.chmod(0o777 & ~umask)  # mkdtemp makes it 0700; the region gets normal directory permissions
     try:
         stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
         if out.exists():
@@ -962,11 +970,15 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
 
 
 def _is_region_dir(path: Path) -> bool:
-    """An empty directory, or one holding an OmniaBus region manifest."""
+    """An empty directory, or one holding only an OmniaBus region (its manifest and zoom-level
+    directories) — anything else in it would be lost when the region is replaced."""
     if not path.is_dir() or path.is_symlink():
         return False
-    if not any(path.iterdir()):
+    entries = list(path.iterdir())
+    if not entries:
         return True
+    if any(not (e.name == "manifest.json" or (e.name.isdigit() and e.is_dir())) for e in entries):
+        return False
     try:
         return json.loads((path / "manifest.json").read_text(encoding="utf-8")).get("format") == "omniabus-tile-manifest"
     except (OSError, ValueError, AttributeError):
