@@ -581,3 +581,17 @@ def test_boundary_fit_snaps_and_inserts_the_edge_vertices():
     assert b.stats["snapped"] == 1 and b.stats["inserted"] == 1
     # A chord between two boundary vertices through the inside is left alone.
     assert b.fit(np.array([[0, 0], [10000, 10000], [0, 10000]], np.int64)).tolist() == [[0, 0], [10000, 10000], [0, 10000]]
+
+
+def test_a_hole_never_cuts_a_decided_face():
+    # A portal/culvert hole reaching across the road and the sidewalk (a headwall beside the
+    # road): the road and the sidewalk keep their surface, the hole keeps only the ground part.
+    soups = {"road": gm.Soup(*strip(-3.3, 3.3, -50, 50, 0.10)),
+             "sidewalk": gm.Soup(*strip(3.3, 5.3, -50, 50, 0.22))}
+    part = gm.build(QUAD, soups, [], [box(-10, -5, 10, 5)])
+    area = {}
+    for f in part.faces:
+        area[gm.CLASSES[f.cls]] = area.get(gm.CLASSES[f.cls], 0.0) + part.polygon(f).area
+    assert area["road"] == pytest.approx(6.6 * 100, abs=0.1)
+    assert area["sidewalk"] == pytest.approx(2.0 * 100, abs=0.1)
+    assert area["hole"] == pytest.approx(20 * 10 - 8.6 * 10, abs=0.1)

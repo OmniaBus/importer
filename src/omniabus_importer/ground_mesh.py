@@ -47,7 +47,9 @@ CHUNK = 256.0  # m, faces are split at multiples of this in the tile frame
 CLASSES = ("ground", "road", "sidewalk", "path", "paved", "paving", "gravel", "sand", "rail", "water", "hole")
 DECIDED = frozenset({"road", "sidewalk", "path"})
 # Who wins where footprints overlap; area classes (surface.bin's) follow in their paint order.
-PRIORITY = ("hole", "road", "sidewalk", "path", "rail", "water")
+# Decided (layer-0) faces beat holes: a road entering a tunnel is not layer-0 ground there, so a
+# decided face over a portal or culvert hole lies above it (a headwall beside the road).
+PRIORITY = ("road", "sidewalk", "path", "hole", "rail", "water")
 ENCODING = "ground-v1"
 MAX_RAW_SIZE = 64 * 1024 * 1024
 WALL = len(CLASSES)  # class index of the vertical walls in a mesh (not a face class)
@@ -273,7 +275,7 @@ def _axis_lines(lo: float, hi: float, step: float) -> np.ndarray:
 def ranked_outlines(soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
                     holes: list[Polygon]) -> list[tuple[str, object]]:
     """The outlines of `build` in priority order (class, geometry; tile frame, not clipped to the
-    quad): holes, the decided footprints (simplified, re-split), rail, water, then the surface
+    quad): the decided footprints (simplified, re-split), holes, rail, water, then the surface
     areas (the last painted first)."""
     simple = [(c, shapely.simplify(p, SIMPLIFY_AREA)) for c, p in areas]
     ranked: list[tuple[str, object]] = []
