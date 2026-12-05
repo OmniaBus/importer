@@ -829,7 +829,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for k in order:
         d = decks[k]
         m = main.get(d.group) if d.group else None
-        mapped = _mapped_piers(d, piers)
+        mapped = _mapped_piers(d, piers, decks)
         if mapped:
             d.pier_at, d.pier_mapped = mapped, True
         elif m is not None:
@@ -877,14 +877,19 @@ def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray, Sequence[int]], np.
     return sample
 
 
-def _mapped_piers(d: Deck, piers: np.ndarray | None) -> list[float]:
-    """Stations of the mapped piers under the deck (within its width), if any."""
+def _mapped_piers(d: Deck, piers: np.ndarray | None, decks: Sequence[Deck] = ()) -> list[float]:
+    """Stations of the mapped piers under the deck (within its width), if any; not those under
+    a lower deck it crosses (they carry that one)."""
     if piers is None or not len(piers):
         return []
     dl = LineString(d.pts)
     reach = float(max(d.w_left.max(), d.w_right.max())) + 1.0
     pts = shapely.points(piers)
     near = shapely.distance(pts, dl) <= reach
+    for o in decks:
+        if o is d or o.layer >= d.layer or not near.any():
+            continue
+        near &= shapely.distance(pts, LineString(o.pts)) > float(max(o.w_left.max(), o.w_right.max())) + 1.0
     if not near.any():
         return []
     st_ = sorted(float(t) for t in shapely.line_locate_point(dl, pts[near]))
@@ -1045,7 +1050,9 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
     # bridge of this type has is filled), inherited ones only cover the main deck's length.
     fill = 1.3 * spacing
     if d.pier_mapped:  # beam bridges have no span over MAPPED_MAX_SPAN; long-span types do
-        fill = min(2.5 * spacing, MAPPED_MAX_SPAN) if d.structure == BEAM else 2.5 * spacing
+        # (side decks of a cable-stayed or suspension outline are beams: demoted after this)
+        long_span = d.structure != BEAM and (d.primary or d.structure not in (CABLE_STAYED, SUSPENSION))
+        fill = 2.5 * spacing if long_span else min(2.5 * spacing, MAPPED_MAX_SPAN)
     for a, b in zip([0.0] + anchors, anchors + [L]):
         if b - a >= fill:
             m = int(math.ceil((b - a) / spacing)) - 1

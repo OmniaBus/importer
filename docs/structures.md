@@ -94,8 +94,9 @@ truss, suspension and cable-stayed bridges).
   under wide (> 12 m), rail and long (> 150 m) decks, round columns otherwise. Foot = lowest
   carved ground of that tile under the footprint − 0.5 m.
 - Mapped `bridge:support=pier` nodes under a deck set its pier stations (one pier per 5 m);
-  spans they leave open get generated piers only beyond 2.5 times the type's spacing (beam
-  bridges: beyond 120 m). Pylons stay where `_pylons` puts them.
+  spans they leave open get generated piers only beyond 2.5 times the type's spacing (at
+  most 120 m for beam bridges, side decks of cable-stayed or suspension bridges included); a
+  pier under a lower deck that the deck crosses is not taken. Pylons stay where `_pylons` puts them.
 - An end where another deck continues (a junction on the bridge) has no abutment (OPEN flag).
 
 ## Tunnels
