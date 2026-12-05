@@ -675,6 +675,21 @@ def test_spikes_left_by_snapping_are_dropped():
     out = gm._drop_spikes([(1, [spiky])], b)
     assert out[0][1][0].tolist() == [[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 10000]]
     assert b.stats["spikes"] == 1
+
+    def canon(q):  # the ring from its smallest vertex on (rings are cyclic)
+        q = [tuple(v) for v in np.asarray(q).tolist()]
+        k = q.index(min(q))
+        return q[k:] + q[:k]
+
+    expect = canon([[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 10000]])
+    # The tip first or last in the ring (the wrap-around), and a two-level spike a, b, c, b, a.
+    for rot in range(len(spiky)):  # includes the tip first (rot 2) and last (rot 3)
+        got = gm._drop_spikes([(1, [np.roll(spiky, -rot, axis=0)])], b)[0][1][0]
+        assert canon(got) == expect, rot
+    deep = np.array([[0, 0], [5000, 0], [5000, 3000], [5000, 6000], [5000, 3000], [5000, 0], [10000, 0],
+                     [10000, 10000], [0, 10000]], np.int64)
+    for rot in range(len(deep)):
+        assert canon(gm._drop_spikes([(1, [np.roll(deep, -rot, axis=0)])], b)[0][1][0]) == expect, rot
     # A tip another face uses stays (dropping it would leave that face a T-junction).
     other = np.array([[5000, 3000], [6000, 3000], [6000, 4000]], np.int64)
     kept = gm._drop_spikes([(1, [spiky]), (0, [other])], b)
