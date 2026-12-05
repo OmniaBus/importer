@@ -575,10 +575,18 @@ def test_boundary_fit_snaps_and_inserts_the_edge_vertices():
     b = gm.TileBoundary(ring, np.zeros(5, np.int64), {})
     # A face along the south edge from (0, 0) to (10000, 0) that skips (5000, 0) and has a vertex
     # 2 mm off the corner (10000, 10000) is snapped and filled in.
-    q = np.array([[0, 0], [10000, 0], [9998, 10000], [0, 5000]], np.int64)
+    q = np.array([[0, 0], [10000, 0], [9998, 10000], [10, 5000]], np.int64)
     out = b.fit(q)
-    assert out.tolist() == [[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 5000]]
-    assert b.stats["snapped"] == 1 and b.stats["inserted"] == 1
+    assert out.tolist() == [[0, 0], [5000, 0], [10000, 0], [10000, 10000], [10, 5000]]
+    assert b.stats["snapped"] == 1 and b.stats["inserted"] == 1 and b.stats["unmatched"] == 0
+    # A vertex on the tile edge with no decided point near (an outline along the edge) moves to the
+    # nearest one: the neighbour tile does not have it.
+    assert b.fit(np.array([[0, 0], [0, 7000], [3000, 7000]], np.int64)).tolist() == [[0, 0], [0, 10000], [3000, 7000]]
+    assert b.stats["unmatched"] == 1
+    # A vertex 2 mm inside whose edges leave the tile edge stays; a ring that collapses onto one
+    # boundary vertex comes back too short (the arrangement drops it).
+    assert b.fit(np.array([[1000, 3000], [3000, 2], [6000, 3000]], np.int64)).tolist() == [[1000, 3000], [3000, 2], [6000, 3000]]
+    assert len(b.fit(np.array([[4990, 0], [5000, 10], [5010, 0]], np.int64))) < 3
     # A chord between two boundary vertices through the inside is left alone.
     assert b.fit(np.array([[0, 0], [10000, 10000], [0, 10000]], np.int64)).tolist() == [[0, 0], [10000, 10000], [0, 10000]]
 

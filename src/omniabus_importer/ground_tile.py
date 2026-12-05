@@ -308,6 +308,9 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
              "tile_area_m2": round(Polygon(tile.corners).area, 1)}
     if boundary is not None:
         stats.update(boundary.stats)
+        if boundary.unmatched:
+            stats["unmatched_at_mm"] = boundary.unmatched  # x, z of the decided point, distance moved
+        stats["invalid_faces"] = int(sum(not part.polygon(f).is_valid for f in part.faces))
     m = None
     if reference:
         axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]
