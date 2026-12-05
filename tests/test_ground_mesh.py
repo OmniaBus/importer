@@ -9,7 +9,7 @@ from shapely.geometry import Point, Polygon, box
 from omniabus_importer import ground_mesh as gm
 from omniabus_importer import ground_tile
 from omniabus_importer.grid import TileId
-from conftest import build_town_region, read_meta, read_part
+from conftest import build_town_region, read_meta, read_part, read_terrain
 
 
 def plane(x, z):
@@ -199,11 +199,52 @@ def test_region_pilot_tile_gets_ground_part_and_preview(town, flat_dem, tmp_path
     assert meta["ground"]["preview"] is True
 
 
-def test_region_default_has_no_ground_part(town, flat_dem, tmp_path):
-    build_town_region(town, flat_dem, tmp_path / "d")
+def test_region_without_ground_has_no_ground_part(town, flat_dem, tmp_path):
+    build_town_region(town, flat_dem, tmp_path / "d", ground=False)
     man = json.loads((tmp_path / "d" / "manifest.json").read_text())
     assert all("ground.bin" not in t["parts"] for t in man["tiles"].values())
     assert all("ground" not in read_meta(tmp_path / "d", k) for k in man["tiles"])
+
+
+def tile_terrain(out, key):
+    from omniabus_importer.tile_build import Terrain
+    meta = read_meta(out, key)
+    t = meta["terrain"]
+    return Terrain(read_terrain(out, key, meta), t["spacing"], t["min_x"], t["min_z"])
+
+
+def test_region_default_grounds_every_tile_and_the_tile_edges_meet(town, hill_dem, tmp_path):
+    from omniabus_importer import ground_seams
+    out = tmp_path / "g"
+    build_town_region(town, hill_dem, out)
+    man = json.loads((out / "manifest.json").read_text())
+    assert len(man["tiles"]) >= 4
+    assert all("ground.bin" in t["parts"] for t in man["tiles"].values())
+    parts = {TileId.parse(k): gm.GroundPart.decode(read_part(out, k, "ground.bin")) for k in man["tiles"]}
+    report = ground_seams.seam_report(parts)
+    assert report["shared_edges"] >= 4
+    assert report["count_mismatch"] == 0, [e for e in report["edges"] if e["counts"][0] != e["counts"][1]]
+    assert report["max_delta"] <= 1.5e-3
+    # The main road crosses tile edges: decided heights on both sides, a crossing in the sequence.
+    assert max(min(e["counts"]) for e in report["edges"]) > 2
+    for key, part in parts.items():
+        terrain = tile_terrain(out, str(key))
+        step = 3
+        axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing
+        axis_z = terrain.min_z + np.arange(0, terrain.h.shape[0], step) * terrain.spacing
+        m = gm.mesh(part, terrain.sample, axis, axis_z)
+        assert m.stats["cracks"] == 0 and m.stats["nonmanifold_edges"] == 0, (key, m.stats)
+        verts = ground_seams.edge_vertices(part)
+        assert all(gm.HEIGHTFIELD not in h for h in verts.values())  # explicit heights on every tile edge
+        assert all(part.polygon(f).is_valid for f in part.faces)
+
+
+def test_ground_build_is_deterministic(town, flat_dem, tmp_path):
+    build_town_region(town, flat_dem, tmp_path / "a")
+    build_town_region(town, flat_dem, tmp_path / "b")
+    a = json.loads((tmp_path / "a" / "manifest.json").read_text())["tiles"]
+    b = json.loads((tmp_path / "b" / "manifest.json").read_text())["tiles"]
+    assert {k: v["parts"] for k, v in a.items()} == {k: v["parts"] for k, v in b.items()}
 
 
 def test_region_config_checks_the_ground_tiles(town, flat_dem):
@@ -211,8 +252,10 @@ def test_region_config_checks_the_ground_tiles(town, flat_dem):
     t = [TileId(16, 1, 1)]
     with pytest.raises(RegionError, match="ground_tiles"):
         RegionConfig("t", town, flat_dem, t, ground_tiles=[TileId(16, 2, 2)])
-    with pytest.raises(RegionError, match="ground_preview"):
-        RegionConfig("t", town, flat_dem, t, ground_preview=True)
+    with pytest.raises(RegionError, match="ground_tiles needs ground"):
+        RegionConfig("t", town, flat_dem, t, ground=False, ground_tiles=t)
+    with pytest.raises(RegionError, match="ground_preview needs ground"):
+        RegionConfig("t", town, flat_dem, t, ground=False, ground_preview=True)
 
 
 def test_preview_names_cover_every_class():
@@ -361,7 +404,7 @@ def test_pilot_build_leaves_the_other_tiles_unchanged(town, flat_dem, tmp_path):
     from omniabus_importer.osm_routes import find_routes
     from omniabus_importer.tile_build import region_tiles_for_routes
     pilot = str(region_tiles_for_routes(find_routes(town, "99"), 16, 0)[0])
-    build_town_region(town, flat_dem, tmp_path / "d")
+    build_town_region(town, flat_dem, tmp_path / "d", ground=False)
     build_town_region(town, flat_dem, tmp_path / "g", ground_tiles=[TileId.parse(pilot)])
     d = json.loads((tmp_path / "d" / "manifest.json").read_text())["tiles"]
     g = json.loads((tmp_path / "g" / "manifest.json").read_text())["tiles"]
@@ -473,3 +516,68 @@ def test_objects_on_roads_keep_the_carved_terrain_and_ground_objects_follow_the_
     assert pos[0, 1] == pytest.approx(plane(1.0, 2.0) + ROAD_LIFT)
     assert pos[1, 1] == pytest.approx(plane(3.0, 2.0) + SURFACE_LIFT[objects.SIDEWALK])
     assert pos[2, 1] == pytest.approx(plane(5.0, 2.0) + 0.3)
+
+
+def test_merge_points_corners_and_crossings_win():
+    from omniabus_importer.ground_seams import merge_points
+    length = 100.0  # m: 0.005 m = 5e-5 in the edge parameter
+    split = np.linspace(0, 1, 5)  # 0, 0.25, 0.5, 0.75, 1
+    cross = [0.00002, 0.25003, 0.6, 0.60002, 0.9]
+    s = merge_points(split, cross, length)
+    # The corner beats a crossing 2 mm away, a crossing beats a split point 3 mm away, two
+    # crossings 2 mm apart are their mean.
+    assert s.tolist() == pytest.approx([0.0, 0.25003, 0.5, 0.60001, 0.75, 0.9, 1.0])
+    assert merge_points(split, [], length).tolist() == split.tolist()
+
+
+def test_edges_split_at_three_spacings_and_meet_in_3d():
+    from types import SimpleNamespace
+
+    from omniabus_importer import ground_seams as gs
+    from omniabus_importer.geo import geodetic_to_ecef
+    a, b = TileId(16, 35369, 22698), TileId(16, 35370, 22698)  # west / east neighbours
+    sides = {}
+    for t in (a, b):
+        f = t.frame()
+        # Terrain: 300 m ellipsoidal, rising 2 % to the east (given per tile frame).
+        def terrain(x, z, f=f):
+            p = np.column_stack([x, np.zeros_like(x), z])
+            lon, lat, _ = f.godot_to_geodetic(p)
+            return f.to_godot(lon, lat, 300.0 + (lon - 14.28) * 1500.0)[:, 1]
+        sides[t] = gs.TileSide(t, f, terrain, 1.6)
+    edges = gs.decide_edges(sides, 300.0)
+    shared = tuple(sorted(set(gs.edges_of(a)) & set(gs.edges_of(b))))
+    assert len(shared) == 1
+    e = edges[shared[0]]
+    length = float(np.linalg.norm(np.subtract(geodetic_to_ecef(e.lon[0], e.lat[0], 300.0),
+                                              geodetic_to_ecef(e.lon[-1], e.lat[-1], 300.0))))
+    assert len(e) - 1 == int(np.ceil(length / 4.8))
+    rings = {t: gs.tile_boundary(t, sides[t].frame, edges) for t in (a, b)}
+    for t in (a, b):
+        r = rings[t]
+        assert len(r.ring) == sum(len(edges[k]) - 1 for k in gs.edges_of(t))
+        assert (r.terrain != gm.HEIGHTFIELD).all() and r.decided == {}
+    # Both tiles' vertices on the shared edge are the same 3D points (to the millimetre lattice).
+    pts = {}
+    for t in (a, b):
+        part = gm.GroundPart(rings[t].ring, [gm.Face(0, [np.arange(len(rings[t].ring))], [rings[t].terrain])])
+        verts = gs.edge_vertices(part)
+        s_, lo, hi = gs._side_points(t, part, verts, shared[0])
+        pts[t] = lo
+    assert len(pts[a]) == len(pts[b]) == len(e)
+    assert np.linalg.norm(pts[a] - pts[b], axis=1).max() <= 1.5e-3
+    # The points stand on the terrain (where the geodetic vertical meets it).
+    assert e.terrain == pytest.approx(300.0 + (e.lon - 14.28) * 1500.0, abs=1e-3)
+
+
+def test_boundary_fit_snaps_and_inserts_the_edge_vertices():
+    ring = np.array([[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
+    b = gm.TileBoundary(ring, np.zeros(5, np.int64), {})
+    # A face along the south edge from (0, 0) to (10000, 0) that skips (5000, 0) and has a vertex
+    # 2 mm off the corner (10000, 10000) is snapped and filled in.
+    q = np.array([[0, 0], [10000, 0], [9998, 10000], [0, 5000]], np.int64)
+    out = b.fit(q)
+    assert out.tolist() == [[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 5000]]
+    assert b.stats["snapped"] == 1 and b.stats["inserted"] == 1
+    # A chord between two boundary vertices through the inside is left alone.
+    assert b.fit(np.array([[0, 0], [10000, 10000], [0, 10000]], np.int64)).tolist() == [[0, 0], [10000, 10000], [0, 10000]]

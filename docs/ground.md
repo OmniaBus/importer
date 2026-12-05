@@ -1,8 +1,10 @@
-# Constrained ground pilot (`ground.bin`, ADR 0018 stage 2)
+# Constrained ground (`ground.bin`, ADR 0018)
 
-Status: **pilot, off by default.** `RegionConfig.ground_tiles` lists the tiles that get the part;
-the regular output is unchanged otherwise. This page is the importer's design note and the
-proposed game contract (`contract/ground-mesh`, owned by the game side once accepted).
+Status: **stage 3, on by default.** `build-region` writes the part for every tile of a region
+(`RegionConfig.ground`; `--no-ground` leaves it out, `--ground-tile` / `ground_tiles` = only these
+tiles, as the stage-2 pilot did). The tile edges are decided once for both tiles along them (see
+"Tile edges"), so neighbouring tiles meet exactly. This page is the importer's design note and
+the game contract (`contract/ground-mesh`, `contract/ground-rollout`).
 
 ## What the importer decides
 
@@ -28,18 +30,60 @@ Every face has a class:
   surface areas (later paint wins, as in surface.bin; a grass paint makes ground again) > ground.
 - Only layer-0 ground enters: road/sidewalk parts on bridges and in tunnels are left out (decks
   and tubes stay with STRUCTURES).
-- **Pilot limitation (one ground tile among regular ones):** road/sidewalk triangles go to the
-  tile that holds their centre, so a few reach past the quad. Next to a tile without the part
-  the ground stops at the quad: the pilot tile's overhangs are not drawn (a strip of the
-  neighbour's carved terrain shows) and the neighbour's overhangs into the pilot quad lie on the
-  ground road (same plane, z-fighting). The importer reports them as `seam_faces`. Once every
-  tile carries the part (stage 3), tile edges are shared breaklines and this goes away.
+- **Tile edges:** every tile's arrangement ends at its tile edges, whose vertices and heights are
+  decided with the neighbour tile (next section): both tiles carry the same vertex sequence
+  there, with explicit heights, so the ground of the two tiles meets without a gap or a step.
+  (The road/sidewalk *meshes* of meshes.glb still go to the tile that holds a triangle's centre,
+  for games without the part.) Only with `ground_tiles` (some tiles without the part) a ground
+  tile still meets regular neighbours: its owned road faces reaching past the quad are reported
+  as `seam_faces` (the stage-2 pilot limitation: overhangs not drawn, z-fighting on the other side).
 - **Chunks:** faces never cross the lines x, z = k · 256 m of the tile frame, so the game can
   mesh chunk by chunk; chunk and tile edges are breaklines whose vertices both sides share.
 - **Simplification:** decided outlines are simplified to 2 cm and re-split to ≤ 5 m edges (their
   heights are linear in between); area outlines to 25 cm.
 - All coordinates and heights are snapped to the **millimetre lattice** (OverlayNG snap rounding);
   shared edges have identical vertices (the arrangement is noded once).
+
+## Tile edges (stage 3)
+
+`ground_seams` decides every tile edge of the region once, for both tiles along it (rule 2–4 of
+`contract/ground-rollout`):
+
+- **Where:** an edge runs between two geodetic tile corners. Its points are geodetic (lon/lat on
+  the Web-Mercator edge, linear in lon/lat, and an ellipsoidal height): the same 3D points for
+  every tile, independent of any frame (so tiles of different builds would meet too). Each tile
+  transforms them into its own frame and snaps x, z (and the heights) to the millimetre lattice.
+  At terrain height the shared edge therefore leans a few centimetres off the tile's straight
+  quad (`tile.json` `corners`, at ellipsoidal height 0; ~4 cm at 300 m) and follows the bulge of
+  the constant-latitude edges — intended: that is where the two tiles coincide. The game finds a
+  tile edge as an edge used by exactly one face (within 0.5 m of the corner lines).
+- **Points:** the edge split evenly into pieces of at most 3 heightfield spacings (≤ 4.8 m at
+  z14; the smaller spacing of the two tiles), plus every crossing of a face outline (decided
+  footprints, areas, holes) or chunk line of *either* tile with the edge, each computed in that
+  tile's frame on the edge at terrain height. Points closer than 5 mm merge: a corner wins over a
+  crossing, a crossing over a split point, crossings become their mean. The outline crossings of
+  a tile are noded a millimetre or so off their merged point; the arrangement moves every vertex
+  it has on the edge onto the nearest edge point (within 5 cm) and inserts the edge points a face
+  passes along the edge, so the edge points are a tile's only vertices there and each face ring
+  along the edge carries all of them. Corners are decided once over all (up to four) tiles.
+- **Heights (explicit, never `HEIGHTFIELD`):** per point the terrain height = the mean of both
+  tiles' final heightfields (bilinear, where the geodetic vertical meets them), and per decided
+  class that touches the point (within 5 mm of its footprint in either tile) that class's surface
+  height (the mean over the tiles it touches; the same road triangles, so they agree). A face of
+  a decided class carries its class's height there, any other face the topmost decided height
+  (as `pinned` inside the tile), else the terrain height. A kerb that crosses the tile edge
+  keeps its step: road and sidewalk faces carry their own heights at the shared vertex.
+- **Region border:** edges with one tile follow the same rules with that tile alone.
+- **Game rule (contract rule 5):** an edge of one face whose two vertices both carry explicit
+  heights is linear between them: not split at grid lines, kept at every LOD, no skirt when the
+  neighbour has the part. The reference mesher does the same (it still cuts such an edge at the
+  grid lines, but the cut points take the linear height: the same surface).
+- **Conform pass:** with a ground neighbour on every side (every tile of the region carries the
+  part) the outermost heightfield rows and columns are conformed too.
+
+`tools/ground_seams.py <region>` checks the edges: per shared edge equal vertex counts and the
+largest 3D distance between matching vertices (expect ≤ 1.5 mm), and per tile the reference
+mesh's cracks and non-manifold edges (expect 0).
 
 ## The heightfield on a ground tile (conform pass)
 
@@ -60,14 +104,16 @@ nearest outline point, i.e. the pinned height there; d = the distance to it):
   there; it keeps games without `ground.bin` working away from the edges).
 - Samples outside the footprints that a later carve changed (water bed, rail bed, tunnel
   cuttings, under decks) keep it (the edge samples inside take the surface height regardless), and
-  the outermost rows and columns (shared with the neighbour tiles) stay as carved. The decks
-  carve runs once more afterwards, so a bank never reaches into a bridge deck.
-- **Pilot seam limitation:** keeping the outermost rows and columns as carved keeps the terrain
-  continuous with a regular neighbour, but where a road or path crosses the tile quad the
-  ground.bin terrain within one cell (~1.6 m) of the quad still dips toward the carve; and a path
-  crossing the quad is draped on the conformed terrain on the ground tile but on the carved one
-  on the neighbour, so its ribbon can step by up to ~0.25 m at the seam. Both go away in stage 3,
-  when every tile carries the part and runs the pass.
+  the outermost rows and columns (beyond the quad, shared with the neighbour tiles) stay as
+  carved unless every tile of the region carries the part (stage 3: then they conform too). The
+  decks carve runs once more afterwards, so a bank never reaches into a bridge deck.
+- **At the tile edges** the heights are the explicit ones decided with the neighbour ("Tile
+  edges"); next to them the terrain faces follow each tile's own conformed heightfield. A path
+  crossing a tile edge is draped on each tile's conformed terrain, which agree up to the
+  quantisation and the conform of each frame; at the edge itself both tiles carry the mean.
+  With `ground_tiles` next to a regular tile (pilot): within one cell (~1.6 m) of the quad the
+  terrain still dips toward the carve where a road crosses, and a path ribbon can step by up to
+  ~0.25 m at the seam.
 - **Paths** are draped once, onto the terrain conformed to the roads and sidewalks, and the
   terrain is then conformed to all decided edges including the paths (draping again would lift
   them by their lift again). Their meshes.glb ribbons and `ground.bin` faces use those heights.
@@ -80,7 +126,7 @@ nearest outline point, i.e. the pinned height there; d = the distance to it):
 
 **Fallback:** a game without `ground.bin` draws the conformed heightfield under today's road
 meshes: near the road edges the terrain reaches the road surface and pokes through in places.
-Accepted for the pilot (not released); stage 3 makes `ground.bin` the only ground.
+Accepted: stage 3 makes `ground.bin` the ground (`--no-ground` builds the old output).
 
 `tools/ground_pilot_metrics.py` reports `edge`: the heightfield (bilinear) at the pinned terrain
 ring vertices minus their pinned heights (per decided class), and along the decided outlines the
@@ -132,7 +178,8 @@ sidewalk, path), or trailing bytes (`GroundPart.decode` does).
      two pinned vertices, e.g. a chunk line from one road to the next) follow the terrain
      instead of a straight chord. Both faces along the edge split it at the same points. Edges
      shared with a decided face are linear between their ends (the decided face's surface), as
-     in the reference mesher.
+     in the reference mesher; so are tile edges (an edge of one face) with explicit heights at
+     both ends — the stage-3 tile edges (see "Tile edges").
 2. Where two faces meet with different heights at a shared vertex, a **vertical wall** closes the
    step along that shared edge (kerbs; path ends at a road), facing the lower side, kerb material.
 3. Faces of class `hole` are not meshed (portal openings; the tunnel tube comes from
@@ -166,4 +213,7 @@ today's game already draws and collides with (`roads_ground_*`, `sidewalks_groun
 `kerbs_ground_*`, `terrain_ground_*`) instead of its road/sidewalk/kerb nodes, and sinks the
 tile's heightfield by 3 m under it — so the pilot can be looked at without game changes.
 
-`tools/ground_pilot_metrics.py <region> <z/x/y>` compares a tile against today's output.
+The regular build does not run the reference mesher (only `--ground-preview` does);
+`tools/ground_pilot_metrics.py <region> <z/x/y>` compares a tile against today's output (build
+the region once more with `--no-ground` for the comparison), `tools/ground_seams.py <region>`
+checks the tile edges.
