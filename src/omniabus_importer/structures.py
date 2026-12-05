@@ -1129,7 +1129,7 @@ def _touch_runs(decks: list[Deck]) -> dict[int, list[list]]:
 def _cut(d: Deck, runs: list[list] | None) -> list[Deck]:
     """The pieces of deck `d` for its runs (`_touch_runs`); each piece keeps the supports laid
     out on the whole deck within it (stations from the piece start)."""
-    if not runs:
+    if not runs or d.structure == TIED_ARCH:  # one arch over the whole span: never cut
         return [d]
     s = arclength(d.pts)
     longest = max(range(len(runs)), key=lambda q: s[runs[q][1]] - s[runs[q][0]])
@@ -1140,7 +1140,10 @@ def _cut(d: Deck, runs: list[list] | None) -> list[Deck]:
         last = q == len(runs) - 1
         sup = [replace(u, station=u.station - a) for u in d.supports
                if a <= u.station < b or (last and u.station >= a)]
-        out.append(replace(d, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
+        structure, sup_h = d.structure, d.super_height
+        if structure in (CABLE_STAYED, SUSPENSION) and not any(u.kind == PYLON for u in sup):
+            structure, sup_h = BEAM, 0.0  # the approach spans of the long-span deck
+        out.append(replace(d, structure=structure, super_height=sup_h, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
                            depth=d.depth[sl], room=None if d.room is None else d.room[sl],
                            open_start=d.open_start if q == 0 else True, open_end=d.open_end if last else True,
                            parapet_left=P_NONE if left else d.parapet_left,

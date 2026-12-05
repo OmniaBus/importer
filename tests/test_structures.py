@@ -823,3 +823,31 @@ def test_stacking_conflicts_over_a_rail_deck_count_from_the_rail():
     decks = st.build_decks([rail, road], [], st.Clearance(), _flat(0.0))
     got = st.stacking_conflicts(decks)
     assert [(c.upper, c.lower) for c in got] == [(2, 1)], "only 0.3 m less the track over the rail"
+
+
+def test_a_tunnel_starting_at_a_bridge_is_not_dropped():
+    # Bridge over a ditch straight into a tunnel under a hill (they share node 3).
+    h = np.zeros((140, 140), np.float32)
+    h[:, 70:110] = 14.0  # the hill over x = 0..80
+    h[:, 30:50] = -4.0  # the ditch under the bridge, x = -80..-40
+    t = Terrain(h, 2.0, -140.0, -140.0)
+    ways = [NetWay(1, [1, 2], np.array([[-130.0, 0.0], [-90.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-90.0, 0.0], [-10.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[-10.0, 0.0], [90.0, 0.0]]), 4.0, False, True, -1),
+            NetWay(4, [4, 5], np.array([[90.0, 0.0], [130.0, 0.0]]), 4.0, False)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    assert net.dropped == set()
+    _, ty = net.profile(ways[2])
+    assert ty.max() < 14.0 - st.TUBE_HEIGHT[st.ROAD], "the tube stays under the hill"
+    _, by = net.profile(ways[1])
+    assert by.max() < 3.0, "the bridge does not climb onto a tube left at the terrain"
+
+
+def test_cut_pieces_of_a_cable_stayed_deck_keep_one_pylon_deck():
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 30.0, tags={"bridge:structure": "cable-stayed"})
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 30.0, half=2.5)
+    pieces = [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+    assert len(pieces) >= 2
+    stayed = [d for d in pieces if d.structure == st.CABLE_STAYED]
+    assert len(stayed) == 1 and any(u.kind == st.PYLON for u in stayed[0].supports)
+    assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not stayed[0])
