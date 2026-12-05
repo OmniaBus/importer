@@ -665,3 +665,17 @@ def test_conform_opens_the_east_column_only_toward_an_east_neighbour():
     changed = terrain.h != dem
     assert changed[:, -1].any()  # east (last column = max x) conforms toward the neighbour
     assert not changed[:, 0].any() and not changed[0].any() and not changed[-1].any()
+
+
+def test_spikes_left_by_snapping_are_dropped():
+    ring = np.array([[0, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
+    b = gm.TileBoundary(ring, np.zeros(4, np.int64), {})
+    # A face whose ring runs out to an interior tip and back to the same edge point.
+    spiky = np.array([[0, 0], [5000, 0], [5000, 3000], [5000, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
+    out = gm._drop_spikes([(1, [spiky])], b)
+    assert out[0][1][0].tolist() == [[0, 0], [5000, 0], [10000, 0], [10000, 10000], [0, 10000]]
+    assert b.stats["spikes"] == 1
+    # A tip another face uses stays (dropping it would leave that face a T-junction).
+    other = np.array([[5000, 3000], [6000, 3000], [6000, 4000]], np.int64)
+    kept = gm._drop_spikes([(1, [spiky]), (0, [other])], b)
+    assert len(kept[0][1][0]) == len(spiky)
