@@ -82,7 +82,17 @@ def test_build_region_ground_pilot_options(town, flat_dem, tmp_path, capsys):
     rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
                "--out", str(out), "--zoom", "17", "--buffer-tiles", "0", "--ground-tile", pilot, "--ground-preview"])
     assert rc == 0
-    assert "ground.bin" in json.loads((out / "manifest.json").read_text())["tiles"][pilot]["parts"]
+    tiles = json.loads((out / "manifest.json").read_text())["tiles"]
+    assert "ground.bin" in tiles[pilot]["parts"]
+    assert all("ground.bin" not in t["parts"] for k, t in tiles.items() if k != pilot)  # only that tile
+    nog = tmp_path / "nog"
+    rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
+               "--out", str(nog), "--zoom", "17", "--buffer-tiles", "0", "--no-ground"])
+    assert rc == 0
+    assert all("ground.bin" not in t["parts"] for t in json.loads((nog / "manifest.json").read_text())["tiles"].values())
+    rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
+               "--out", str(nog), "--zoom", "17", "--buffer-tiles", "0", "--no-ground", "--ground-tile", pilot])
+    assert rc == 2 and "ground_tiles needs ground" in capsys.readouterr().err
     rc = main(["build-region", "--pbf", town, "--dem", flat_dem, "--geoid-constant", "48", "--ref", "99", "--id", "g",
                "--out", str(out), "--zoom", "17", "--buffer-tiles", "0", "--ground-tile", "17/1/1"])
     assert rc == 2 and "ground_tiles must be tiles of the region" in capsys.readouterr().err

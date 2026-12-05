@@ -3,28 +3,9 @@ bridge, a culvert under the main road and a road tunnel through a hill (syntheti
 
 import numpy as np
 import pytest
-import rasterio
-from rasterio.transform import from_origin
 
 from omniabus_importer import structures as st
 from conftest import LAT0, LON0, RegionView, build_town_region, make_town, read_meta, read_part
-
-
-@pytest.fixture
-def hill_dem(tmp_path) -> str:
-    """The gentle slope of the town DEM plus a 30 m hill around (0, 200) m (town metres)."""
-    path = tmp_path / "hill.tif"
-    n, px = 400, 0.0001
-    x0, y1 = LON0 - 0.02, LAT0 + 0.02
-    lon = x0 + (np.arange(n) + 0.5) * px
-    lat = y1 - (np.arange(n) + 0.5) * px
-    dx = (lon[None, :] - LON0) * 74_100.0
-    dy = (lat[:, None] - LAT0) * 111_200.0
-    data = 300.0 + np.arange(n, dtype=np.float32)[None, :] * 0.01 + 30.0 * np.exp(-((dx / 90.0) ** 2 + ((dy - 200.0) / 60.0) ** 2))
-    with rasterio.open(path, "w", driver="GTiff", width=n, height=n, count=1, dtype="float32", crs="EPSG:4326",
-                       transform=from_origin(x0, y1, px, px), nodata=-9999.0) as ds:
-        ds.write(data.astype(np.float32), 1)
-    return str(path)
 
 
 def _scene(b):
@@ -220,12 +201,27 @@ def test_ground_pilot_leaves_bridges_and_tunnels_to_structures(osm, tmp_path, hi
                 continue
             for r, hh in zip(f.rings, f.heights):
                 for (x, z), y in zip(part.xz[r] * gm.QUANT, hh * gm.QUANT):
-                    worst = max(worst, abs(y - bilinear_inside(h, meta["terrain"], x, z)))
+                    d = abs(y - bilinear_inside(h, meta["terrain"], x, z))
+                    if d > worst:
+                        worst, at = d, (key, x, z, y)
         names = trimesh.load(trimesh.util.wrap_as_stream(read_part(out, key, "meshes.glb")), file_type="glb").geometry
         elevated += sum(n.startswith("roads_elevated_") for n in names)
         # Every road face of the tile is either ground (replaced by the ground mesh) or elevated.
         assert not any(n.startswith("roads_") and n.split("_")[1] not in ("elevated", "ground") for n in names)
-    assert worst < 1.5, "a bridge deck or tunnel road leaked into the ground"
+    assert worst < 1.5, ("a bridge deck or tunnel road leaked into the ground", at)
+    # The main road over the culvert (the stream at x = 40 is carved under it) stays ground: no
+    # hole and no gap under the lanes.
+    from shapely.geometry import Point
+    from omniabus_importer.grid import TileId
+    lon, lat = LON0 + 40 / 74_100.0, LAT0
+    for dz in (-2.0, 0.0, 2.0):
+        found = []
+        for key in man["tiles"]:
+            t = TileId.parse(key)
+            p = t.frame().to_godot(lon, lat + dz / 111_200.0, 350.0)
+            part = gm.GroundPart.decode(read_part(out, key, "ground.bin"))
+            found += [gm.CLASSES[f.cls] for f in part.faces if part.polygon(f).buffer(0.005).contains(Point(p[0], p[2]))]
+        assert found == ["road"], (dz, found)
     assert holes > 0, "the tunnel portals are holes of the ground"
     assert elevated > 0, "the preview keeps the bridge surfaces"
 

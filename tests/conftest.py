@@ -302,3 +302,20 @@ def flat_dem(tmp_path) -> str:
                        crs="EPSG:4326", transform=from_origin(x0, y1, px, px), nodata=-9999.0) as ds:
         ds.write(data, 1)
     return str(path)
+
+
+@pytest.fixture
+def hill_dem(tmp_path) -> str:
+    """The gentle slope of the town DEM plus a 30 m hill around (0, 200) m (town metres)."""
+    path = tmp_path / "hill.tif"
+    n, px = 400, 0.0001
+    x0, y1 = LON0 - 0.02, LAT0 + 0.02
+    lon = x0 + (np.arange(n) + 0.5) * px
+    lat = y1 - (np.arange(n) + 0.5) * px
+    dx = (lon[None, :] - LON0) * 74_100.0
+    dy = (lat[:, None] - LAT0) * 111_200.0
+    data = 300.0 + np.arange(n, dtype=np.float32)[None, :] * 0.01 + 30.0 * np.exp(-((dx / 90.0) ** 2 + ((dy - 200.0) / 60.0) ** 2))
+    with rasterio.open(path, "w", driver="GTiff", width=n, height=n, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(x0, y1, px, px), nodata=-9999.0) as ds:
+        ds.write(data.astype(np.float32), 1)
+    return str(path)
