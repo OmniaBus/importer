@@ -227,6 +227,12 @@ def test_region_default_grounds_every_tile_and_the_tile_edges_meet(town, hill_de
     assert report["max_delta"] <= 1.5e-3
     # The main road crosses tile edges: decided heights on both sides, a crossing in the sequence.
     assert max(min(e["counts"]) for e in report["edges"]) > 2
+    # Edges decided with a neighbour tile are flagged; the region border is not.
+    from omniabus_importer.ground_seams import edges_of
+    for key in parts:
+        flags = read_meta(out, str(key))["ground"]["shared_edges"]
+        assert flags == [any(e in edges_of(o) for o in parts if o != key) for e in edges_of(key)]
+    assert any(not all(read_meta(out, str(k))["ground"]["shared_edges"]) for k in parts)
     for key, part in parts.items():
         terrain = tile_terrain(out, str(key))
         step = 3
