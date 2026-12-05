@@ -295,7 +295,9 @@ class RoadNetwork:
 
     def _arm_lengths(self, wis: list[int]) -> dict[int, float]:
         """Way index -> length of the run of ways it belongs to, joined end to end where exactly
-        two of them meet (as structures._chains cuts decks at junction nodes)."""
+        two of them meet (as structures._chains cuts decks at junction nodes). Only drivable
+        ways are seen here: where a path or track also meets at a node, _chains cuts the deck
+        there and this run is longer, so the depth (and the floor) errs on the high side."""
         ends: dict[int, list[int]] = {}
         for wi in wis:
             for n in (self.ways[wi].nodes[0], self.ways[wi].nodes[-1]):

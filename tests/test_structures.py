@@ -589,3 +589,11 @@ def test_mapped_piers_set_the_pier_stations():
     spacing = min(300.0 / 3.5, st.MAX_LONG_SPAN)  # a long bridge: 3-4 spans
     assert 50 in [round(x) for x in stations] and len(stations) >= 3
     assert max(np.diff([0.0] + stations + [300.0])) <= 2.5 * spacing
+
+
+def test_a_partly_mapped_long_bridge_gets_no_overlong_span():
+    piers = np.array([[100.0, 0.0], [300.0, 0.0]])
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [600, 0]], 20.0)], [], st.Clearance(), _flat(0.0), piers)[0]
+    stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
+    assert {100, 300} <= {round(x) for x in stations}
+    assert max(np.diff([0.0] + stations + [600.0])) <= st.MAPPED_MAX_SPAN + 1e-6

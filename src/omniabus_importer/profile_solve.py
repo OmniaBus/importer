@@ -512,6 +512,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         crow = np.nonzero(is_curv)[0]
         pinned = np.zeros(n, bool)  # points the terrain holds: no further smoothing push there
         u = np.zeros(ncol)
+        used = mult[frow].copy()
         for _ in range(ITERATIONS + (FLOOR_ITERATIONS if len(fpts) else 0)):
             wt = w0 * mult
             normal = (a_mat.T @ sp.diags(wt) @ a_mat).tocsc()
@@ -530,6 +531,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             over &= ~pinned[cmid]
             if not over.any() and not out.any() and not far.any() and not below.any() and not lifted.any():
                 break
+            used = mult[frow].copy()  # the floor weights the last solve had
             mult[frow[below]] = np.maximum(mult[frow[below]] * 10.0, FLOOR_START_MULT)
             mult[frow[lifted]] = 0.0
             rc = crow[over]
@@ -540,7 +542,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         else:
             # Out of rounds with floors still not held: one more solve with them at full weight,
             # so the final lift onto them below is millimetres, not a kink.
-            short = (val[frow] < -FLOOR_TOLERANCE) & (mult[frow] < FLOOR_MAX_MULT) if len(frow) else np.zeros(0, bool)
+            short = (val[frow] < -FLOOR_TOLERANCE) & (used < FLOOR_MAX_MULT) if len(frow) else np.zeros(0, bool)
             if short.any():
                 mult[frow[short]] = FLOOR_MAX_MULT
                 wt = w0 * mult
