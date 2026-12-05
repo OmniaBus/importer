@@ -417,7 +417,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
                     continue
                 triples.setdefault(min(ra, rb), []).append((pa, i, pb, la, lb))
 
-    levels = _level_ties(ways, deck, tube, slots, along, pos, rank, share)
+    levels = _level_ties(ways, deck, tube, slots, along, pos, rank, share, srank)
 
     # --- rank by rank ---------------------------------------------------------------------
     known = np.full(n, np.nan)
@@ -585,11 +585,11 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     return heights, planes, np.where(steep | ~has_data, np.nan, known - z)
 
 
-def _level_ties(ways, deck, tube, slots, along, pos, rank, share) -> dict[int, list]:
+def _level_ties(ways, deck, tube, slots, along, pos, rank, share, srank) -> dict[int, list]:
     """Rows holding two bridge decks level across where they run side by side near the node
     they share (a ramp merging onto or diverging from a deck): (point, a, b, t, weight) with
     the point's height = the other deck's between its support points a and b (at t), grouped by
-    the lowest rank involved (solved last, when the other side is known)."""
+    the lowest point rank (srank) of the three (solved last, when the others are known)."""
     at_node: dict[int, list[tuple[int, int]]] = {}  # support slot -> (way, end index)
     for wi, w in enumerate(ways):
         if deck[wi] and not tube[wi] and len(slots[wi]) > 1:
@@ -622,7 +622,7 @@ def _level_ties(ways, deck, tube, slots, along, pos, rank, share) -> dict[int, l
                         b = _deck_arm(slots, along, ends, wb, kb, sb, LEVEL_REACH)
                         if a is not None and b is not None:
                             touch = ways[wa].half_width + ways[wb].half_width + 0.5
-                            _tie_arm(out, pos, share, rank, a, b, touch)
+                            _tie_arm(out, pos, share, srank, a, b, touch)
     return out
 
 
@@ -648,17 +648,16 @@ def _deck_arm(slots, along, ends, wi, k, step, reach):
     return out, used
 
 
-def _tie_arm(out, pos, share, rank, a, b, touch) -> None:
+def _tie_arm(out, pos, share, srank, a, b, touch) -> None:
     """Tie the points of arm b (after the node) to the line of arm a while the two run side by
     side (they must leave the node within LEVEL_COS of each other)."""
-    (sa_, wa_), (sb_, wb_) = a, b
+    (sa_, _), (sb_, _) = a, b
     da, db = pos[sa_[1]] - pos[sa_[0]], pos[sb_[1]] - pos[sb_[0]]
     la, lb = float(np.linalg.norm(da)), float(np.linalg.norm(db))
     if la < 1e-6 or lb < 1e-6 or (da @ db) / (la * lb) < LEVEL_COS:
         return
     line = pos[np.array(sa_)]
     seg = line[1:] - line[:-1]
-    r = min(rank[w] for w in wa_ + wb_)  # every point involved is known or solved at this rank
     for slot in sb_[1:]:
         p = pos[slot]
         t = np.clip(np.einsum("ij,ij->i", p - line[:-1], seg) / np.maximum(np.einsum("ij,ij->i", seg, seg), 1e-12), 0, 1)
@@ -666,6 +665,7 @@ def _tie_arm(out, pos, share, rank, a, b, touch) -> None:
         m = int(np.argmin(d))
         if d[m] > touch:
             break  # the arms have parted
+        r = int(min(srank[slot], srank[sa_[m]], srank[sa_[m + 1]]))  # the others are known by then
         out.setdefault(r, []).append((slot, sa_[m], sa_[m + 1], float(t[m]), LEVEL_WEIGHT * float(share[slot])))
 
 

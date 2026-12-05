@@ -971,3 +971,20 @@ def test_merging_decks_stay_level_across_split_osm_ways(split):
     assert len(side) > 5
     step = [abs(ly[k] - np.interp(lp[k, 0], mp[:, 0], my)) for k in side]
     assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"
+
+
+def test_merge_ties_near_the_node_survive_a_lower_class_far_piece():
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    main = NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)
+    far = NetWay(5, [7, 8, 30], np.array([[-90.0, 45.0], [-40.0, 9.0], [-20.0, 4.5]]), 3.0, True, layer=1, rank=5)
+    near = NetWay(51, [30, 3], np.array([[-20.0, 4.5], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9), main,
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=5), far, near]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp, my = net.profile(main)
+    lp, ly = net.profile(near)
+    step = [abs(ly[k] - np.interp(lp[k, 0], mp[:, 0], my)) for k in range(len(lp))]
+    assert max(step) < 0.02, f"step {max(step):.3f} m next to the node"
