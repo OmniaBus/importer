@@ -15,10 +15,11 @@ tile's quad (`tile.json` corners, at ellipsoidal height 0) — that is what make
   point, a corner over everything).
 - Heights (ellipsoidal, then each tile frame's y): the terrain height = the mean of both tiles'
   final heightfields there; per decided class touching the point (in either tile), that class's
-  surface height (the mean over the tiles it touches). A face carries its class's height, a terrain
-  face (or a decided face whose class does not touch) the topmost decided one, else the terrain.
+  surface height (the mean over the tiles it touches). Every face carries one height at an edge
+  point: the topmost decided one there, else the terrain (ground_mesh.TileBoundary.heights).
 - Corners are shared by up to four tiles and decided once over all of them.
-- Edges on the region border (one tile) follow the same rules with that tile alone.
+- Edges on the region border (one tile) follow the same rules with that tile alone; they are not
+  decided with whatever tile lies beyond (`shared_edges`).
 """
 
 from __future__ import annotations
@@ -225,6 +226,12 @@ def decide_edges(sides: dict[TileId, TileSide], h_ref: float) -> dict[EdgeKey, E
             decided[cls] = d
         out[key] = Edge(lon, lat, terrain, decided)
     return out
+
+
+def shared_edges(tile: TileId, tiles) -> list[bool]:
+    """Which of the tile's edges (edges_of order) were decided with a neighbour tile of `tiles`."""
+    others = {e for t in tiles if t != tile for e in edges_of(t)}
+    return [e in others for e in edges_of(tile)]
 
 
 def tile_boundary(tile: TileId, frame: EnuFrame, edges: dict[EdgeKey, Edge]) -> gm.TileBoundary:

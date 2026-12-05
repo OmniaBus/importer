@@ -2156,7 +2156,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                   f"{ground_mesh.MAX_RAW_SIZE} the game accepts")
             meta["ground"] = {"encoding": ground_mesh.ENCODING, "classes": list(ground_mesh.CLASSES),
                               "chunk": ground_mesh.CHUNK, "faces": len(ground.part.faces),
-                              "vertices": len(ground.part.xz), "preview": cfg.ground_preview}
+                              "vertices": len(ground.part.xz), "preview": cfg.ground_preview,
+                              # Edges NW-NE, NE-SE, SE-SW, SW-NW decided with the neighbour tile
+                              # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
+                              "shared_edges": ground_seams.shared_edges(t.id, grounded)}
+            for k in ("unmatched", "invalid_faces"):
+                totals[f"ground_{k}"] = totals.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
             "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),
@@ -2225,4 +2230,5 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             "water_areas": totals["water_areas"], "water_lines": totals["water_lines"],
             "decks": totals["decks"], "tunnels": totals["tunnels"],
             "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles),
-            **{k: v for k, v in totals.items() if k.startswith("rail_")}}
+            # Ground arrangement warnings (docs/ground.md): expected 0.
+            **{k: v for k, v in totals.items() if k.startswith(("rail_", "ground_"))}}

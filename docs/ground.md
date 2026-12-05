@@ -55,7 +55,7 @@ Every face has a class:
 
 - **Where:** an edge runs between two geodetic tile corners. Its points are geodetic (lon/lat on
   the Web-Mercator edge, linear in lon/lat, and an ellipsoidal height): the same 3D points for
-  every tile, independent of any frame (so tiles of different builds would meet too). Each tile
+  every tile, independent of any frame. Each tile
   transforms them into its own frame and snaps x, z (and the heights) to the millimetre lattice.
   At terrain height the shared edge therefore leans a few centimetres off the tile's straight
   quad (`tile.json` `corners`, at ellipsoidal height 0; ~4 cm at 300 m) and follows the bulge of
@@ -80,7 +80,12 @@ Every face has a class:
   height per point the surfaces still meet.) A kerb crossing a tile edge therefore has no step
   right at the edge: the road face rises to the kerb top at that one point (a wall inside the
   tile still closes the step up to there).
-- **Region border:** edges with one tile follow the same rules with that tile alone.
+- **Region border:** edges with one tile follow the same rules with that tile alone. Such an edge
+  was not decided with the tile beyond it: a tile of another build (another region, an on-demand
+  tile) places its points at the same lon/lat but splits, crosses and heights it on its own data,
+  so the two need not match. `tile.json` `ground.shared_edges` (four booleans, edges NW–NE, NE–SE,
+  SE–SW, SW–NW) tells which edges were decided with the neighbour tile; on the others the game
+  keeps its skirt.
 - **Game rule (contract rule 5):** an edge of one face whose two vertices both carry explicit
   heights is linear between them: not split at grid lines, kept at every LOD, no skirt when the
   neighbour has the part. The reference mesher does the same (it still cuts such an edge at the
