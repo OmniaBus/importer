@@ -530,6 +530,7 @@ class Deck:
     group: int = 0  # man_made=bridge outline it belongs to (0: none)
     room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
     pier_at: list[float] | None = None  # stations for piers (mapped, or the outline's main deck's); gaps get generated ones
+    pier_mapped: bool = False  # pier_at comes from mapped bridge:support=pier nodes
 
     @property
     def length(self) -> float:
@@ -829,7 +830,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         m = main.get(d.group) if d.group else None
         mapped = _mapped_piers(d, piers)
         if mapped:
-            d.pier_at = mapped
+            d.pier_at, d.pier_mapped = mapped, True
         elif m is not None:
             dl = LineString(d.pts)
             d.pier_at = sorted(float(dl.project(shapely.Point(u.x, u.z))) for u in m.supports
@@ -1039,8 +1040,11 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
     big = L > 150.0
     anchors = sorted(t for t in (d.pier_at or []) if 5.0 <= t <= L - 5.0)
     targets = list(anchors)
-    for a, b in zip([0.0] + anchors, anchors + [L]):  # spans without a given pier get generated ones
-        if b - a >= 1.3 * spacing:
+    # Spans without a given pier get generated ones: mapped piers are trusted (only a span no
+    # bridge of this type has is filled), inherited ones only cover the main deck's length.
+    fill = (2.5 if d.pier_mapped else 1.3) * spacing
+    for a, b in zip([0.0] + anchors, anchors + [L]):
+        if b - a >= fill:
             m = int(math.ceil((b - a) / spacing)) - 1
             targets += [a + (b - a) * k / (m + 1) for k in range(1, m + 1)]
     targets.sort()

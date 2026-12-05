@@ -540,7 +540,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         else:
             # Out of rounds with floors still not held: one more solve with them at full weight,
             # so the final lift onto them below is millimetres, not a kink.
-            short = val[frow] < -FLOOR_TOLERANCE if len(frow) else np.zeros(0, bool)
+            short = (val[frow] < -FLOOR_TOLERANCE) & (mult[frow] < FLOOR_MAX_MULT) if len(frow) else np.zeros(0, bool)
             if short.any():
                 mult[frow[short]] = FLOOR_MAX_MULT
                 wt = w0 * mult

@@ -340,5 +340,24 @@ def test_a_deck_with_a_ramp_joining_it_is_continuous_and_clears_the_road_below()
         assert np.abs(np.diff(y)).max() < 0.6, f"no step on deck way {w.way_id}"
     pts, y = net.profile(ways[1])
     at = np.argmin(np.abs(pts[:, 0]))
-    length = sum(float(st.arclength(w.sxz)[-1]) for w in ways[1:4])
-    assert y[at] - st.deck_depth(st.BEAM, st.ROAD, length) - (-4.0) >= 4.5 - 0.05
+    # Deck pieces end at the junction node: this arm is 90 m long.
+    assert y[at] - st.deck_depth(st.BEAM, st.ROAD, 90.0) - (-4.0) >= 4.5 - 0.05
+
+
+def test_an_overpass_ramp_never_lifts_a_tunnel_portal():
+    """The ramps an overpass raises stop at a tunnel portal: the tube is fixed in the ground
+    (lifting the road at the portal made steep ramps against the fixed tube)."""
+    from omniabus_importer import structures as st
+    t = _terrain(lambda x, z: 0.0 * x)
+    c = st.Clearance()
+    c.add(np.array([[0.0, -150.0], [0.0, 150.0]]), np.array([0.1, 0.1]), 7.0, 4.5, 0, ramp=True)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-60.0, 0.0]]), 4.0, False, True, -1, rank=PRIMARY.rank),
+            NetWay(2, [2, 3], np.array([[-60.0, 0.0], [-26.0, 0.0]]), 4.0, False, rank=PRIMARY.rank),
+            NetWay(3, [3, 4], np.array([[-26.0, 0.0], [26.0, 0.0]]), 4.0, True, layer=1, rank=PRIMARY.rank),
+            NetWay(4, [4, 5], np.array([[26.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=PRIMARY.rank),
+            NetWay(9, [8, 1], np.array([[-199.0, 0.0], [-190.0, 0.0]]), 4.0, False, rank=PRIMARY.rank)]
+    net = RoadNetwork(ways, t, 0.1, c)
+    portal = ways[1].sid[0]
+    assert abs(net.height[portal] - 0.1) < 0.3, "the portal stays where the tube is"
+    y = [net.height[s] for s in ways[1].sid]
+    assert max(y) > 1.0, "the ramp is still raised towards the deck"

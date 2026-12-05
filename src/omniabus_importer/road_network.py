@@ -120,6 +120,8 @@ class RoadNetwork:
         # every deck meets its approaches with a continuous grade.
         fixed = {s: y for s, y in h.items() if s not in self._floor and s not in self._free
                  and (s not in self.ground or abs(y - first[s]) > 1e-6)}
+        # Tunnel portals stay where their tube starts (the tube profile was run from them).
+        fixed.update({s: h[s] for s in self.ground if s in h and self._at_portal(s) and s not in self._floor})
         if fixed or self._floor:
             solved, self.planes, self.deviation = solve_profiles(
                 self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
@@ -230,11 +232,10 @@ class RoadNetwork:
             return
         nodes = [n for wi in wis for n in self.ways[wi].nodes]
         g = st.MAX_GRADE[st.ROAD]
-        # One girder depth for the whole deck (as build_decks gives it), from its total length.
-        length = sum(float(st.arclength(self.ways[wi].sxz)[-1]) for wi in wis)
-        depth = st.deck_depth(st.BEAM, st.ROAD, length)
-        for wi in wis:
+        for wi, length in self._arm_lengths(wis).items():
             w = self.ways[wi]
+            # The girder depth build_decks gives this arm: deck pieces end at junction nodes.
+            depth = st.deck_depth(st.BEAM, st.ROAD, length)
             req = self.clearance.required(w.sxz, w.half_width, layer, nodes) + depth
             for k, s in enumerate(w.sid):
                 if s not in cset or not np.isfinite(req[k]):
@@ -291,6 +292,32 @@ class RoadNetwork:
                     changed.add(n)
                     todo.append(n)
         return changed
+
+    def _arm_lengths(self, wis: list[int]) -> dict[int, float]:
+        """Way index -> length of the run of ways it belongs to, joined end to end where exactly
+        two of them meet (as structures._chains cuts decks at junction nodes)."""
+        ends: dict[int, list[int]] = {}
+        for wi in wis:
+            for n in (self.ways[wi].nodes[0], self.ways[wi].nodes[-1]):
+                ends.setdefault(n, []).append(wi)
+        own = {wi: float(st.arclength(self.ways[wi].sxz)[-1]) for wi in wis}
+        out: dict[int, float] = {}
+        for wi in wis:
+            if wi in out:
+                continue
+            run, todo = {wi}, [wi]
+            while todo:
+                cur = todo.pop()
+                for n in (self.ways[cur].nodes[0], self.ways[cur].nodes[-1]):
+                    if len(ends[n]) == 2:
+                        for nb in ends[n]:
+                            if nb not in run:
+                                run.add(nb)
+                                todo.append(nb)
+            total = sum(own[k] for k in run)
+            for k in run:
+                out[k] = total
+        return out
 
     def _at_portal(self, s: int) -> bool:
         return any(self.ways[wi].tunnel for wi in self.point_ways[s])
