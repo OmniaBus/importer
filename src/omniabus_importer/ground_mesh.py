@@ -387,6 +387,8 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileB
             rs.append(q)
         else:
             rings_xy.append((int(c), rs))
+    if boundary is not None:
+        rings_xy = _drop_spikes(rings_xy, boundary)
     allq = np.vstack([q for _, rs in rings_xy for q in rs]) if rings_xy else np.zeros((0, 2), np.int64)
     xz, inverse = np.unique(allq, axis=0, return_inverse=True)
     inverse = inverse.ravel()
@@ -440,6 +442,41 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileB
         out.append(Face(c, rings, heights))
     out.sort(key=lambda f: (int(f.rings[0][0]), f.cls))
     return GroundPart(xz, out)
+
+
+def _drop_spikes(rings_xy: list, boundary: TileBoundary) -> list:
+    """Zero-width spikes (a, b, a) that snapping onto the tile edge leaves where two crossings of a
+    thin sliver merged into one edge point: the tip b goes when no other ring uses it (the sliver
+    collapsed with it), so the face is valid again. Rings left with fewer than 3 vertices go."""
+    uses: dict[int, int] = {}
+    for _, rs in rings_xy:
+        for q in rs:
+            for k in set(_pack(q).tolist()):
+                uses[k] = uses.get(k, 0) + 1
+    out = []
+    for c, rs in rings_xy:
+        kept = []
+        for k, q in enumerate(rs):
+            q = [tuple(v) for v in q.tolist()]
+            changed = True
+            while changed and len(q) >= 3:
+                changed = False
+                for j in range(len(q)):
+                    a, b, n = q[j - 1], q[j], q[(j + 1) % len(q)]
+                    if a == n and uses[int(_pack(np.array(b)))] == 1:
+                        del q[j]  # the tip, then the repeated base
+                        del q[j % len(q)]
+                        boundary.stats["spikes"] = boundary.stats.get("spikes", 0) + 1
+                        changed = True
+                        break
+            if len(q) >= 3:
+                kept.append(np.array(q, np.int64))
+            elif k == 0:
+                kept = []
+                break
+        if kept:
+            out.append((c, kept))
+    return out
 
 
 def _ring_area(q: np.ndarray) -> int:
