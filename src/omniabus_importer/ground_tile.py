@@ -103,8 +103,11 @@ def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarra
     tile: the bridge/tunnel parts (`elevated`), and near the tile everything farther than LAYER0
     from the carved terrain (junction surfaces and caps at bridge and tunnel nodes are not marked
     as elevated; the carve keeps every ground road within a few decimetres of the terrain).
-    `terrain`: the carved terrain (default the tile's; on a conformed ground tile pass the one
-    from before the conform pass, so the pass and the output classify alike)."""
+    `terrain`: the terrain as carved by the roads (default the tile's). A ground tile passes the
+    one carved by the roads and under the decks only (not by water, rail, cuttings; nor the
+    conform pass), so the pass and
+    the output classify alike, and a road over a culvert or beside a portal (where the structures
+    carve deepens the terrain under it) stays ground: a hole never cuts it (docs/ground.md)."""
     terrain = tile.terrain if terrain is None else terrain
     out = np.asarray(elevated, bool).copy()
     near = _near(verts_w, faces, quad_w) & ~out

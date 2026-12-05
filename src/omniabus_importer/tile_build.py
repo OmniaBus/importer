@@ -610,6 +610,9 @@ class _Tile:
     stats: dict = field(default_factory=dict)
     path_y: np.ndarray | None = None  # ground tiles: path vertex heights decided before the conform pass
     road_terrain: Terrain | None = None  # ground tiles: the (quantised) terrain before the conform pass
+    # Ground tiles: the terrain as carved by the roads and under the decks (not by water, rail and
+    # cuttings): what tells layer-0 road/sidewalk faces from those off the ground (not_ground).
+    layer0_terrain: Terrain | None = None
 
     @property
     def half_extent(self) -> float:
@@ -1513,7 +1516,8 @@ def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: n
     and sidewalks, and the terrain then meets the path edges too (draping again would lift them)."""
     surfaces, paths = inputs
     keep = t.terrain.h != road_carved
-    surfaces = {name: (v, f, ~ground_tile.not_ground(t, v, f, el, quad_w)) for name, (v, f, el) in surfaces.items()}
+    surfaces = {name: (v, f, ~ground_tile.not_ground(t, v, f, el, quad_w, t.layer0_terrain))
+                for name, (v, f, el) in surfaces.items()}
     carved = t.terrain.h.copy()
     no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
     ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths), all_rows)
@@ -1826,6 +1830,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         dem_h = t.terrain.h.copy() if t.id in grounded else None
         road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
         before_water = t.terrain.h.copy()
+        if dem_h is not None:
+            # Roads + the decks carve (a deck end at its abutment is no ground), not the water,
+            # rail and cutting carves (a road over a culvert stays ground).
+            t.layer0_terrain = Terrain(before_water.copy(), s, t.terrain.min_x, t.terrain.min_z)
+            structures.carve(t.layer0_terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
+            t.layer0_terrain.h = t.layer0_terrain.h.astype(np.float32)
         water.carve(t.terrain, t.to_w, t.from_w)
         # Rail beds after roads and water, never on road surfaces or water beds.
         rail.carve(t.terrain, moved([rail_lines[k] for k in near(rail_box)]),
@@ -1981,7 +1991,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         off the terrain next to them: they stay meshes of their own, *_elevated_*, docs/ground.md)
         and the decided surfaces with their ground faces."""
         not_ground = {name: ground_tile.not_ground(t, v, f, _part_faces(bucket_of[name], elevated[name]),
-                                                   quads_w[ti], t.road_terrain)
+                                                   quads_w[ti], t.layer0_terrain)
                       for name, _, v, f, _, _ in buckets if name in elevated}
         return not_ground, {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in ground_inputs[0].items()}
 
