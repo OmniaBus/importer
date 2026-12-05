@@ -58,7 +58,8 @@ nearest outline point, i.e. the pinned height there; d = the distance to it):
   so bilinear sampling at the outline (pinned vertices, grid crossings of terrain edges that end
   there) gives the edge height. **Deeper inside** the road carve stays (the game never samples
   there; it keeps games without `ground.bin` working away from the edges).
-- Samples a later carve changed (water bed, rail bed, tunnel cuttings, under decks) keep it, and
+- Samples outside the footprints that a later carve changed (water bed, rail bed, tunnel
+  cuttings, under decks) keep it (the edge samples inside take the surface height regardless), and
   the outermost rows and columns (shared with the neighbour tiles) stay as carved. The decks
   carve runs once more afterwards, so a bank never reaches into a bridge deck.
 - **Pilot seam limitation:** keeping the outermost rows and columns as carved keeps the terrain

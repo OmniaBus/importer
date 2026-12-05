@@ -162,8 +162,9 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     to `base` over SHOULDER (smoothstep), limited to E ± BANK_SLOPE · distance. Inside, within
     one cell diagonal of an outline: the decided surface height at the sample, so bilinear
     sampling right at the outline (pinned vertices, grid crossings of terrain edges ending there)
-    gives the edge height. Deeper inside, `keep`ed samples (a later carve: water, rail,
-    structures) and the outermost rows and columns (shared with the neighbour tiles) stay."""
+    gives the edge height (also where a later carve changed it: the game draws the decided face
+    there). Deeper inside the carve stays; so do `keep`ed samples outside (a later carve: water,
+    rail, structures) and the outermost rows and columns (shared with the neighbour tiles)."""
     tris = [s.tri for s in soups.values() if len(s.tri)]
     if not tris:
         return {"conformed": 0, "edge_samples": 0}

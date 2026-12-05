@@ -412,6 +412,7 @@ def test_conform_meets_the_decided_edges_and_keeps_the_carve_inside():
     keep = np.zeros(t.h.shape, bool)
     keep[40, 2] = True  # a later carve changed this sample (x = -56.8, outside the reach anyway)
     keep[40, 34] = True  # x = -5.6: next to the road
+    keep[40, 36] = True  # x = -2.4: inside, within a cell diagonal of the edge: takes the surface anyway
     stats = ground_tile.conform(t, dem, keep, soups)
     assert stats["conformed"] > 0 and stats["edge_samples"] > 0
     zs = np.linspace(-40, 40, 33)
@@ -426,6 +427,7 @@ def test_conform_meets_the_decided_edges_and_keeps_the_carve_inside():
     assert np.abs(t.sample(np.full_like(zs, far), zs) - plane(far, zs)).max() < 0.01
     assert t.h[40, 37] == carved[40, 37]  # x = -0.8: deep inside the road, still carved
     assert t.h[40, 34] == carved[40, 34] and t.h[40, 2] == carved[40, 2]  # kept
+    assert t.h[40, 36] == pytest.approx(plane(-2.4, 4.0) + 0.10)
     assert (t.h[0] == carved[0]).all() and (t.h[:, -1] == carved[:, -1]).all()  # shared with the neighbours
 
 
