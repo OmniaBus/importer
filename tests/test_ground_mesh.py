@@ -376,7 +376,9 @@ def test_pilot_build_leaves_the_other_tiles_unchanged(town, flat_dem, tmp_path):
             changed = {k for k in sha_d if sha_d[k] != sha_g[k]}
             # The heightfield meets the decided edges (conform pass), and what stands on it follows.
             assert "terrain.bin" in changed
-            assert changed <= {"tile.json", "meshes.glb", "terrain.bin", "objects.bin", "lamps.bin", "stops.bin"}
+            # lamps.bin and the road/sidewalk objects stay (carved terrain + lift); trees and ground
+            # objects follow the conformed terrain; meshes.glb carries the paths draped on it.
+            assert changed <= {"tile.json", "meshes.glb", "terrain.bin", "objects.bin", "trees.bin"}
             # What stands on the roads keeps its height (the terrain as carved, + its lift).
             md, mg = read_meta(tmp_path / "d", key), read_meta(tmp_path / "g", key)
             assert mg["routes"] == md["routes"] and mg.get("stops") == md.get("stops")
@@ -450,3 +452,22 @@ def test_decided_soups_take_the_given_path_heights():
     assert draped[10] == pytest.approx(plane(22.0, path_v[10, 2]) + 0.08, abs=1e-6)  # the higher end of its pair
     soups = ground_tile.decided_soups(tile, Polygon(QUAD), {}, (path_v, path_f, lift), draped + 1.0)
     assert soups["path"].heights(np.array([[21.0, 0.0]]))[0] == pytest.approx(plane(22.0, 0.0) + 1.08, abs=0.01)
+
+
+def test_objects_on_roads_keep_the_carved_terrain_and_ground_objects_follow_the_conformed_one():
+    from types import SimpleNamespace
+
+    from omniabus_importer import objects
+    from omniabus_importer.tile_build import ROAD_LIFT, SURFACE_LIFT, Terrain, _ground_objects, _Tile
+    axis = np.arange(-60, 60.01, 1.6)
+    gx, gz = np.meshgrid(axis, axis)
+    tile = _Tile(TileId(16, 0, 0), None, np.eye(4), np.eye(4), QUAD, np.zeros(4), 1.6,
+                 Terrain(plane(gx, gz) + 0.3, 1.6, -60.0, -60.0))
+    tile.road_terrain = Terrain(plane(gx, gz), 1.6, -60.0, -60.0)
+    placed = [objects.Placed("sign.priority.stop", 1.0, 2.0, 0.0, objects.ROAD), objects.Placed("sign.priority.give_way", 3.0, 2.0, 0.0, objects.SIDEWALK),
+              objects.Placed("sign.priority.road", 5.0, 2.0, 0.0, objects.GROUND)]
+    pos, owner, _, _ = _ground_objects(placed, [], [tile], lambda p: np.zeros(len(p), int), 0.0)
+    assert owner.tolist() == [0, 0, 0]
+    assert pos[0, 1] == pytest.approx(plane(1.0, 2.0) + ROAD_LIFT)
+    assert pos[1, 1] == pytest.approx(plane(3.0, 2.0) + SURFACE_LIFT[objects.SIDEWALK])
+    assert pos[2, 1] == pytest.approx(plane(5.0, 2.0) + 0.3)

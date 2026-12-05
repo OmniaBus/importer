@@ -95,16 +95,20 @@ def seam_faces(tile, verts_w: np.ndarray, faces: np.ndarray) -> int:
     return int(bad[faces].any(axis=1).sum())
 
 
-def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarray, quad_w: Polygon) -> np.ndarray:
+def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarray, quad_w: Polygon,
+               terrain=None) -> np.ndarray:
     """Faces (of a road/sidewalk/kerb bucket, working frame) that are not layer-0 ground near the
     tile: the bridge/tunnel parts (`elevated`), and near the tile everything farther than LAYER0
     from the carved terrain (junction surfaces and caps at bridge and tunnel nodes are not marked
-    as elevated; the carve keeps every ground road within a few decimetres of the terrain)."""
+    as elevated; the carve keeps every ground road within a few decimetres of the terrain).
+    `terrain`: the carved terrain (default the tile's; on a conformed ground tile pass the one
+    from before the conform pass, so the pass and the output classify alike)."""
+    terrain = tile.terrain if terrain is None else terrain
     out = np.asarray(elevated, bool).copy()
     near = _near(verts_w, faces, quad_w) & ~out
     if near.any():
         c = apply(tile.from_w, verts_w[faces[near]].mean(axis=1))
-        out[np.nonzero(near)[0]] = np.abs(c[:, 1] - tile.terrain.sample(c[:, 0], c[:, 2])) >= LAYER0
+        out[np.nonzero(near)[0]] = np.abs(c[:, 1] - terrain.sample(c[:, 0], c[:, 2])) >= LAYER0
     return out
 
 

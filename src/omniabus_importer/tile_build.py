@@ -1975,7 +1975,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             for name, _, v, f, _, _ in buckets:
                 if name in elevated:
                     not_ground[name] = ground_tile.not_ground(t, v, f, _part_faces(bucket_of[name], elevated[name]),
-                                                              quads_w[ti])
+                                                              quads_w[ti], t.road_terrain)
             surfaces, *rest = ground_inputs
             surfaces = {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in surfaces.items()}
             ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest, path_y=t.path_y)
