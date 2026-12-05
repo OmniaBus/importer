@@ -64,7 +64,8 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
                            region_keys=keys, water_polygons=args.water_polygons,
-                           ground_tiles=args.ground_tile, ground_preview=args.ground_preview)
+                           ground=not args.no_ground, ground_tiles=args.ground_tile,
+                           ground_preview=args.ground_preview)
         stats = build_region(cfg, routes, args.out, progress=lambda m: print(m, file=sys.stderr))
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
@@ -144,12 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--water-polygons", metavar="SHP",
                    help="sea: water-polygons-split-4326/water_polygons.shp from osmdata.openstreetmap.de (ODbL); "
                         "without it the region has no sea (lakes and rivers come from --pbf)")
+    p.add_argument("--no-ground", action="store_true",
+                   help="leave out the constrained ground part ground.bin (ADR 0018; written for every tile by default)")
     p.add_argument("--ground-tile", type=_tile_id, action="append", default=[], metavar="Z/X/Y",
-                   help="pilot (ADR 0018 stage 2): also write the constrained ground part ground.bin for this tile "
-                        "(repeatable)")
+                   help="write ground.bin only for this tile (repeatable; default: every tile)")
     p.add_argument("--ground-preview", action="store_true",
-                   help="debug: draw the --ground-tile tiles' reference ground mesh instead of their road meshes and "
-                        "sink their heightfield under it, so today's game shows the pilot")
+                   help="debug: draw the ground tiles' reference ground mesh instead of their road meshes and "
+                        "sink their heightfield under it, so a game without ground.bin support shows it")
     p.set_defaults(func=_cmd_build_region)
 
     cli_catalogue.register(sub)

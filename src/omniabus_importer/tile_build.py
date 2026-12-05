@@ -84,7 +84,7 @@ from .surface import SurfacePaints, cell_centres, rasterize_surface, surface_pai
 from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class, rasterize_ground, tree_height,
                          tree_kind, tree_row)
 from . import water as water_mod
-from . import ground_mesh, ground_tile
+from . import ground_mesh, ground_seams, ground_tile
 
 FORMAT_VERSION = "0.8"
 MIN_MESHER = 1  # game mesher version the tiles need
@@ -137,7 +137,9 @@ class RegionConfig:
     region_keys: list[str] | None = None
     # Sea: an ESRI shapefile of water polygons in WGS84 (osmdata.openstreetmap.de, ODbL); None = no sea.
     water_polygons: str | None = None
-    # ADR 0018 stage 2 pilot: these tiles also get the constrained ground part `ground.bin`.
+    # ADR 0018: the constrained ground part `ground.bin` (stage 3: on every tile by default).
+    ground: bool = True
+    # Only these tiles get it (empty = every tile; the stage-2 pilot used one).
     ground_tiles: list[TileId] = field(default_factory=list)
     # Debug only: on those tiles, draw the reference ground mesh instead of the road/sidewalk/kerb
     # meshes and sink the heightfield under it (ground_tile.PREVIEW_DROP), so today's game shows it.
@@ -161,10 +163,17 @@ class RegionConfig:
                               f"{4 * self.max_tiles} for max_tiles {self.max_tiles})")
         if not set(self.ground_tiles) <= set(self.tiles):
             raise RegionError("ground_tiles must be tiles of the region")
-        if self.ground_preview and not self.ground_tiles:
-            raise RegionError("ground_preview needs ground_tiles")
+        if self.ground_tiles and not self.ground:
+            raise RegionError("ground_tiles needs ground")
+        if self.ground_preview and not self.ground:
+            raise RegionError("ground_preview needs ground")
         if not 5 <= self.samples <= MAX_SAMPLES or self.samples % 2 == 0:
             raise RegionError(f"samples must be odd and within 5..{MAX_SAMPLES}, got {self.samples}")
+
+
+def ground_set(cfg: RegionConfig) -> frozenset[TileId]:
+    """The tiles that get `ground.bin`."""
+    return frozenset(cfg.ground_tiles or cfg.tiles) if cfg.ground else frozenset()
 
 
 class Terrain:
@@ -1474,7 +1483,7 @@ def _part_faces(bucket: _MeshBucket, parts: set[int]) -> np.ndarray:
 def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _MeshBucket, elevated: dict,
                    paths, surface_paints: SurfacePaints, water_polys, rail_bed, holes) -> tuple:
     """The ground pilot's inputs (working frame), shared by every pilot tile (ground_tile)."""
-    if not cfg.ground_tiles:
+    if not ground_set(cfg):
         return ()
     # The same arrays as the tile meshes (_bucket_arrays), with the faces of the bridge/tunnel parts.
     surfaces = {name: (*_bucket_arrays(bucket), _part_faces(bucket, elevated[name + "s"]))
@@ -1489,7 +1498,7 @@ def _conform_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mes
                     paths: _MeshBucket, path_lift: list[np.ndarray]) -> tuple:
     """What the conform pass of the ground tiles needs (working frame): the road and sidewalk
     arrays with their bridge/tunnel faces, and the paths with their lifts."""
-    if not cfg.ground_tiles:
+    if not ground_set(cfg):
         return ()
     surfaces = {name: (*_bucket_arrays(bucket), _part_faces(bucket, elevated[name + "s"]))
                 for name, bucket in (("road", carriageway), ("sidewalk", sidewalks))}
@@ -1497,7 +1506,7 @@ def _conform_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mes
 
 
 def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: np.ndarray, inputs: tuple,
-                    decks: list) -> dict:
+                    decks: list, all_rows: bool = False) -> dict:
     """Ground tiles (docs/ground.md): the terrain beside the decided surfaces meets their edges
     instead of carrying the road carve. Samples a later carve changed (water, rail, structures)
     keep it. Sets `t.path_y`: the paths are draped once, onto the terrain conformed to the roads
@@ -1507,11 +1516,12 @@ def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: n
     surfaces = {name: (v, f, ~ground_tile.not_ground(t, v, f, el, quad_w)) for name, (v, f, el) in surfaces.items()}
     carved = t.terrain.h.copy()
     no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
-    ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths))
+    ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths), all_rows)
     pv, _, lift = paths
     t.path_y = ground_tile.drape_paths(t.terrain, t.from_w, pv, lift)
     t.terrain.h = carved
-    stats = ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, paths, t.path_y))
+    stats = ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, paths, t.path_y),
+                                all_rows)
     structures.carve(t.terrain, decks)  # the banks never reach into a deck
     stats["kept_by_later_carves"] = int(keep.sum())
     return stats
@@ -1530,6 +1540,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     if cfg.water_polygons:
         sources.append(_source("water-polygons", cfg.water_polygons, "ODbL-1.0"))
 
+    grounded = ground_set(cfg)
     west = min(t.bounds()[0] for t in tile_ids)
     south = min(t.bounds()[1] for t in tile_ids)
     east = max(t.bounds()[2] for t in tile_ids)
@@ -1817,7 +1828,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 res.append((q[:, [0, 2]], q[:, 1], hw))
             return res
 
-        dem_h = t.terrain.h.copy() if t.id in cfg.ground_tiles else None
+        dem_h = t.terrain.h.copy() if t.id in grounded else None
         road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
         before_water = t.terrain.h.copy()
         water.carve(t.terrain, t.to_w, t.from_w)
@@ -1832,8 +1843,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()
+            # With a ground neighbour on every side (stage 3) the outermost rows conform too.
             stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
-                                    [_deck_in(t, decks[k]) for k in near(deck_box)])
+                                    [_deck_in(t, decks[k]) for k in near(deck_box)],
+                                    all_rows=grounded >= set(tile_ids))
             say(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
@@ -1968,26 +1981,44 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     for b in buildings:
         b_by_owner.setdefault(b.owner, []).append(b)
 
+    def tile_surfaces(ti: int, t: _Tile):
+        """Per ground tile: the bucket faces that are not ground (bridges, tunnels, and what lies
+        off the terrain next to them: they stay meshes of their own, *_elevated_*, docs/ground.md)
+        and the decided surfaces with their ground faces."""
+        not_ground = {name: ground_tile.not_ground(t, v, f, _part_faces(bucket_of[name], elevated[name]),
+                                                   quads_w[ti], t.road_terrain)
+                      for name, _, v, f, _, _ in buckets if name in elevated}
+        return not_ground, {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in ground_inputs[0].items()}
+
+    # Stage 3 (ground_seams): the tile edges are decided once for the tiles along them.
+    prepared, boundaries = {}, {}
+    if grounded:
+        sides = {}
+        for ti, t in enumerate(tiles):
+            if t.id in grounded:
+                prepared[t.id], sides[t.id] = ground_tile.prepare(t, quads_w[ti], h_ref, tile_surfaces(ti, t)[1],
+                                                                  *ground_inputs[1:], path_y=t.path_y)
+        edges = ground_seams.decide_edges(sides, h_ref)
+        boundaries = {tid: ground_seams.tile_boundary(tid, sides[tid].frame, edges) for tid in sides}
+        say(f"ground: {len(edges)} tile edges, {sum(len(e) for e in edges.values())} edge points")
+        del sides
+
     manifest_tiles = {}
     totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "objects": 0, "bytes": 0,
               "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
     for ti, t in enumerate(tiles):
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         ground, not_ground = None, {}
-        if t.id in cfg.ground_tiles:
-            # Faces that are not ground (bridges, tunnels, and what lies off the terrain next to
-            # them) stay meshes of their own, *_elevated_*, on a ground tile (docs/ground.md).
-            for name, _, v, f, _, _ in buckets:
-                if name in elevated:
-                    not_ground[name] = ground_tile.not_ground(t, v, f, _part_faces(bucket_of[name], elevated[name]),
-                                                              quads_w[ti], t.road_terrain)
-            surfaces, *rest = ground_inputs
-            surfaces = {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in surfaces.items()}
-            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest, path_y=t.path_y)
-            # Pilot limitation (docs/ground.md): owned road faces reaching past the quad.
-            ground.stats["seam_faces"] = sum(
-                int(ground_tile.seam_faces(t, v, f[(own == ti) & ~not_ground.get(name, np.zeros(len(f), bool))]))
-                for name, _, v, f, _, own in buckets if name in ("roads", "sidewalks"))
+        if t.id in grounded:
+            not_ground, surfaces = tile_surfaces(ti, t)
+            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *ground_inputs[1:], path_y=t.path_y,
+                                                   boundary=boundaries[t.id], prepared=prepared.pop(t.id),
+                                                   reference=cfg.ground_preview)
+            if not grounded >= set(tile_ids):
+                # Pilot limitation (docs/ground.md): owned road faces reaching past the quad.
+                ground.stats["seam_faces"] = sum(
+                    int(ground_tile.seam_faces(t, v, f[(own == ti) & ~not_ground.get(name, np.zeros(len(f), bool))]))
+                    for name, _, v, f, _, own in buckets if name in ("roads", "sidewalks"))
             say(f"tile {t.id}: ground {ground.stats}")
         for name, rgba, v, f, alpha, own in buckets:
             sel = own == ti

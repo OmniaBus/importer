@@ -187,22 +187,94 @@ def _plane_at(tri: np.ndarray, p: np.ndarray) -> np.ndarray:
 
 # --- the arrangement -------------------------------------------------------------------------
 
+ON_BOUNDARY = 3  # mm: a ring vertex this close to a tile boundary lies on it
+SNAP_BOUNDARY = 50  # mm: such a vertex moves onto the nearest boundary vertex within this
+
+
+class TileBoundary:
+    """A tile's outline decided together with its neighbours (stage 3, `ground_seams`): the ring
+    of its only vertices on the tile edges (int mm, tile frame, in order) and their explicit
+    heights (int mm): the terrain height and, per decided class touching the vertex, that
+    class's height (HEIGHTFIELD where the class does not touch it)."""
+
+    def __init__(self, ring: np.ndarray, terrain: np.ndarray, decided: dict[str, np.ndarray]):
+        self.ring = np.asarray(ring, np.int64)
+        self.terrain = np.asarray(terrain, np.int64)
+        self.decided = {c: np.asarray(h, np.int64) for c, h in decided.items()}
+        self.index = {k: i for i, k in enumerate(_pack(self.ring).tolist())}
+        self.line = shapely.LinearRing(self.ring.astype(float))
+        self.inner = shapely.buffer(Polygon(self.ring.astype(float)), -10.0 * ON_BOUNDARY)
+        self.tree = shapely.STRtree(shapely.points(self.ring.astype(float)))
+        self.stats = {"boundary_vertices": len(self.ring), "snapped": 0, "unmatched": 0, "inserted": 0}
+        top = np.full(len(self.ring), HEIGHTFIELD, np.int64)
+        for h in self.decided.values():
+            top = np.maximum(top, h)
+        # A terrain face meets the topmost decided surface there (as `pinned` inside the tile).
+        self.top = np.where(top != HEIGHTFIELD, top, self.terrain)
+
+    def heights(self, name: str) -> np.ndarray:
+        """The height a face of class `name` carries at every boundary vertex: its own decided
+        height where its class touches the vertex, else the topmost one, else the terrain."""
+        h = self.decided.get(name)
+        return self.top if h is None or name not in DECIDED else np.where(h != HEIGHTFIELD, h, self.top)
+
+    def _on(self, q: np.ndarray) -> np.ndarray:
+        on = ~shapely.contains_xy(self.inner, q[:, 0].astype(float), q[:, 1].astype(float))
+        if on.any():
+            on[on] = shapely.distance(self.line, shapely.points(q[on].astype(float))) <= ON_BOUNDARY
+        return on
+
+    def fit(self, q: np.ndarray) -> np.ndarray:
+        """Ring `q` ((n, 2) int mm) with its vertices on the boundary moved onto the boundary's
+        vertices (snap rounding may node an outline a millimetre off its decided crossing), and
+        the boundary vertices it passes along the boundary inserted."""
+        on = self._on(q)
+        if not on.any():
+            return q
+        q = q.copy()
+        keys = _pack(q).tolist()
+        for j in np.nonzero(on)[0]:
+            if keys[j] in self.index:
+                continue
+            i, d = self.tree.query_nearest(shapely.points(q[j].astype(float)), return_distance=True)
+            if len(i) and d[0] <= SNAP_BOUNDARY:
+                q[j] = self.ring[i[0]]
+                self.stats["snapped"] += 1
+            else:
+                self.stats["unmatched"] += 1
+        q = q[np.any(q != np.roll(q, 1, axis=0), axis=1)]
+        idx = np.array([self.index.get(k, -1) for k in _pack(q).tolist()])
+        m = len(self.ring)
+        out = []
+        for j in range(len(q)):
+            out.append(q[j:j + 1])
+            ia, ib = idx[j], idx[(j + 1) % len(q)]
+            if ia < 0 or ib < 0:
+                continue
+            fwd, bwd = (ib - ia) % m, (ia - ib) % m
+            if min(fwd, bwd) < 2:
+                continue
+            mid = (q[j] + q[(j + 1) % len(q)]) / 2
+            if shapely.distance(self.line, shapely.Point(mid)) > ON_BOUNDARY:
+                continue  # a chord between two boundary vertices, not along the boundary
+            between = (ia + np.arange(1, fwd)) % m if fwd <= bwd else (ia - np.arange(1, bwd)) % m
+            out.append(self.ring[between])
+            self.stats["inserted"] += len(between)
+        return np.vstack(out)
+
+
+
 
 def _axis_lines(lo: float, hi: float, step: float) -> np.ndarray:
     k0, k1 = math.floor(lo / step) + 1, math.ceil(hi / step) - 1
     return np.arange(k0, k1 + 1) * step
 
 
-def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
-          holes: list[Polygon], chunk: float = CHUNK) -> GroundPart:
-    """The arrangement of the tile `quad` ((4, 2) corners, tile frame) from the decided `soups`
-    (class -> Soup), the terrain `areas` ((class, polygon); later ones win among themselves) and
-    the `holes`.
-
-    All outlines are noded together once (snap-rounded to the millimetre lattice), the faces
-    between them take the class of the highest-priority outline around them, and neighbouring
-    faces of one class (within one chunk) are merged again."""
-    quad_poly = shapely.set_precision(Polygon(quad), QUANT)
+def ranked_outlines(soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
+                    holes: list[Polygon]) -> list[tuple[str, object]]:
+    """The outlines of `build` in priority order (class, geometry; tile frame, not clipped to the
+    quad): holes, the decided footprints (simplified, re-split), rail, water, then the surface
+    areas (the last painted first)."""
     simple = [(c, shapely.simplify(p, SIMPLIFY_AREA)) for c, p in areas]
     ranked: list[tuple[str, object]] = []
     for cls in PRIORITY:
@@ -215,6 +287,26 @@ def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polyg
         else:
             ranked += [(c, p) for c, p in simple if c == cls]
     ranked += list(reversed([(c, p) for c, p in simple if c not in PRIORITY]))
+    return ranked
+
+
+def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
+          holes: list[Polygon], chunk: float = CHUNK, boundary: TileBoundary | None = None,
+          ranked: list[tuple[str, object]] | None = None) -> GroundPart:
+    """The arrangement of the tile `quad` ((4, 2) corners, tile frame) from the decided `soups`
+    (class -> Soup), the terrain `areas` ((class, polygon); later ones win among themselves) and
+    the `holes`.
+
+    All outlines are noded together once (snap-rounded to the millimetre lattice), the faces
+    between them take the class of the highest-priority outline around them, and neighbouring
+    faces of one class (within one chunk) are merged again.
+
+    `boundary` (stage 3, ground_seams): the tile's outline as decided with its neighbours; it
+    replaces the quad, its vertices are the only ones on it and carry its explicit heights.
+    `ranked`: ranked_outlines(soups, areas, holes) if already computed."""
+    quad_poly = shapely.set_precision(Polygon(quad if boundary is None else boundary.ring * QUANT), QUANT)
+    if ranked is None:
+        ranked = ranked_outlines(soups, areas, holes)
     polys, rank = [], []
     for k, (cls, geom) in enumerate(ranked):
         for p in shapely.get_parts(shapely.intersection(geom, quad_poly, grid_size=QUANT)):
@@ -249,17 +341,20 @@ def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polyg
             if shapely.get_type_id(p) == 3:
                 merged.append(p)
                 merged_cls.append(key[0])
-    return _quantise(merged, np.array(merged_cls, np.int64), soups)
+    return _quantise(merged, np.array(merged_cls, np.int64), soups, boundary)
 
 
-def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup]) -> GroundPart:
-    """Faces with integer-mm vertices in canonical order, and their heights."""
+def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileBoundary | None = None) -> GroundPart:
+    """Faces with integer-mm vertices in canonical order, and their heights (on the `boundary`,
+    its explicit ones)."""
     rings_xy: list[tuple[int, list[np.ndarray]]] = []
     for poly, c in zip(faces, cls_of):
         rs = []
         for k, ring in enumerate([poly.exterior, *poly.interiors]):
             q = np.round(np.asarray(ring.coords)[:-1] / QUANT).astype(np.int64)
             q = q[np.any(q != np.roll(q, 1, axis=0), axis=1)]  # points merged by the rounding
+            if boundary is not None and len(q) >= 3:
+                q = boundary.fit(q)
             if len(q) < 3:
                 if k == 0:
                     break
@@ -296,6 +391,11 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup]) -> GroundPart:
         h[users] = soups[name].heights(xz[users] * QUANT)
         decided_h[name] = h
         np.fmax.at(pinned, users, h[users])
+    on_b = np.full(len(xz), -1)
+    if boundary is not None:
+        on_b = np.array([boundary.index.get(k, -1) for k in _pack(xz).tolist()], np.int64)
+        boundary.stats["missing"] = len(boundary.ring) - int((on_b >= 0).sum())
+    b_heights = {}
     out = []
     for c, idx in face_rings:
         name = CLASSES[c]
@@ -309,6 +409,11 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup]) -> GroundPart:
                 p = pinned[r]
                 hm = np.where(np.isfinite(p), np.round(np.where(np.isfinite(p), p, 0.0) / QUANT), HEIGHTFIELD)
                 hm = hm.astype(np.int64)
+            b = on_b[r]
+            if (b >= 0).any():  # the explicit heights decided with the neighbour tiles
+                if name not in b_heights:
+                    b_heights[name] = boundary.heights(name)
+                hm = np.where(b >= 0, b_heights[name][np.maximum(b, 0)], hm)
             rings.append(r)
             heights.append(hm)
         hole_order = sorted(range(1, len(rings)), key=lambda i: int(rings[i][0]))
@@ -414,16 +519,27 @@ def mesh(part: GroundPart, terrain: Callable[[np.ndarray, np.ndarray], np.ndarra
 
 def _heights(part: GroundPart, t: np.ndarray, f: np.ndarray, decided: np.ndarray, terrain, stats: dict) -> np.ndarray:
     """Height of every triangle corner: the face's own ring height; else linear along the face
-    edge it lies on, if that edge belongs to a decided face (a terrain edge elsewhere, e.g. a
-    chunk line between two roads, follows the terrain even with pinned ends); else the heightfield."""
+    edge it lies on, if that edge belongs to a decided face or is a tile edge (an edge of one
+    face) with explicit heights at both ends (a terrain edge elsewhere, e.g. a chunk line between
+    two roads, follows the terrain even with pinned ends); else the heightfield."""
     ring: dict[tuple[int, int], float] = {}
     ea, eb, eha, ehb, ef = [], [], [], [], []
     decided_edges = set()
+    uses: dict[tuple[int, int], int] = {}
+    explicit = set()
     for k, face in enumerate(part.faces):
-        if decided[k]:
-            for r in face.rings:
-                pa, pb = _pack(part.xz[r]), _pack(part.xz[np.roll(r, -1)])
-                decided_edges.update(zip(np.minimum(pa, pb).tolist(), np.maximum(pa, pb).tolist()))
+        for r, hh in zip(face.rings, face.heights):
+            pa, pb = _pack(part.xz[r]), _pack(part.xz[np.roll(r, -1)])
+            pairs = list(zip(np.minimum(pa, pb).tolist(), np.maximum(pa, pb).tolist()))
+            for e in pairs:
+                uses[e] = uses.get(e, 0) + 1
+            if decided[k]:
+                decided_edges.update(pairs)
+            ends = (hh != HEIGHTFIELD) & (np.roll(hh, -1) != HEIGHTFIELD)
+            explicit.update(e for e, ok in zip(pairs, ends.tolist()) if ok)
+    # Game rule (stage 3): a tile edge (an edge of one face) with explicit heights at both ends is
+    # linear between them, not split at the grid lines, so neighbour tiles meet exactly.
+    decided_edges.update(e for e in explicit if uses[e] == 1)
     for k, face in enumerate(part.faces):
         for r, hh in zip(face.rings, face.heights):
             hm = np.where(hh == HEIGHTFIELD, np.nan, hh * QUANT)
@@ -541,15 +657,17 @@ def _unpack(k: np.ndarray) -> np.ndarray:
 
 
 class _Boundary:
-    """Where an edge may have a triangle on one side only: on the tile quad's outline (the hull
-    of the arrangement) or on a hole's ring (within BOUNDARY_TOL; coordinates in mm)."""
+    """Where an edge may have a triangle on one side only: on the tile's outline (the outer ring
+    of the arrangement; stage-3 tile edges need not be straight) or on a hole's ring (within
+    BOUNDARY_TOL; coordinates in mm)."""
 
     def __init__(self, part: GroundPart):
         lines = []
-        if len(part.xz) >= 3:
-            hull = shapely.convex_hull(shapely.multipoints(part.xz.astype(float)))
-            if hull.geom_type == "Polygon":
-                lines.append(hull.exterior)
+        if part.faces:
+            polys = [Polygon(part.xz[f.rings[0]].astype(float), [part.xz[r].astype(float) for r in f.rings[1:]])
+                     for f in part.faces]
+            u = shapely.coverage_union_all(polys)
+            lines += [p.exterior for p in shapely.get_parts(u) if shapely.get_type_id(p) == 3]
         for f in part.faces:
             if CLASSES[f.cls] == "hole":
                 lines += [LineString(np.vstack([part.xz[r], part.xz[r[:1]]]).astype(float)) for r in f.rings]

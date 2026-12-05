@@ -14,7 +14,8 @@ def _build(osm, tmp_path, dem, extra, sidewalks=True):
     extra(osm)
     pbf = osm.write(tmp_path / "scene.osm.pbf")
     out = tmp_path / "region"
-    stats = build_town_region(pbf, dem, out)
+    # The classic output (heights against the carved terrain); ground.bin: test_ground_mesh.
+    stats = build_town_region(pbf, dem, out, ground=False)
     return out, RegionView(out), stats
 
 

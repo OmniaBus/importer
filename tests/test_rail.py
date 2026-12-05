@@ -71,7 +71,7 @@ def built(tmp_path_factory):
                        transform=from_origin(LON0 - 0.02, LAT0 + 0.02, 0.0001, 0.0001), nodata=-9999.0) as ds:
         ds.write(data, 1)
     out = d / "region"
-    stats = build_town_region(pbf, str(dem), out, samples=257)
+    stats = build_town_region(pbf, str(dem), out, samples=257, ground=False)  # beds against the carved terrain
     return out, stats, pbf, str(dem)
 
 
@@ -338,7 +338,7 @@ def test_disused_track_is_not_emitted(built):
 def test_rail_build_is_deterministic(built, tmp_path):
     region, _, pbf, dem = built
     out = tmp_path / "again"
-    build_town_region(pbf, dem, out, samples=257)
+    build_town_region(pbf, dem, out, samples=257, ground=False)
     for k in RegionView(region).manifest["tiles"]:
         a, b = region / k / "rail.bin.zst", out / k / "rail.bin.zst"
         assert a.exists() == b.exists()
