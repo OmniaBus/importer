@@ -888,6 +888,42 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     return decks
 
 
+@dataclass
+class Stacking:
+    """Two decks crossing with less room between them than the lower one needs."""
+    upper: int  # osm_id of the upper deck
+    lower: int
+    gap: float  # m from the lower deck top to the upper deck's underside (< 0: the bodies cut)
+    need: float  # m the lower deck's traffic needs
+    x: float
+    z: float
+
+
+def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
+    """Crossing decks (centrelines crossing at an angle, away from nodes they share) whose upper
+    underside is less than the lower deck's clearance (CLEARANCE by what it carries) above the
+    lower deck top: what the grade limits left unresolved, reported by the build."""
+    need = {ROAD: CLEARANCE["road"], MIXED: CLEARANCE["road"], RAIL: CLEARANCE["rail"], PATH: CLEARANCE["path"],
+            WATER: 0.0}
+    lines = [LineString(d.pts) for d in decks]
+    tree = shapely.STRtree(lines) if lines else None
+    out = []
+    for i, a in enumerate(decks):
+        for j in sorted(int(k) for k in tree.query(lines[i])) if tree is not None else []:
+            if j <= i:
+                continue
+            b = decks[j]
+            shared = _shared_vertices(a.pts, b.pts)
+            for x, z in _crossings(lines[i], lines[j], shared):
+                p = shapely.Point(x, z)
+                ya, da = (float(np.interp(lines[i].project(p), arclength(a.pts), v)) for v in (a.y, a.depth))
+                yb, db = (float(np.interp(lines[j].project(p), arclength(b.pts), v)) for v in (b.y, b.depth))
+                up, lo, gap = (a, b, ya - da - yb) if ya >= yb else (b, a, yb - db - ya)
+                if gap < need[lo.carries] - 0.1:
+                    out.append(Stacking(up.osm_id, lo.osm_id, round(gap, 2), need[lo.carries], x, z))
+    return out
+
+
 def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray, Sequence[int]], np.ndarray]:
     """(points (n, 2), OSM nodes of a way) -> top of the road (or mixed) deck under each point,
     nan elsewhere. Only decks that carry that way count (its nodes are among the deck's: a rider

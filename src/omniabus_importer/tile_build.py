@@ -1711,6 +1711,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
         f"{len(holes)} portal holes")
+    stacked = structures.stacking_conflicts(decks)
+    if stacked:
+        say(f"warning: {len(stacked)} crossing decks leave less than the clear height under them (grade limits): " +
+            ", ".join(f"{c.upper} over {c.lower} {c.gap:.1f}/{c.need:.1f} m" for c in stacked[:8]) +
+            (" ..." if len(stacked) > 8 else ""))
     elevated = {"roads": set(), "sidewalks": set(), "kerbs": set()}  # bucket parts on bridges / in tunnels (not ground)
     for li, ln in enumerate(lines):
         c = _centreline_from(ln.pts, ln.ys, bank(li, ln.dist))

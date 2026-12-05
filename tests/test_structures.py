@@ -726,3 +726,15 @@ def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there
     # The link lies at +z, i.e. on the right of the main deck (left of +x is -z).
     assert mains[0].parapet_right != st.P_NONE and mains[-1].parapet_right == st.P_NONE
     assert all(d.parapet_left != st.P_NONE for d in mains)
+
+
+def test_stacking_conflicts_report_crossing_decks_without_clear_height():
+    low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0)
+    high = _way(2, [3, 4], [[1, -50], [1, 50]], 9.0)  # 3 m above: bodies nearly touch
+    clear = _way(3, [5, 6], [[20, -50], [20, 50]], 14.0)  # 8 m above: fine
+    joined = _way(4, [2, 7], [[50, 0], [80, 40]], 6.0)  # continues the low deck at node 2
+    decks = st.build_decks([low, high, clear, joined], [], st.Clearance(), _flat(0.0))
+    got = st.stacking_conflicts(decks)
+    assert [(c.upper, c.lower) for c in got] == [(2, 1)]
+    assert got[0].gap < 3.0 and got[0].need == st.CLEARANCE["road"]
+    assert (got[0].x, got[0].z) == pytest.approx((1.0, 0.0))
