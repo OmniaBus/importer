@@ -30,7 +30,7 @@ import math
 import re
 import struct
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -85,6 +85,9 @@ END_DEPTH = 0.6  # of the depth left at a true end
 BOUND_MAX = 1e8  # largest weight of a bound in smooth_above
 MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short)
 GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
+TOUCH_DY = 0.75  # m: decks of merging roads side by side within this height difference join (no parapet)
+MIN_PIECE = 10.0  # m, shortest deck piece cut where a merging deck comes alongside
+EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
 HAUNCH_SPAN = 40.0  # m, shorter spans keep a constant depth
@@ -98,6 +101,8 @@ PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers bet
     CABLE_STAYED: {ROAD: 120.0, MIXED: 120.0, RAIL: 120.0, PATH: 100.0},
 }
 MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along a bridge
+SHARED_NODE_GAP = 1.0  # m: an intersection this close to a node two ways share is where they join
+SHARED_CROSSING_REACH = 10.0  # m beyond both half widths around a crossing of two connected ways
 RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
 LONG_BRIDGE = 150.0  # m: longer decks get fewer, longer spans
 MAX_LONG_SPAN = 90.0  # m
@@ -122,9 +127,12 @@ RAILWAYS = ("rail", "light_rail", "tram", "subway", "narrow_gauge", "monorail", 
 
 
 def layer_of(tags, default: int) -> int:
+    """OSM layer (default where untagged or no number). Works with plain dicts and osmium tag
+    lists alike (osmium's get only takes a string default)."""
+    value = tags.get("layer")
     try:
-        return int(float(tags.get("layer", default)))
-    except (TypeError, ValueError):
+        return int(float(value)) if value is not None else default
+    except (ValueError, OverflowError):
         return default
 
 
@@ -421,6 +429,33 @@ def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSIN
     return False
 
 
+def _shared_vertices(a: np.ndarray, b: np.ndarray, tol: float = 1e-6) -> np.ndarray:
+    """Vertices of polyline `a` that are also vertices of `b` (the nodes two ways share)."""
+    if not len(a) or not len(b):
+        return np.zeros((0, 2))
+    d = np.abs(a[:, None, :] - b[None, :, :]).max(axis=2)
+    return a[(d <= tol).any(axis=1)]
+
+
+def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
+               min_sin: float = MIN_CROSSING_SIN) -> list[tuple[float, float]]:
+    """Points where `under` crosses `bridge` at an angle, at least SHARED_NODE_GAP from the
+    shared vertices `shared` (where a ramp branches off, the two only touch)."""
+    inter = under.intersection(bridge)
+    if inter.is_empty:
+        return []
+    out = []
+    for g in getattr(inter, "geoms", [inter]):
+        c = g if g.geom_type == "Point" else g.representative_point()
+        if len(shared) and np.hypot(shared[:, 0] - c.x, shared[:, 1] - c.y).min() < SHARED_NODE_GAP:
+            continue
+        du = _direction(under, under.project(c))
+        db = _direction(bridge, bridge.project(c))
+        if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+            out.append((c.x, c.y))
+    return out
+
+
 class Clearance:
     """Ways a bridge must clear: their course, surface height, width, layer and OSM nodes."""
 
@@ -448,8 +483,10 @@ class Clearance:
                  ramps_only: bool = False) -> np.ndarray:
         """Minimum deck TOP height per point (-inf where nothing passes underneath), before the
         deck depth is added: the surface below + its clearance. Only ways that cross the bridge
-        count; ways sharing a node with the structure (its approaches), ways at the same or a
-        higher layer and (with `ramps_only`) anything but roads and railways do not."""
+        count; ways at the same or a higher layer and (with `ramps_only`) anything but roads and
+        railways do not. A way sharing a node with the structure (its approach, a deck it
+        branches off) counts only where it crosses the structure away from the shared nodes (a
+        flyover ramp passing back over the deck it left)."""
         pts = np.asarray(pts, float)
         req = np.full(len(pts), -np.inf)
         if len(pts) < 2:
@@ -459,12 +496,19 @@ class Clearance:
         bridge = LineString(pts)
         for k in self._query(bridge.buffer(half + reach + 30.0)):
             u = self.items[int(k)]
-            if u.layer >= layer or (nodes and u.nodes & nodes) or (ramps_only and not u.ramp):
-                continue
-            if not _crosses(u.line, bridge):
+            if u.layer >= layer or (ramps_only and not u.ramp):
                 continue
             d = shapely.distance(shapely.points(pts), u.line)
             near = d <= u.half + half + reach
+            if nodes and u.nodes & nodes:
+                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts))
+                if not at:
+                    continue
+                # Only around the crossings: beside the shared node the two run side by side.
+                around = u.half + half + reach + SHARED_CROSSING_REACH
+                near &= shapely.distance(shapely.points(pts), shapely.multipoints(at)) <= around
+            elif not _crosses(u.line, bridge):
+                continue
             if not near.any():
                 continue
             # Surface height of the way below at its nearest point.
@@ -532,6 +576,7 @@ class Deck:
     room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
     pier_at: list[float] | None = None  # stations for piers (mapped, or the outline's main deck's); gaps get generated ones
     pier_mapped: bool = False  # pier_at comes from mapped bridge:support=pier nodes
+    clear_under: float = 0.0  # m its traffic needs under a structure above (0: CLEARANCE by carries)
 
     @property
     def length(self) -> float:
@@ -799,6 +844,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                            frozenset(n for w in group_ways for n in w.nodes))
             d.primary = j == primary
             d.group = o.osm_id
+            d.clear_under = _clear_under(group_ways)
             decks.append(d)
     rest = [w for i, w in enumerate(bridges) if i not in member_of] + leftover
     for ch in _chains(rest):
@@ -813,6 +859,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                                 top, np.full(len(p), half), np.full(len(p), half),
                                 _default_parapet(w0.carries, material, sl, None),
                                 _default_parapet(w0.carries, material, sr, None), nodes, frozenset(nodes)))
+        decks[-1].clear_under = _clear_under([w for w, _ in ch])
     # An end where another deck continues (a deck junction on the bridge) has no abutment.
     on_deck: dict[int, int] = {}
     for d in decks:
@@ -823,6 +870,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
         _room(d, clearance)
     _close_groups(decks)
+    cuts = _touch_runs(decks)
     # The main deck of an outline first: the others put their piers where it has them.
     order = sorted(range(len(decks)), key=lambda k: (decks[k].group, not decks[k].primary, k))
     main: dict[int, Deck] = {}
@@ -840,7 +888,47 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         _haunches(d)
         if d.group and d.primary:
             main[d.group] = d
-    return decks
+    return [p for k, d in enumerate(decks) for p in _cut(d, cuts.get(k))]
+
+
+@dataclass
+class Stacking:
+    """Two decks crossing with less room between them than the lower one needs."""
+    upper: int  # osm_id of the upper deck
+    lower: int
+    gap: float  # m from the lower deck top to the upper deck's underside (< 0: the bodies cut)
+    need: float  # m the lower deck's traffic needs
+    x: float
+    z: float
+
+
+def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
+    """Crossing decks (centrelines crossing at an angle, away from nodes they share) whose upper
+    underside is less than the lower deck's clearance (`clear_under`: maxheight tags of its
+    roads, else CLEARANCE by what it carries) above the lower deck top: what the grade limits
+    left unresolved, reported by the build."""
+    need = {ROAD: CLEARANCE["road"], MIXED: CLEARANCE["road"], RAIL: CLEARANCE["rail"], PATH: CLEARANCE["path"],
+            WATER: 0.0}
+    lines = [LineString(d.pts) for d in decks]
+    tree = shapely.STRtree(lines) if lines else None
+    out = []
+    for i, a in enumerate(decks):
+        for j in sorted(int(k) for k in tree.query(lines[i])) if tree is not None else []:
+            if j <= i:
+                continue
+            b = decks[j]
+            shared = _shared_vertices(a.pts, b.pts)
+            for x, z in _crossings(lines[i], lines[j], shared):
+                p = shapely.Point(x, z)
+                ya, da = (float(np.interp(lines[i].project(p), arclength(a.pts), v)) for v in (a.y, a.depth))
+                yb, db = (float(np.interp(lines[j].project(p), arclength(b.pts), v)) for v in (b.y, b.depth))
+                up, lo, gap = (a, b, ya - da - yb) if ya >= yb else (b, a, yb - db - ya)
+                if lo.carries == RAIL:
+                    gap -= TRACK_HEIGHT  # the rail clearance counts from the rail, above the formation
+                clear = lo.clear_under or need[lo.carries]
+                if gap < clear - 0.1:
+                    out.append(Stacking(up.osm_id, lo.osm_id, round(gap, 2), clear, x, z))
+    return out
 
 
 def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray, Sequence[int]], np.ndarray]:
@@ -945,6 +1033,132 @@ def _close_groups(decks: list[Deck]) -> None:
                         d.parapet_right = P_NONE
 
 
+def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) -> np.ndarray:
+    """Per point of `d`: deck `o` runs alongside on `side` (+1 left, -1 right) close enough to
+    touch the edge `w` (within GROUP_GAP), or the edge lies on `o` (two decks converging on
+    their junction node overlap), at most `max_dy` higher or lower (None: any height)."""
+    ol = LineString(o.pts)
+    proj = shapely.line_locate_point(ol, shapely.points(d.pts))
+    q = np.array([ol.interpolate(t).coords[0] for t in proj])
+    nl = left_normals(d.pts)
+    off = np.einsum("ij,ij->i", q - d.pts, nl) * side
+    dist = np.linalg.norm(q - d.pts, axis=1)
+    o_w = float(np.median(np.maximum(o.w_left, o.w_right)))
+    near = (off > 0.5) & (dist < w + o_w + GROUP_GAP) & (np.abs(off) > 0.7 * dist)
+    # The edge on the other deck's surface (its own width, before `_close_groups` met it
+    # halfway); nearest to its end means a deck continuing there, not one alongside.
+    edge = shapely.points(d.pts + nl * (side * w)[:, None])
+    at = shapely.line_locate_point(ol, edge)
+    inner = (at > EDGE_INSIDE) & (at < ol.length - EDGE_INSIDE)
+    near |= inner & (shapely.distance(edge, ol) < o_w - EDGE_INSIDE)
+    if max_dy is not None:
+        near &= np.abs(np.interp(proj, arclength(o.pts), o.y) - d.y) <= max_dy
+    return near
+
+
+def _touch_runs(decks: list[Deck]) -> dict[int, list[list]]:
+    """Decks of roads that merge or diverge on a bridge (they share a node) run side by side
+    near the junction: the parapet between them would stand in the other's lane. Such a deck
+    is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
+    the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
+    in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
+    lose its parapet rather than keep a wall in a lane). Decks of one outline count too
+    (`_close_groups` already drops the parapet of decks alongside for most of their length).
+    Returns deck index -> runs [i0, i1, no parapet left, no parapet right] for the decks to
+    cut; `_cut` cuts them once the supports are laid out on the whole deck."""
+    by_node: dict[int, list[int]] = {}
+    for k, d in enumerate(decks):
+        for n in d.nodes:
+            by_node.setdefault(n, []).append(k)
+    out: dict[int, list[list]] = {}
+    for k, d in enumerate(decks):
+        if len(d.pts) < 3:
+            continue
+        linked = {j for n in d.nodes for j in by_node[n] if j != k}
+        if d.group:
+            linked |= {j for j, o in enumerate(decks) if j != k and o.group == d.group}
+        state = np.zeros((len(d.pts), 2), bool)  # touching on the left / right
+        for j in sorted(linked):
+            for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
+                state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
+        if not state.any():
+            continue
+        s = arclength(d.pts)
+        # Runs of equal state (a point's state holds for the segment after it); short runs join
+        # the shorter neighbour, touching wherever either touched.
+        runs = []  # [i0, i1, left, right]
+        for i in range(len(s) - 1):
+            st_ = (bool(state[i, 0] or state[i + 1, 0]), bool(state[i, 1] or state[i + 1, 1]))
+            if runs and (runs[-1][2], runs[-1][3]) == st_:
+                runs[-1][1] = i + 1
+            else:
+                runs.append([i, i + 1, *st_])
+        for _ in range(4 * len(runs)):  # every step merges two runs or makes a short one long
+            if len(runs) < 2:
+                break
+            lengths = [s[r[1]] - s[r[0]] for r in runs]
+            m = int(np.argmin(lengths))
+            if lengths[m] >= MIN_PIECE:
+                break
+            if m == 0:
+                n = 1
+            elif m == len(runs) - 1:
+                n = m - 1
+            else:
+                n = m - 1 if lengths[m - 1] <= lengths[m + 1] else m + 1
+            covers = (runs[m][2] or not runs[n][2]) and (runs[m][3] or not runs[n][3])
+            if lengths[n] >= 2 * MIN_PIECE and covers:
+                # A long neighbour gives up the metres the short run lacks (only to a run
+                # without a parapet where the neighbour has none: no wall onto a lane).
+                if n > m:
+                    cut = int(np.searchsorted(s, s[runs[m][0]] + MIN_PIECE))
+                    runs[m][1] = runs[n][0] = min(cut, runs[n][1] - 1)
+                else:
+                    cut = int(np.searchsorted(s, s[runs[m][1]] - MIN_PIECE, side="right")) - 1
+                    runs[m][0] = runs[n][1] = max(cut, runs[n][0] + 1)
+                continue
+            a, b = sorted((m, n))
+            runs[a:b + 1] = [[runs[a][0], runs[b][1], runs[a][2] or runs[b][2], runs[a][3] or runs[b][3]]]
+            # neighbours that now have the same state are one run
+            merged = [runs[0]]
+            for r in runs[1:]:
+                if (merged[-1][2], merged[-1][3]) == (r[2], r[3]):
+                    merged[-1][1] = r[1]
+                else:
+                    merged.append(r)
+            runs = merged
+        out[k] = runs
+    return out
+
+
+def _cut(d: Deck, runs: list[list] | None) -> list[Deck]:
+    """The pieces of deck `d` for its runs (`_touch_runs`); each piece keeps the supports laid
+    out on the whole deck within it (stations from the piece start)."""
+    if not runs or d.structure == TIED_ARCH:  # one arch over the whole span: never cut
+        return [d]
+    s = arclength(d.pts)
+    longest = max(range(len(runs)), key=lambda q: s[runs[q][1]] - s[runs[q][0]])
+    out = []
+    for q, (i0, i1, left, right) in enumerate(runs):
+        sl = slice(i0, i1 + 1)
+        a, b = float(s[i0]), float(s[i1])
+        last = q == len(runs) - 1
+        sup = [replace(u, station=u.station - a) for u in d.supports
+               if a <= u.station < b or (last and u.station >= a)]
+        structure, sup_h = d.structure, d.super_height
+        if structure in (CABLE_STAYED, SUSPENSION) and not any(u.kind == PYLON for u in sup):
+            structure, sup_h = BEAM, 0.0  # the approach spans of the long-span deck
+        elif structure == TRUSS and q != longest:
+            structure, sup_h = BEAM, 0.0  # one through truss (no truss wall in a merging lane)
+        out.append(replace(d, structure=structure, super_height=sup_h, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
+                           depth=d.depth[sl], room=None if d.room is None else d.room[sl],
+                           open_start=d.open_start if q == 0 else True, open_end=d.open_end if last else True,
+                           parapet_left=P_NONE if left else d.parapet_left,
+                           parapet_right=P_NONE if right else d.parapet_right,
+                           primary=d.primary and q == longest, supports=sup))
+    return out
+
+
 def _haunches(d: Deck) -> None:
     """Beam bridges with piers: the girder is deeper over the piers (haunch) and slenderer in
     the spans (depth by span instead of total length), within the room above what is below.
@@ -975,6 +1189,12 @@ def _haunches(d: Deck) -> None:
         top = float(np.interp(sup.station, s, under))
         sup.y_top = top
         sup.y_bottom = min(sup.y_bottom, top - 0.2)
+
+
+def _clear_under(ways: list[StructureWay]) -> float:
+    """What the roads on a deck need under a structure above (as the road network registers
+    them: road_clearance by tags); 0 for decks without roads (CLEARANCE by what they carry)."""
+    return max((road_clearance(w.tags) for w in ways if w.carries == ROAD), default=0.0)
 
 
 def _make_deck(osm_id, osm_type, structure, material, carries, layer, p, top, wl, wr, pl, pr, chain_nodes,

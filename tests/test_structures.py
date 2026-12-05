@@ -1,8 +1,9 @@
 import struct
 
 import numpy as np
+import osmium
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from omniabus_importer import structures as st
 from omniabus_importer.road_network import NetWay, RoadNetwork
@@ -114,7 +115,10 @@ def test_clearance_counts_only_lower_unconnected_ways():
     assert req.max() == pytest.approx(6.5)
     assert np.isinf(req[0]) and np.isinf(req[-1])
     assert np.isinf(c.required(bridge, 5.0, 0)).all(), "same layer does not count"
-    assert np.isinf(c.required(bridge, 5.0, 1, nodes=[7])).all(), "connected ways do not count"
+    assert np.isfinite(c.required(bridge, 5.0, 1, nodes=[7])).any(), "a connected way crossing elsewhere counts"
+    c2 = st.Clearance()
+    c2.add(np.array([[0.0, -50.0], [0.0, 0.0]]), np.array([2.0, 2.0]), 4.0, 4.5, 0, nodes=[7, 8])  # ends on the bridge
+    assert np.isinf(c2.required(bridge, 5.0, 1, nodes=[8])).all(), "a way joining at a shared node does not count"
     assert c.blocked(1).contains(Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)]))
 
 
@@ -309,6 +313,19 @@ def test_tags():
     assert st.tunnel_kind({"tunnel": "yes"}) == "tunnel"
     assert st.tunnel_kind({"tunnel": "culvert"}) == "culvert"
     assert st.layer_of({"layer": "x"}, 1) == 1 and st.layer_of({"layer": "-2"}, 0) == -2
+    assert st.layer_of({}, -1) == -1
+    assert st.layer_of({"layer": "inf"}, 1) == 1 and st.layer_of({"layer": "nan"}, 0) == 0
+
+
+def test_layer_of_reads_osmium_tag_lists(tmp_path):
+    # osmium's TagList.get only accepts a string default: an int default made every OSM layer
+    # read as the default (all bridges layer 1), so stacked ramps never cleared each other.
+    osm = tmp_path / "w.osm"
+    osm.write_text('<osm version="0.6"><node id="1" lat="0" lon="0"/><node id="2" lat="0" lon="0.001"/>'
+                   '<way id="7"><nd ref="1"/><nd ref="2"/><tag k="bridge" v="yes"/><tag k="layer" v="2"/></way>'
+                   '<way id="8"><nd ref="1"/><nd ref="2"/><tag k="bridge" v="yes"/></way></osm>')
+    got = {w.id: st.layer_of(w.tags, 1) for w in osmium.FileProcessor(str(osm), osmium.osm.WAY)}
+    assert got == {7: 2, 8: 1}
     assert st.structure_type({"bridge:structure": "humpback"}) == st.ARCH
     assert st.material_of({}, st.TRUSS) == st.STEEL and st.material_of({"bridge:material": "wood"}, st.BEAM) == st.WOOD
 
@@ -626,3 +643,348 @@ def test_a_pier_mapped_under_a_lower_bridge_does_not_carry_the_upper_one():
     d = next(d for d in decks if d.osm_id == 2)
     assert not d.pier_mapped
     assert len([u for u in d.supports if u.kind != st.ABUTMENT]) >= 3
+
+
+def _crossing_ramp_ways():
+    """A layer-1 bridge (x -150..150 along z = 0) with a layer-2 flyover ramp that leaves it at
+    x = -120 and crosses back over it at x = 40, then lands on the ground at z = -150."""
+    return [NetWay(1, [1, 2], np.array([[-300.0, 0.0], [-150.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-150.0, 0.0], [-120.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[-120.0, 0.0], [150.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(4, [4, 5], np.array([[150.0, 0.0], [300.0, 0.0]]), 4.0, False),
+            NetWay(5, [3, 6, 7, 8], np.array([[-120.0, 0.0], [-40.0, 50.0], [40.0, 50.0], [40.0, -150.0]]), 3.0,
+                   True, layer=2),
+            NetWay(6, [8, 9], np.array([[40.0, -150.0], [40.0, -300.0]]), 3.0, False)]
+
+
+def test_a_higher_layer_ramp_clears_the_bridge_it_leaves_and_crosses():
+    # One connected deck network (an interchange): the flyover is part of the same component
+    # as the bridge it crosses, yet must pass over it with the full clearance.
+    t = Terrain(np.zeros((320, 320), np.float32), 2.0, -320.0, -320.0)
+    ways = _crossing_ramp_ways()
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    bp, by = net.profile(ways[2])
+    rp, ry = net.profile(ways[4])
+    low = float(np.interp(40.0, bp[:, 0], by))
+    k = np.argmin(np.hypot(rp[:, 0] - 40.0, rp[:, 1]))
+    depth = st.deck_depth(st.BEAM, st.ROAD, 374.0)
+    assert ry[k] - depth - low >= st.CLEARANCE["road"] - 0.05, f"{ry[k]:.2f} over {low:.2f}"
+    grade = np.abs(np.diff(ry)) / np.maximum(np.linalg.norm(np.diff(rp, axis=0), axis=1), 1e-9)
+    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 0.02
+
+
+def _footprint(d):
+    nl = st.left_normals(d.pts)
+    return Polygon(np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]])).buffer(0)
+
+
+def _side_parapets(d):
+    return d.parapet_left, d.parapet_right
+
+
+def test_decks_merging_at_a_node_have_no_parapet_where_they_run_side_by_side():
+    # A link deck converging onto the main deck at node 2 (both at the same height, no outline):
+    # where they run side by side the parapet between them would stand in the other's lane.
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 10.0)
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 10.0, half=2.5)
+    decks = st.build_decks([main, link], [], st.Clearance(), _flat(0.0))
+    for d in decks:
+        if d.length < 1.0:
+            continue
+        others = [o for o in decks if o is not d]
+        nl = st.left_normals(d.pts)
+        for k in range(0, len(d.pts), 3):
+            for o in others:
+                ol = LineString(o.pts)
+                q = np.asarray(ol.interpolate(ol.project(Point(d.pts[k]))).coords[0])
+                off = float(np.dot(q - d.pts[k], nl[k]))
+                dist = float(np.linalg.norm(q - d.pts[k]))
+                if dist < 1e-6 or abs(off) < 0.7 * dist:
+                    continue  # ahead/behind (its continuation), not beside
+                w_self = d.w_left[k] if off > 0 else d.w_right[k]
+                w_o = float(np.median(np.maximum(o.w_left, o.w_right)))
+                if dist < w_self + w_o - 0.5:  # the decks overlap here: no parapet on that side
+                    assert _side_parapets(d)[0 if off > 0 else 1] == st.P_NONE, (d.osm_id, k, dist)
+        for o in others:  # no parapet standing on another deck (up to the junction node)
+            inside = _footprint(o).buffer(-0.5)
+            for c, sgn in ((0, 1.0), (1, -1.0)):
+                edge = d.pts + nl * (sgn * (d.w_left if c == 0 else d.w_right))[:, None]
+                if any(inside.contains(Point(e)) for e in edge[1:-1]):
+                    assert _side_parapets(d)[c] == st.P_NONE, (d.osm_id, o.osm_id, c)
+    pieces = [d for d in decks if d.osm_id == 1 and d.pts[:, 0].max() <= 100.0 + 1e-6]
+    assert len(pieces) >= 2, "the main deck is cut where the link comes alongside"
+    assert any(st.P_NONE not in _side_parapets(d) for d in pieces), "away from the link it keeps its parapets"
+    ends = sorted((tuple(d.pts[0].round(6)), tuple(d.pts[-1].round(6)), d.open_start, d.open_end) for d in pieces)
+    for a, b in zip(ends[:-1], ends[1:]):
+        assert a[1] == b[0] and a[3] and b[2], "pieces share the cut point and are open there"
+    assert sum(1 for d in pieces for u in d.supports if u.kind == st.ABUTMENT) == 1, "one abutment, at x = 0"
+
+
+def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there():
+    # VOEST-Brücke: a link deck on the outline comes alongside the motorway deck only near its
+    # end (less than half its length): no parapet there, the rest keeps it.
+    outline = st.Outline(902, Polygon([(-5, -10), (205, -10), (205, 70), (-5, 70)]), {})
+    main = _way(1, [1, 2], [[0, 0], [200, 0]], 12.0)
+    link = _way(2, [3, 4, 5], [[0, 60], [120, 30], [200, 9]], 12.0, half=2.5)
+    decks = st.build_decks([main, link], [outline], st.Clearance(), _flat(0.0))
+    mains = sorted((d for d in decks if d.pts[:, 1].max() < 1.0), key=lambda d: d.pts[0, 0])
+    assert len(mains) >= 2
+    # The link lies at +z, i.e. on the right of the main deck (left of +x is -z).
+    assert mains[0].parapet_right != st.P_NONE and mains[-1].parapet_right == st.P_NONE
+    assert all(d.parapet_left != st.P_NONE for d in mains)
+
+
+def test_stacking_conflicts_report_crossing_decks_without_clear_height():
+    low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0)
+    high = _way(2, [3, 4], [[1, -50], [1, 50]], 9.0)  # 3 m above: bodies nearly touch
+    clear = _way(3, [5, 6], [[20, -50], [20, 50]], 14.0)  # 8 m above: fine
+    joined = _way(4, [2, 7], [[50, 0], [80, 40]], 6.0)  # continues the low deck at node 2
+    decks = st.build_decks([low, high, clear, joined], [], st.Clearance(), _flat(0.0))
+    got = st.stacking_conflicts(decks)
+    assert [(c.upper, c.lower) for c in got] == [(2, 1)]
+    assert got[0].gap < 3.0 and got[0].need == st.CLEARANCE["road"]
+    assert (got[0].x, got[0].z) == pytest.approx((1.0, 0.0))
+
+
+def test_a_ramp_merging_on_a_bridge_is_level_with_the_deck_where_they_touch():
+    # The link starts on a 12 m high bank and joins the flat main deck at node 3 (0, 0): where
+    # the two run side by side their surfaces must meet (no step between merging lanes).
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0  # the bank under the link's ground start (x < -80, z > 0)
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9),
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=7),
+            NetWay(5, [7, 8, 3], np.array([[-90.0, 45.0], [-40.0, 9.0], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp, my = net.profile(ways[1])
+    lp, ly = net.profile(ways[4])
+    main = LineString(mp)
+    side = [k for k in range(len(lp)) if 0.5 < main.distance(Point(lp[k])) < 4.0 + 3.0]
+    assert len(side) > 5
+    step = [abs(ly[k] - np.interp(main.project(Point(lp[k])), st.arclength(mp), my)) for k in side]
+    assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"
+
+
+def test_two_outline_decks_converging_on_one_node_have_no_parapet_between_them():
+    # VOEST-Brücke north end: two link carriageways meet at one node and continue as one deck.
+    # Near the node they meet halfway (_close_groups) with their centrelines a metre apart.
+    outline = st.Outline(903, Polygon([(-5, -40), (205, -40), (205, 40), (-5, 40)]), {})
+    a = _way(1, [1, 3], [[0, 30], [40, 2], [100, 0]], 12.0, half=2.5)
+    b = _way(2, [2, 3], [[0, -30], [40, -2], [100, 0]], 12.0, half=2.5)
+    c = _way(3, [3, 4], [[100, 0], [200, 0]], 12.0)
+    decks = st.build_decks([a, b, c], [outline], st.Clearance(), _flat(0.0))
+    node = np.array([100.0, 0.0])
+    for d in decks:
+        if d.pts[:, 0].max() > 100.0 + 1e-6 or np.linalg.norm(d.pts[-1] - node) > 1e-6:
+            continue  # only the pieces of a and b reaching the node
+        facing = 0 if d.pts[0, 1] > 0 else 1  # left of +x is -z: a (z > 0) has b on its left
+        assert _side_parapets(d)[facing] == st.P_NONE, (d.osm_id, d.pts[0], _side_parapets(d))
+
+
+def test_a_tunnel_of_two_layers_is_one_tube_network_not_a_dead_end():
+    # A layer -1 tunnel way continuing as a layer -2 way between two portals: one network.
+    h = np.zeros((120, 120), np.float32)
+    h[:, 40:80] = 12.0  # a hill over x = -40..40
+    t = Terrain(h, 2.0, -120.0, -120.0)
+    ways = [NetWay(1, [1, 2], np.array([[-110.0, 0.0], [-60.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-60.0, 0.0], [0.0, 0.0]]), 4.0, False, True, -1),
+            NetWay(3, [3, 4], np.array([[0.0, 0.0], [60.0, 0.0]]), 4.0, False, True, -2),
+            NetWay(4, [4, 5], np.array([[60.0, 0.0], [110.0, 0.0]]), 4.0, False)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    assert net.dropped == set()
+    _, y = net.profile(ways[2])
+    assert y.min() < 12.0 - st.TUBE_HEIGHT[st.ROAD], "the tube runs under the hill"
+
+
+def test_cut_deck_pieces_keep_the_supports_of_the_whole_deck(monkeypatch):
+    def build():
+        main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 10.0)
+        link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 10.0, half=2.5)
+        return [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+
+    pieces = build()
+    monkeypatch.setattr(st, "_touch_runs", lambda decks: {})
+    (whole,) = build()
+    assert len(pieces) >= 2
+    got = sorted((u.kind, round(u.x, 1)) for d in pieces for u in d.supports)
+    want = sorted((u.kind, round(u.x, 1)) for u in whole.supports)
+    assert got == want and any(k != st.ABUTMENT for k, _ in want)
+    for d in pieces:
+        for u in d.supports:
+            assert -1e-6 <= u.station <= d.length + 1e-6
+            assert u.x == pytest.approx(float(np.interp(u.station, st.arclength(d.pts), d.pts[:, 0])), abs=1.0)
+
+
+def test_stacking_conflicts_over_a_rail_deck_count_from_the_rail():
+    rail = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0 + st.TRACK_HEIGHT, carries=st.RAIL)  # formation 6
+    road = _way(2, [3, 4], [[1, -50], [1, 50]], 6.0 + 5.7 + 0.3 + 2.3)  # 5.7 + 0.3 over the formation
+    decks = st.build_decks([rail, road], [], st.Clearance(), _flat(0.0))
+    got = st.stacking_conflicts(decks)
+    assert [(c.upper, c.lower) for c in got] == [(2, 1)], "only 0.3 m less the track over the rail"
+
+
+def test_a_tunnel_starting_at_a_bridge_is_not_dropped():
+    # Bridge over a ditch straight into a tunnel under a hill (they share node 3).
+    h = np.zeros((140, 140), np.float32)
+    h[:, 70:110] = 14.0  # the hill over x = 0..80
+    h[:, 30:50] = -4.0  # the ditch under the bridge, x = -80..-40
+    t = Terrain(h, 2.0, -140.0, -140.0)
+    ways = [NetWay(1, [1, 2], np.array([[-130.0, 0.0], [-90.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-90.0, 0.0], [-10.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[-10.0, 0.0], [90.0, 0.0]]), 4.0, False, True, -1),
+            NetWay(4, [4, 5], np.array([[90.0, 0.0], [130.0, 0.0]]), 4.0, False)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    assert net.dropped == set()
+    _, ty = net.profile(ways[2])
+    assert ty.max() < 14.0 - st.TUBE_HEIGHT[st.ROAD], "the tube stays under the hill"
+    _, by = net.profile(ways[1])
+    assert by.max() < 3.0, "the bridge does not climb onto a tube left at the terrain"
+
+
+def test_cut_pieces_of_a_cable_stayed_deck_keep_one_pylon_deck():
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 30.0, tags={"bridge:structure": "cable-stayed"})
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 30.0, half=2.5)
+    pieces = [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+    assert len(pieces) >= 2
+    stayed = [d for d in pieces if d.structure == st.CABLE_STAYED]
+    assert len(stayed) == 1 and any(u.kind == st.PYLON for u in stayed[0].supports)
+    assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not stayed[0])
+
+
+def test_cut_pieces_of_a_truss_deck_keep_one_truss():
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 12.0, tags={"bridge:structure": "truss"})
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 12.0, half=2.5)
+    pieces = [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+    assert len(pieces) >= 2
+    truss = [d for d in pieces if d.structure == st.TRUSS]
+    assert len(truss) == 1 and truss[0].length == max(d.length for d in pieces)
+    assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not truss[0])
+
+
+def test_stacking_conflicts_use_the_maxheight_of_the_lower_deck():
+    low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0, tags={"maxheight": "3.5"})
+    high = _way(2, [3, 4], [[1, -50], [1, 50]], 6.0 + 4.0 + 2.3)  # ~4 m under it: enough for 3.6 m
+    decks = st.build_decks([low, high], [], st.Clearance(), _flat(0.0))
+    assert next(d for d in decks if d.osm_id == 1).clear_under == pytest.approx(3.6)
+    assert st.stacking_conflicts(decks) == []
+    tall = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0, tags={"maxheight:physical": "5.2"})
+    got = st.stacking_conflicts(st.build_decks([tall, high], [], st.Clearance(), _flat(0.0)))
+    assert [(c.upper, c.lower, c.need) for c in got] == [(2, 1, 5.2)]
+
+
+def test_a_bridge_whose_layer_changes_along_it_keeps_its_profile():
+    def deck(layer2):
+        t = Terrain(np.zeros((240, 240), np.float32), 2.0, -240.0, -240.0)
+        ways = [NetWay(1, [1, 2], np.array([[-230.0, 0.0], [-200.0, 0.0]]), 4.0, False),
+                NetWay(2, [2, 3], np.array([[-200.0, 0.0], [0.0, 0.0]]), 4.0, True, layer=1),
+                NetWay(3, [3, 4], np.array([[0.0, 0.0], [200.0, 0.0]]), 4.0, True, layer=layer2),
+                NetWay(4, [4, 5], np.array([[200.0, 0.0], [230.0, 0.0]]), 4.0, False),
+                NetWay(5, [6, 7], np.array([[-60.0, -100.0], [-60.0, 100.0]]), 4.0, False)]  # under it
+        net = RoadNetwork(ways, t, 0.1, st.Clearance())
+        return np.concatenate([net.profile(ways[1])[1], net.profile(ways[2])[1]])
+
+    assert deck(2) == pytest.approx(deck(1), abs=0.01), "layer 1 -> 2 along one bridge: same as all layer 1"
+
+
+def test_a_flyover_continuing_into_the_lower_deck_network_still_clears_it():
+    # VOEST bypass: the layer-2 flyover runs on as a layer-1 bridge (a plain continuation, no
+    # junction) that joins the network of the deck it crosses: still split by layer.
+    t = Terrain(np.zeros((320, 320), np.float32), 2.0, -320.0, -320.0)
+    ways = _crossing_ramp_ways()[:5] + [
+        NetWay(6, [8, 9], np.array([[40.0, -150.0], [150.0, -150.0]]), 3.0, True, layer=1),
+        NetWay(7, [9, 4], np.array([[150.0, -150.0], [150.0, 0.0]]), 3.0, True, layer=1)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    bp, by = net.profile(ways[2])
+    rp, ry = net.profile(ways[4])
+    low = float(np.interp(40.0, bp[:, 0], by))
+    k = np.argmin(np.hypot(rp[:, 0] - 40.0, rp[:, 1]))
+    assert ry[k] - st.deck_depth(st.BEAM, st.ROAD, 374.0) - low >= st.CLEARANCE["road"] - 0.05
+
+
+@pytest.mark.parametrize("x_first", [False, True])
+def test_a_deck_over_the_lower_part_of_a_layer_changing_bridge_clears_it(x_first):
+    t = Terrain(np.zeros((240, 240), np.float32), 2.0, -240.0, -240.0)
+    a = [NetWay(1, [1, 2], np.array([[-230.0, 0.0], [-200.0, 0.0]]), 4.0, False),
+         NetWay(2, [2, 3], np.array([[-200.0, 0.0], [0.0, 0.0]]), 4.0, True, layer=1),
+         NetWay(3, [3, 4], np.array([[0.0, 0.0], [200.0, 0.0]]), 4.0, True, layer=2),
+         NetWay(4, [4, 5], np.array([[200.0, 0.0], [230.0, 0.0]]), 4.0, False)]
+    x = [NetWay(5, [6, 7], np.array([[-100.0, -230.0], [-100.0, -150.0]]), 4.0, False),
+         NetWay(6, [7, 8], np.array([[-100.0, -150.0], [-100.0, 150.0]]), 4.0, True, layer=2),
+         NetWay(7, [8, 9], np.array([[-100.0, 150.0], [-100.0, 230.0]]), 4.0, False)]
+    ways = x + a if x_first else a + x
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    ap, ay = net.profile(a[1])
+    xp, xy = net.profile(x[1])
+    low = float(np.interp(-100.0, ap[:, 0], ay))
+    top = float(np.interp(0.0, xp[:, 1], xy))
+    assert top - st.deck_depth(st.BEAM, st.ROAD, 300.0) - low >= st.CLEARANCE["road"] - 0.05, (top, low)
+
+
+@pytest.mark.parametrize("x_first", [False, True])
+def test_a_middle_layer_deck_over_the_low_part_of_a_layer_1_to_3_bridge_does_not_cut_it(x_first):
+    t = Terrain(np.zeros((240, 240), np.float32), 2.0, -240.0, -240.0)
+    a = [NetWay(1, [1, 2], np.array([[-230.0, 0.0], [-200.0, 0.0]]), 4.0, False),
+         NetWay(2, [2, 3], np.array([[-200.0, 0.0], [0.0, 0.0]]), 4.0, True, layer=1),
+         NetWay(3, [3, 4], np.array([[0.0, 0.0], [200.0, 0.0]]), 4.0, True, layer=3),
+         NetWay(4, [4, 5], np.array([[200.0, 0.0], [230.0, 0.0]]), 4.0, False)]
+    x = [NetWay(5, [6, 7], np.array([[-100.0, -230.0], [-100.0, -150.0]]), 4.0, False),
+         NetWay(6, [7, 8], np.array([[-100.0, -150.0], [-100.0, 150.0]]), 4.0, True, layer=2),
+         NetWay(7, [8, 9], np.array([[-100.0, 150.0], [-100.0, 230.0]]), 4.0, False)]
+    net = RoadNetwork(x + a if x_first else a + x, t, 0.1, st.Clearance())
+    ap, ay = net.profile(a[1])
+    xp, xy = net.profile(x[1])
+    ya = float(np.interp(-100.0, ap[:, 0], ay))
+    yx = float(np.interp(0.0, xp[:, 1], xy))
+    hi, lo = max(ya, yx), min(ya, yx)
+    assert hi - st.deck_depth(st.BEAM, st.ROAD, 300.0) - lo >= st.CLEARANCE["road"] - 0.05, (ya, yx)
+
+
+@pytest.mark.parametrize("split", ["main", "ramp", "both"])
+def test_merging_decks_stay_level_across_split_osm_ways(split):
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    if split in ("main", "both"):
+        main = [NetWay(2, [2, 20], np.array([[-120.0, 0.0], [-20.0, 0.0]]), 4.0, True, layer=1, rank=9),
+                NetWay(21, [20, 3, 4], np.array([[-20.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)]
+    else:
+        main = [NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)]
+    if split in ("ramp", "both"):
+        ramp = [NetWay(5, [7, 8, 30], np.array([[-90.0, 45.0], [-40.0, 9.0], [-20.0, 4.5]]), 3.0, True, layer=1, rank=7),
+                NetWay(51, [30, 3], np.array([[-20.0, 4.5], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    else:
+        ramp = [NetWay(5, [7, 8, 3], np.array([[-90.0, 45.0], [-40.0, 9.0], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9), *main,
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=7), *ramp]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp = np.vstack([net.profile(w)[0] for w in main])
+    my = np.concatenate([net.profile(w)[1] for w in main])
+    order = np.argsort(mp[:, 0])
+    mp, my = mp[order], my[order]
+    main_line = LineString(mp)
+    lp = np.vstack([net.profile(w)[0] for w in ramp])
+    ly = np.concatenate([net.profile(w)[1] for w in ramp])
+    side = [k for k in range(len(lp)) if 0.5 < main_line.distance(Point(lp[k])) < 4.0 + 3.0]
+    assert len(side) > 5
+    step = [abs(ly[k] - np.interp(lp[k, 0], mp[:, 0], my)) for k in side]
+    assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"
+
+
+def test_merge_ties_near_the_node_survive_a_lower_class_far_piece():
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    main = NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)
+    far = NetWay(5, [7, 8, 30], np.array([[-90.0, 45.0], [-40.0, 9.0], [-20.0, 4.5]]), 3.0, True, layer=1, rank=5)
+    near = NetWay(51, [30, 3], np.array([[-20.0, 4.5], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9), main,
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=5), far, near]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp, my = net.profile(main)
+    lp, ly = net.profile(near)
+    step = [abs(ly[k] - np.interp(lp[k, 0], mp[:, 0], my)) for k in range(len(lp))]
+    assert max(step) < 0.02, f"step {max(step):.3f} m next to the node"
