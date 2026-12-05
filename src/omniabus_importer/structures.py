@@ -1026,12 +1026,6 @@ def _close_groups(decks: list[Deck]) -> None:
                         d.parapet_right = P_NONE
 
 
-def _deck_polygon(d: Deck):
-    nl = left_normals(d.pts)
-    poly = Polygon(np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]]))
-    return poly if poly.is_valid else poly.buffer(0)
-
-
 def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) -> np.ndarray:
     """Per point of `d`: deck `o` runs alongside on `side` (+1 left, -1 right) close enough to
     touch the edge `w` (within GROUP_GAP), or the edge lies on `o` (two decks converging on
@@ -1044,9 +1038,12 @@ def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) 
     dist = np.linalg.norm(q - d.pts, axis=1)
     o_w = float(np.median(np.maximum(o.w_left, o.w_right)))
     near = (off > 0.5) & (dist < w + o_w + GROUP_GAP) & (np.abs(off) > 0.7 * dist)
-    # Strictly inside (a deck continuing at the end only touches the end cap).
-    edge = d.pts + nl * (side * w)[:, None]
-    near |= shapely.contains_xy(_deck_polygon(o).buffer(-EDGE_INSIDE), edge[:, 0], edge[:, 1])
+    # The edge on the other deck's surface (its own width, before `_close_groups` met it
+    # halfway); nearest to its end means a deck continuing there, not one alongside.
+    edge = shapely.points(d.pts + nl * (side * w)[:, None])
+    at = shapely.line_locate_point(ol, edge)
+    inner = (at > EDGE_INSIDE) & (at < ol.length - EDGE_INSIDE)
+    near |= inner & (shapely.distance(edge, ol) < o_w - EDGE_INSIDE)
     if max_dy is not None:
         near &= np.abs(np.interp(proj, arclength(o.pts), o.y) - d.y) <= max_dy
     return near
@@ -1102,8 +1099,10 @@ def _split_touching(decks: list[Deck]) -> list[Deck]:
                 n = m - 1
             else:
                 n = m - 1 if lengths[m - 1] <= lengths[m + 1] else m + 1
-            if lengths[n] >= 2 * MIN_PIECE:
-                # A long neighbour gives up the metres the short run lacks.
+            covers = (runs[m][2] or not runs[n][2]) and (runs[m][3] or not runs[n][3])
+            if lengths[n] >= 2 * MIN_PIECE and covers:
+                # A long neighbour gives up the metres the short run lacks (only to a run
+                # without a parapet where the neighbour has none: no wall onto a lane).
                 if n > m:
                     cut = int(np.searchsorted(s, s[runs[m][0]] + MIN_PIECE))
                     runs[m][1] = runs[n][0] = min(cut, runs[n][1] - 1)

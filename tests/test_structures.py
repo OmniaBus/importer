@@ -672,6 +672,11 @@ def test_a_higher_layer_ramp_clears_the_bridge_it_leaves_and_crosses():
     assert grade.max() <= st.MAX_GRADE[st.ROAD] + 0.02
 
 
+def _footprint(d):
+    nl = st.left_normals(d.pts)
+    return Polygon(np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]])).buffer(0)
+
+
 def _side_parapets(d):
     return d.parapet_left, d.parapet_right
 
@@ -700,7 +705,7 @@ def test_decks_merging_at_a_node_have_no_parapet_where_they_run_side_by_side():
                 if dist < w_self + w_o - 0.5:  # the decks overlap here: no parapet on that side
                     assert _side_parapets(d)[0 if off > 0 else 1] == st.P_NONE, (d.osm_id, k, dist)
         for o in others:  # no parapet standing on another deck (up to the junction node)
-            inside = st._deck_polygon(o).buffer(-0.5)
+            inside = _footprint(o).buffer(-0.5)
             for c, sgn in ((0, 1.0), (1, -1.0)):
                 edge = d.pts + nl * (sgn * (d.w_left if c == 0 else d.w_right))[:, None]
                 if any(inside.contains(Point(e)) for e in edge[1:-1]):
@@ -759,3 +764,19 @@ def test_a_ramp_merging_on_a_bridge_is_level_with_the_deck_where_they_touch():
     assert len(side) > 5
     step = [abs(ly[k] - np.interp(main.project(Point(lp[k])), st.arclength(mp), my)) for k in side]
     assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"
+
+
+def test_two_outline_decks_converging_on_one_node_have_no_parapet_between_them():
+    # VOEST-Brücke north end: two link carriageways meet at one node and continue as one deck.
+    # Near the node they meet halfway (_close_groups) with their centrelines a metre apart.
+    outline = st.Outline(903, Polygon([(-5, -40), (205, -40), (205, 40), (-5, 40)]), {})
+    a = _way(1, [1, 3], [[0, 30], [40, 2], [100, 0]], 12.0, half=2.5)
+    b = _way(2, [2, 3], [[0, -30], [40, -2], [100, 0]], 12.0, half=2.5)
+    c = _way(3, [3, 4], [[100, 0], [200, 0]], 12.0)
+    decks = st.build_decks([a, b, c], [outline], st.Clearance(), _flat(0.0))
+    node = np.array([100.0, 0.0])
+    for d in decks:
+        if d.pts[:, 0].max() > 100.0 + 1e-6 or np.linalg.norm(d.pts[-1] - node) > 1e-6:
+            continue  # only the pieces of a and b reaching the node
+        facing = 0 if d.pts[0, 1] > 0 else 1  # left of +x is -z: a (z > 0) has b on its left
+        assert _side_parapets(d)[facing] == st.P_NONE, (d.osm_id, d.pts[0], _side_parapets(d))
