@@ -580,6 +580,16 @@ def test_edges_split_at_three_spacings_and_meet_in_3d(base):
         part = gm.GroundPart(rings[t].ring, [gm.Face(0, [np.arange(len(rings[t].ring))], [rings[t].terrain])])
         verts = gs.edge_vertices(part)
         assert sum(len(gs._side_points(t, part, verts, k)[0]) for k in gs.edges_of(t)) == len(rings[t].ring) + 4
+    parts = {t: gm.GroundPart(rings[t].ring, [gm.Face(0, [np.arange(len(rings[t].ring))], [rings[t].terrain])])
+             for t in (a, b)}
+    report = gs.seam_report(parts)
+    assert report["shared_edges"] == 1 and report["count_mismatch"] == 0 and report["max_delta"] <= 1.5e-3
+    # Vertices not on the shared edge (both tiles shifted 1 m east: none found on either side)
+    # fail the check instead of passing with nothing to compare.
+    for t in (a, b):
+        parts[t] = gm.GroundPart(rings[t].ring + [1000, 0], parts[t].faces)
+    report = gs.seam_report(parts)
+    assert report["edges"][0]["counts"] == [0, 0] and report["count_mismatch"] == 1
 
 
 def test_boundary_fit_snaps_and_inserts_the_edge_vertices():
