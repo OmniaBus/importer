@@ -536,12 +536,13 @@ def test_merge_points_corners_and_crossings_win():
     assert merge_points(split, [], length).tolist() == split.tolist()
 
 
-def test_edges_split_at_three_spacings_and_meet_in_3d():
+@pytest.mark.parametrize("base", [300.0, 4000.0])  # 4000 m: the edge leans ~0.5 m off the corner lines
+def test_edges_split_at_three_spacings_and_meet_in_3d(base):
     from types import SimpleNamespace
 
     from omniabus_importer import ground_seams as gs
     from omniabus_importer.geo import geodetic_to_ecef
-    a, b = TileId(16, 35369, 22698), TileId(16, 35370, 22698)  # west / east neighbours
+    a, b = TileId(14, 8842, 5674), TileId(14, 8843, 5674)  # west / east neighbours (z14: 1.6 km)
     sides = {}
     for t in (a, b):
         f = t.frame()
@@ -549,14 +550,14 @@ def test_edges_split_at_three_spacings_and_meet_in_3d():
         def terrain(x, z, f=f):
             p = np.column_stack([x, np.zeros_like(x), z])
             lon, lat, _ = f.godot_to_geodetic(p)
-            return f.to_godot(lon, lat, 300.0 + (lon - 14.28) * 1500.0)[:, 1]
+            return f.to_godot(lon, lat, base + (lon - 14.28) * 1500.0)[:, 1]
         sides[t] = gs.TileSide(t, f, terrain, 1.6)
-    edges = gs.decide_edges(sides, 300.0)
+    edges = gs.decide_edges(sides, base)
     shared = tuple(sorted(set(gs.edges_of(a)) & set(gs.edges_of(b))))
     assert len(shared) == 1
     e = edges[shared[0]]
-    length = float(np.linalg.norm(np.subtract(geodetic_to_ecef(e.lon[0], e.lat[0], 300.0),
-                                              geodetic_to_ecef(e.lon[-1], e.lat[-1], 300.0))))
+    length = float(np.linalg.norm(np.subtract(geodetic_to_ecef(e.lon[0], e.lat[0], base),
+                                              geodetic_to_ecef(e.lon[-1], e.lat[-1], base))))
     assert len(e) - 1 == int(np.ceil(length / 4.8))
     rings = {t: gs.tile_boundary(t, sides[t].frame, edges) for t in (a, b)}
     for t in (a, b):
@@ -573,7 +574,12 @@ def test_edges_split_at_three_spacings_and_meet_in_3d():
     assert len(pts[a]) == len(pts[b]) == len(e)
     assert np.linalg.norm(pts[a] - pts[b], axis=1).max() <= 1.5e-3
     # The points stand on the terrain (where the geodetic vertical meets it).
-    assert e.terrain == pytest.approx(300.0 + (e.lon - 14.28) * 1500.0, abs=1e-3)
+    assert e.terrain == pytest.approx(base + (e.lon - 14.28) * 1500.0, abs=1e-3)
+    # Every tile finds all four of its edges' points (corners on two edges), at any height.
+    for t in (a, b):
+        part = gm.GroundPart(rings[t].ring, [gm.Face(0, [np.arange(len(rings[t].ring))], [rings[t].terrain])])
+        verts = gs.edge_vertices(part)
+        assert sum(len(gs._side_points(t, part, verts, k)[0]) for k in gs.edges_of(t)) == len(rings[t].ring) + 4
 
 
 def test_boundary_fit_snaps_and_inserts_the_edge_vertices():

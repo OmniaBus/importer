@@ -283,37 +283,48 @@ def edge_vertices(part: gm.GroundPart) -> dict[int, set[int]]:
     return out
 
 
-def _line_offsets(tile: TileId, xz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Distance of tile-frame points (n, 2) to each of the tile's four corner lines (at
-    ellipsoidal height 0, edges_of order) and their parameter along it: (4, n) each."""
-    f = tile.frame()
-    c = np.array([f.to_godot(*corner_lonlat(k))[[0, 2]] for k in corners(tile)])
+EDGE_TOL = 0.05  # m: a tile-edge vertex lies on its geodetic edge to the millimetre lattice
+
+
+def _edge_offsets(tile: TileId, lon: np.ndarray, lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distance (m) of geodetic points to each of the tile's four Mercator edges (constant
+    latitude north and south, constant longitude east and west; edges_of order) and their
+    parameter along it (lon/lat linear, from the edge's first corner in ring order): (4, n) each.
+    Height-independent: the decided edge points lie on these lines at any height, while in the
+    tile frame they lean ~h·d/R off the corner lines at height 0 (half a metre at 2500 m)."""
+    c = [corner_lonlat(k) for k in corners(tile)]
+    m_lat = 111_320.0
+    m_lon = m_lat * np.cos(np.radians(lat))
     off, along = [], []
     for k in range(4):
-        a, d = c[k], c[(k + 1) % 4] - c[k]
-        along.append((xz - a) @ d / (d @ d))
-        off.append(np.abs((xz[:, 0] - a[0]) * d[1] - (xz[:, 1] - a[1]) * d[0]) / np.linalg.norm(d))
+        (lo0, la0), (lo1, la1) = c[k], c[(k + 1) % 4]
+        if k % 2 == 0:  # north / south: constant latitude
+            off.append(np.abs(lat - la0) * m_lat)
+            along.append((lon - lo0) / (lo1 - lo0))
+        else:  # east / west: constant longitude
+            off.append(np.abs(lon - lo0) * m_lon)
+            along.append((lat - la0) / (la1 - la0))
     return np.array(off), np.array(along)
 
 
 def _side_points(tile: TileId, part: gm.GroundPart, verts: dict[int, set[int]], key: EdgeKey,
-                 tol: float = 0.5) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The part's edge vertices on edge `key`: within `tol` m of the line between its corners at
-    ellipsoidal height 0 (tile frame, as the game finds them) and not nearer another edge's line
-    (corners belong to both). ECEF points at their lowest and highest face height, sorted from
-    key[0] to key[1]."""
+                 tol: float = EDGE_TOL) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The part's edge vertices on edge `key`: within `tol` m of that geodetic edge (at the
+    vertex's own height) and not nearer another edge (corners belong to both). ECEF points at
+    their lowest and highest face height, sorted from key[0] to key[1]."""
     f = tile.frame()
     idx = np.array(sorted(verts), np.int64)
     if not len(idx):
         return np.zeros(0), np.zeros((0, 3)), np.zeros((0, 3))
     xz = part.xz[idx] * gm.QUANT
-    off, along = _line_offsets(tile, xz)
+    lo = np.array([min(verts[i]) for i in idx.tolist()], float) * gm.QUANT
+    hi = np.array([max(verts[i]) for i in idx.tolist()], float) * gm.QUANT
+    lon, lat, _ = f.godot_to_geodetic(np.column_stack([xz[:, 0], hi, xz[:, 1]]))
+    off, along = _edge_offsets(tile, lon, lat)
     k = edges_of(tile).index(key)
     sel = (off[k] <= tol) & (off[k] <= off.min(axis=0) + 1e-3) & (along[k] >= -1e-4) & (along[k] <= 1 + 1e-4)
     s = along[k][sel] if corners(tile)[k] == key[0] else 1 - along[k][sel]
-    idx, xz = idx[sel], xz[sel]
-    lo = np.array([min(verts[i]) for i in idx.tolist()], float) * gm.QUANT
-    hi = np.array([max(verts[i]) for i in idx.tolist()], float) * gm.QUANT
+    xz, lo, hi = xz[sel], lo[sel], hi[sel]
     order = np.argsort(s)
 
     def ecef(y):
@@ -342,5 +353,7 @@ def seam_report(parts: dict[TileId, gm.GroundPart]) -> dict:
             row["max_delta"] = float(max(np.linalg.norm(la - lb, axis=1).max(), np.linalg.norm(ha - hb, axis=1).max()))
         edges.append(row)
     deltas = [e["max_delta"] for e in edges if "max_delta" in e]
-    return {"shared_edges": len(edges), "count_mismatch": sum(e["counts"][0] != e["counts"][1] for e in edges),
+    # Every edge has at least its two corners: fewer on a side means its vertices were not found.
+    return {"shared_edges": len(edges),
+            "count_mismatch": sum(e["counts"][0] != e["counts"][1] or min(e["counts"]) < 2 for e in edges),
             "max_delta": max(deltas) if deltas else 0.0, "edges": edges}

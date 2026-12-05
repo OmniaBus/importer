@@ -57,10 +57,13 @@ Every face has a class:
   the Web-Mercator edge, linear in lon/lat, and an ellipsoidal height): the same 3D points for
   every tile, independent of any frame. Each tile
   transforms them into its own frame and snaps x, z (and the heights) to the millimetre lattice.
-  At terrain height the shared edge therefore leans a few centimetres off the tile's straight
-  quad (`tile.json` `corners`, at ellipsoidal height 0; ~4 cm at 300 m) and follows the bulge of
-  the constant-latitude edges — intended: that is where the two tiles coincide. The game finds a
-  tile edge as an edge used by exactly one face (within 0.5 m of the corner lines).
+  At terrain height the shared edge therefore leans off the tile's straight quad (`tile.json`
+  `corners`, at ellipsoidal height 0) by about h · d / R (d = distance from the tile centre: ~4 cm
+  at 300 m, ~0.5 m at 2500 m, ~0.75 m at 4000 m on z14) and follows the bulge of the
+  constant-latitude edges — intended: that is where the two tiles coincide. A tile edge is an
+  edge used by exactly one face; which side it lies on is best told geodetically (its vertices'
+  lon/lat lie on the Mercator edge to the millimetre at any height, as `ground_seams._side_points`
+  does) or with a tolerance that grows with the height, not a fixed distance to the corner lines.
 - **Points:** the edge split evenly into pieces of at most 3 heightfield spacings (≤ 4.8 m at
   z14; the smaller spacing of the two tiles), plus every crossing of a face outline (decided
   footprints, areas, holes) or chunk line of *either* tile with the edge, each computed in that
