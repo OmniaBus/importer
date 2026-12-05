@@ -197,7 +197,8 @@ class TileBoundary:
     """A tile's outline decided together with its neighbours (stage 3, `ground_seams`): the ring
     of its only vertices on the tile edges (int mm, tile frame, in order) and their explicit
     heights (int mm): the terrain height and, per decided class touching the vertex, that
-    class's height (HEIGHTFIELD where the class does not touch it)."""
+    class's height (HEIGHTFIELD where the class does not touch it). Every face takes the topmost
+    decided height there, else the terrain height (`heights`)."""
 
     def __init__(self, ring: np.ndarray, terrain: np.ndarray, decided: dict[str, np.ndarray]):
         self.ring = np.asarray(ring, np.int64)
@@ -212,14 +213,13 @@ class TileBoundary:
         top = np.full(len(self.ring), HEIGHTFIELD, np.int64)
         for h in self.decided.values():
             top = np.maximum(top, h)
-        # A terrain face meets the topmost decided surface there (as `pinned` inside the tile).
         self.top = np.where(top != HEIGHTFIELD, top, self.terrain)
 
     def heights(self, name: str) -> np.ndarray:
-        """The height a face of class `name` carries at every boundary vertex: its own decided
-        height where its class touches the vertex, else the topmost one, else the terrain."""
-        h = self.decided.get(name)
-        return self.top if h is None or name not in DECIDED else np.where(h != HEIGHTFIELD, h, self.top)
+        """The height every face carries at the boundary vertices (whatever its class `name`): one
+        explicit height per vertex, the same for both tiles, so the faces along a tile edge meet
+        the neighbour's whichever classes the two tiles put there."""
+        return self.top
 
     def _on(self, q: np.ndarray) -> np.ndarray:
         on = ~shapely.contains_xy(self.inner, q[:, 0].astype(float), q[:, 1].astype(float))

@@ -25,6 +25,7 @@ from omniabus_importer import ground_mesh as gm
 from omniabus_importer.geo import geodetic_to_ecef, ecef_to_geodetic
 from omniabus_importer.grid import TileId
 
+SEAM = 0.005  # m
 OFF_GROUND = 2.0  # m: a sample this far above (or below) the face it finds is on a deck or in a tube
 
 
@@ -45,7 +46,9 @@ class TileFaces:
     def lookup(self, ecef: np.ndarray):
         lon, lat, h = ecef_to_geodetic(ecef[:, 0], ecef[:, 1], ecef[:, 2])
         p = self.frame.to_godot(lon, lat, h)
-        pi, fi = self.tree.query(shapely.points(p[:, 0], p[:, 2]), predicate="intersects")
+        # Within 5 mm: a sample right on a tile edge may fall in the millimetre between the two
+        # tiles' snapped vertices.
+        pi, fi = self.tree.query(shapely.points(p[:, 0], p[:, 2]), predicate="dwithin", distance=SEAM)
         return pi, fi, p
 
 

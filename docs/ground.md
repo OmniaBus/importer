@@ -29,7 +29,9 @@ Every face has a class:
 - **Priority** where footprints overlap: road > sidewalk > path > hole > rail > water > the
   surface areas (later paint wins, as in surface.bin; a grass paint makes ground again) > ground.
   A hole never removes a decided face: those are layer-0 ground (a road entering a tunnel is not,
-  there), so a road beside a portal or over a culvert opening keeps its surface.
+  there), so a road beside a portal or over a culvert opening keeps its surface. Layer 0 is told
+  against the terrain as carved by the roads and under the bridge decks, not by the water, rail
+  and cutting carves (which may deepen the terrain under a road at a culvert or a portal).
 - Only layer-0 ground enters: road/sidewalk parts on bridges and in tunnels are left out (decks
   and tubes stay with STRUCTURES).
 - **Tile edges:** every tile's arrangement ends at its tile edges, whose vertices and heights are
@@ -71,10 +73,13 @@ Every face has a class:
 - **Heights (explicit, never `HEIGHTFIELD`):** per point the terrain height = the mean of both
   tiles' final heightfields (bilinear, where the geodetic vertical meets them), and per decided
   class that touches the point (within 5 mm of its footprint in either tile) that class's surface
-  height (the mean over the tiles it touches; the same road triangles, so they agree). A face of
-  a decided class carries its class's height there, any other face the topmost decided height
-  (as `pinned` inside the tile), else the terrain height. A kerb that crosses the tile edge
-  keeps its step: road and sidewalk faces carry their own heights at the shared vertex.
+  height (the mean over the tiles it touches; the same road triangles, so they agree). Every
+  face carries ONE height at an edge point: the topmost decided height there, else the terrain
+  height — the same 3D point in both tiles. (The two tiles may put different classes next to an
+  edge piece, e.g. a path on one side where the other's road wins after simplification; with one
+  height per point the surfaces still meet.) A kerb crossing a tile edge therefore has no step
+  right at the edge: the road face rises to the kerb top at that one point (a wall inside the
+  tile still closes the step up to there).
 - **Region border:** edges with one tile follow the same rules with that tile alone.
 - **Game rule (contract rule 5):** an edge of one face whose two vertices both carry explicit
   heights is linear between them: not split at grid lines, kept at every LOD, no skirt when the
