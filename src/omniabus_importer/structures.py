@@ -576,6 +576,7 @@ class Deck:
     room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
     pier_at: list[float] | None = None  # stations for piers (mapped, or the outline's main deck's); gaps get generated ones
     pier_mapped: bool = False  # pier_at comes from mapped bridge:support=pier nodes
+    clear_under: float = 0.0  # m its traffic needs under a structure above (0: CLEARANCE by carries)
 
     @property
     def length(self) -> float:
@@ -843,6 +844,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                            frozenset(n for w in group_ways for n in w.nodes))
             d.primary = j == primary
             d.group = o.osm_id
+            d.clear_under = _clear_under(group_ways)
             decks.append(d)
     rest = [w for i, w in enumerate(bridges) if i not in member_of] + leftover
     for ch in _chains(rest):
@@ -857,6 +859,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                                 top, np.full(len(p), half), np.full(len(p), half),
                                 _default_parapet(w0.carries, material, sl, None),
                                 _default_parapet(w0.carries, material, sr, None), nodes, frozenset(nodes)))
+        decks[-1].clear_under = _clear_under([w for w, _ in ch])
     # An end where another deck continues (a deck junction on the bridge) has no abutment.
     on_deck: dict[int, int] = {}
     for d in decks:
@@ -901,8 +904,9 @@ class Stacking:
 
 def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
     """Crossing decks (centrelines crossing at an angle, away from nodes they share) whose upper
-    underside is less than the lower deck's clearance (CLEARANCE by what it carries) above the
-    lower deck top: what the grade limits left unresolved, reported by the build."""
+    underside is less than the lower deck's clearance (`clear_under`: maxheight tags of its
+    roads, else CLEARANCE by what it carries) above the lower deck top: what the grade limits
+    left unresolved, reported by the build."""
     need = {ROAD: CLEARANCE["road"], MIXED: CLEARANCE["road"], RAIL: CLEARANCE["rail"], PATH: CLEARANCE["path"],
             WATER: 0.0}
     lines = [LineString(d.pts) for d in decks]
@@ -921,8 +925,9 @@ def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
                 up, lo, gap = (a, b, ya - da - yb) if ya >= yb else (b, a, yb - db - ya)
                 if lo.carries == RAIL:
                     gap -= TRACK_HEIGHT  # the rail clearance counts from the rail, above the formation
-                if gap < need[lo.carries] - 0.1:
-                    out.append(Stacking(up.osm_id, lo.osm_id, round(gap, 2), need[lo.carries], x, z))
+                clear = lo.clear_under or need[lo.carries]
+                if gap < clear - 0.1:
+                    out.append(Stacking(up.osm_id, lo.osm_id, round(gap, 2), clear, x, z))
     return out
 
 
@@ -1184,6 +1189,12 @@ def _haunches(d: Deck) -> None:
         top = float(np.interp(sup.station, s, under))
         sup.y_top = top
         sup.y_bottom = min(sup.y_bottom, top - 0.2)
+
+
+def _clear_under(ways: list[StructureWay]) -> float:
+    """What the roads on a deck need under a structure above (as the road network registers
+    them: road_clearance by tags); 0 for decks without roads (CLEARANCE by what they carry)."""
+    return max((road_clearance(w.tags) for w in ways if w.carries == ROAD), default=0.0)
 
 
 def _make_deck(osm_id, osm_type, structure, material, carries, layer, p, top, wl, wr, pl, pr, chain_nodes,

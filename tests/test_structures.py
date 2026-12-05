@@ -861,3 +861,14 @@ def test_cut_pieces_of_a_truss_deck_keep_one_truss():
     truss = [d for d in pieces if d.structure == st.TRUSS]
     assert len(truss) == 1 and truss[0].length == max(d.length for d in pieces)
     assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not truss[0])
+
+
+def test_stacking_conflicts_use_the_maxheight_of_the_lower_deck():
+    low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0, tags={"maxheight": "3.5"})
+    high = _way(2, [3, 4], [[1, -50], [1, 50]], 6.0 + 4.0 + 2.3)  # ~4 m under it: enough for 3.6 m
+    decks = st.build_decks([low, high], [], st.Clearance(), _flat(0.0))
+    assert next(d for d in decks if d.osm_id == 1).clear_under == pytest.approx(3.6)
+    assert st.stacking_conflicts(decks) == []
+    tall = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0, tags={"maxheight:physical": "5.2"})
+    got = st.stacking_conflicts(st.build_decks([tall, high], [], st.Clearance(), _flat(0.0)))
+    assert [(c.upper, c.lower, c.need) for c in got] == [(2, 1, 5.2)]
