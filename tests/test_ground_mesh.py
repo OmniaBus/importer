@@ -588,6 +588,12 @@ def test_boundary_fit_snaps_and_inserts_the_edge_vertices():
     # A vertex on the tile edge with no decided point near (an outline along the edge) moves to the
     # nearest one: the neighbour tile does not have it.
     assert b.fit(np.array([[0, 0], [0, 7000], [3000, 7000]], np.int64)).tolist() == [[0, 0], [0, 10000], [3000, 7000]]
+    # An edge along one tile edge that skips more than half of the ring's vertices is filled in
+    # along that edge, not the other way round.
+    long = np.array([[x, 0] for x in range(0, 10001, 1000)] + [[10000, 10000], [0, 10000]], np.int64)
+    lb = gm.TileBoundary(long, np.zeros(len(long), np.int64), {})
+    assert lb.fit(np.array([[0, 0], [10000, 0], [5000, 5000]], np.int64)).tolist() == \
+        [[x, 0] for x in range(0, 10001, 1000)] + [[5000, 5000]]
     assert b.stats["unmatched"] == 1
     # A vertex 2 mm inside whose edges leave the tile edge stays; a ring that collapses onto one
     # boundary vertex comes back too short (the arrangement drops it).
@@ -609,3 +615,15 @@ def test_a_hole_never_cuts_a_decided_face():
     assert area["road"] == pytest.approx(6.6 * 100, abs=0.1)
     assert area["sidewalk"] == pytest.approx(2.0 * 100, abs=0.1)
     assert area["hole"] == pytest.approx(20 * 10 - 8.6 * 10, abs=0.1)
+
+
+def test_conform_opens_the_outermost_rows_only_toward_ground_neighbours():
+    # The road runs north-south through the whole grid: its edges reach the north and south rows.
+    tile, dem, soups = conform_scene()
+    t = tile.terrain
+    carved = t.h.copy()
+    keep = np.zeros(t.h.shape, bool)
+    ground_tile.conform(t, dem, keep, soups, open_sides=(True, False, False, False))
+    changed = t.h != carved
+    assert changed[0].any()  # north (row 0 = min z) conforms toward the neighbour
+    assert not changed[-1].any() and not changed[:, 0].any() and not changed[:, -1].any()

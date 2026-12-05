@@ -74,8 +74,9 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")
-    if stats.get("ground_unmatched") or stats.get("ground_invalid_faces"):
+    if stats.get("ground_unmatched") or stats.get("ground_missing") or stats.get("ground_invalid_faces"):
         print(f"warning: ground.bin: {stats.get('ground_unmatched', 0)} tile-edge vertices moved to a far edge point, "
+              f"{stats.get('ground_missing', 0)} edge points used by no face, "
               f"{stats.get('ground_invalid_faces', 0)} invalid faces (see the tile log lines)", file=sys.stderr)
     return 0
 

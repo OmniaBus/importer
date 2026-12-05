@@ -159,7 +159,8 @@ def _smoothstep(t: np.ndarray) -> np.ndarray:
     return t * t * (3 - 2 * t)
 
 
-def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Soup], all_rows: bool = False) -> dict:
+def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Soup],
+            open_sides: tuple[bool, bool, bool, bool] = (False, False, False, False)) -> dict:
     """Shape `terrain.h` (in place) to meet the decided surfaces at their outlines.
 
     Outside the footprints, within REACH of an outline: the sample takes the edge height E (the
@@ -169,8 +170,9 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     sampling right at the outline (pinned vertices, grid crossings of terrain edges ending there)
     gives the edge height (also where a later carve changed it: the game draws the decided face
     there). Deeper inside the carve stays; so do `keep`ed samples outside (a later carve: water,
-    rail, structures) and the outermost rows and columns (shared with the neighbour tiles) unless
-    `all_rows` (every neighbour tile conforms too: stage 3)."""
+    rail, structures) and the outermost rows and columns (shared with the neighbour tiles), except
+    on the `open_sides` (north, east, south, west: the tile edges decided with a neighbour ground
+    tile of the same build, which conforms too; stage 3)."""
     tris = [s.tri for s in soups.values() if len(s.tri)]
     if not tris:
         return {"conformed": 0, "edge_samples": 0}
@@ -185,11 +187,11 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     h = terrain.h
     sp = terrain.spacing
     x0, z0, x1, z1 = fp.bounds
-    m = 0 if all_rows else 1
-    c0 = max(int(np.floor((x0 - REACH - terrain.min_x) / sp)), m)
-    c1 = min(int(np.ceil((x1 + REACH - terrain.min_x) / sp)), h.shape[1] - 1 - m)
-    r0 = max(int(np.floor((z0 - REACH - terrain.min_z) / sp)), m)
-    r1 = min(int(np.ceil((z1 + REACH - terrain.min_z) / sp)), h.shape[0] - 1 - m)
+    n, e, s, w = (0 if o else 1 for o in open_sides)  # row 0 = min z = north (z points south)
+    c0 = max(int(np.floor((x0 - REACH - terrain.min_x) / sp)), w)
+    c1 = min(int(np.ceil((x1 + REACH - terrain.min_x) / sp)), h.shape[1] - 1 - e)
+    r0 = max(int(np.floor((z0 - REACH - terrain.min_z) / sp)), n)
+    r1 = min(int(np.ceil((z1 + REACH - terrain.min_z) / sp)), h.shape[0] - 1 - s)
     if c0 > c1 or r0 > r1:
         return {"conformed": 0, "edge_samples": 0}
     cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))

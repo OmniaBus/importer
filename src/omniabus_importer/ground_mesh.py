@@ -270,7 +270,12 @@ class TileBoundary:
             mid = (q[j] + q[(j + 1) % len(q)]) / 2
             if shapely.distance(self.line, shapely.Point(mid)) > ON_BOUNDARY:
                 continue  # a chord between two boundary vertices, not along the boundary
-            between = (ia + np.arange(1, fwd)) % m if fwd <= bwd else (ia - np.arange(1, bwd)) % m
+            # The way round whose vertices lie on this edge (not the fewer: an edge along one
+            # tile edge may skip more than half of the ring's vertices).
+            seg = LineString([q[j].astype(float), q[(j + 1) % len(q)].astype(float)])
+            between = (ia + np.arange(1, fwd)) % m
+            if shapely.distance(seg, shapely.Point(self.ring[between[len(between) // 2]].astype(float))) > ON_BOUNDARY:
+                between = (ia - np.arange(1, bwd)) % m
             out.append(self.ring[between])
             self.stats["inserted"] += len(between)
         return np.vstack(out)

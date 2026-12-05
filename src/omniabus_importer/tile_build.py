@@ -1509,7 +1509,7 @@ def _conform_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mes
 
 
 def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: np.ndarray, inputs: tuple,
-                    decks: list, all_rows: bool = False) -> dict:
+                    decks: list, open_sides=(False, False, False, False)) -> dict:
     """Ground tiles (docs/ground.md): the terrain beside the decided surfaces meets their edges
     instead of carrying the road carve. Samples a later carve changed (water, rail, structures)
     keep it. Sets `t.path_y`: the paths are draped once, onto the terrain conformed to the roads
@@ -1520,12 +1520,12 @@ def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: n
                 for name, (v, f, el) in surfaces.items()}
     carved = t.terrain.h.copy()
     no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
-    ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths), all_rows)
+    ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths), open_sides)
     pv, _, lift = paths
     t.path_y = ground_tile.drape_paths(t.terrain, t.from_w, pv, lift)
     t.terrain.h = carved
     stats = ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, paths, t.path_y),
-                                all_rows)
+                                open_sides)
     structures.carve(t.terrain, decks)  # the banks never reach into a deck
     stats["kept_by_later_carves"] = int(keep.sum())
     return stats
@@ -1848,10 +1848,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()
-            # With a ground neighbour on every side (stage 3) the outermost rows conform too.
+            # Toward a ground neighbour of this build (stage 3) the outermost rows conform too.
             stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
                                     [_deck_in(t, decks[k]) for k in near(deck_box)],
-                                    all_rows=grounded >= set(tile_ids))
+                                    open_sides=tuple(ground_seams.shared_edges(t.id, grounded)))
             say(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
@@ -2155,7 +2155,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                               # Edges NW-NE, NE-SE, SE-SW, SW-NW decided with the neighbour tile
                               # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
                               "shared_edges": ground_seams.shared_edges(t.id, grounded)}
-            for k in ("unmatched", "invalid_faces"):
+            for k in ("unmatched", "missing", "invalid_faces"):
                 totals[f"ground_{k}"] = totals.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
