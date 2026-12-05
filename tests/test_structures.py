@@ -314,6 +314,7 @@ def test_tags():
     assert st.tunnel_kind({"tunnel": "culvert"}) == "culvert"
     assert st.layer_of({"layer": "x"}, 1) == 1 and st.layer_of({"layer": "-2"}, 0) == -2
     assert st.layer_of({}, -1) == -1
+    assert st.layer_of({"layer": "inf"}, 1) == 1 and st.layer_of({"layer": "nan"}, 0) == 0
 
 
 def test_layer_of_reads_osmium_tag_lists(tmp_path):
@@ -780,3 +781,45 @@ def test_two_outline_decks_converging_on_one_node_have_no_parapet_between_them()
             continue  # only the pieces of a and b reaching the node
         facing = 0 if d.pts[0, 1] > 0 else 1  # left of +x is -z: a (z > 0) has b on its left
         assert _side_parapets(d)[facing] == st.P_NONE, (d.osm_id, d.pts[0], _side_parapets(d))
+
+
+def test_a_tunnel_of_two_layers_is_one_tube_network_not_a_dead_end():
+    # A layer -1 tunnel way continuing as a layer -2 way between two portals: one network.
+    h = np.zeros((120, 120), np.float32)
+    h[:, 40:80] = 12.0  # a hill over x = -40..40
+    t = Terrain(h, 2.0, -120.0, -120.0)
+    ways = [NetWay(1, [1, 2], np.array([[-110.0, 0.0], [-60.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-60.0, 0.0], [0.0, 0.0]]), 4.0, False, True, -1),
+            NetWay(3, [3, 4], np.array([[0.0, 0.0], [60.0, 0.0]]), 4.0, False, True, -2),
+            NetWay(4, [4, 5], np.array([[60.0, 0.0], [110.0, 0.0]]), 4.0, False)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    assert net.dropped == set()
+    _, y = net.profile(ways[2])
+    assert y.min() < 12.0 - st.TUBE_HEIGHT[st.ROAD], "the tube runs under the hill"
+
+
+def test_cut_deck_pieces_keep_the_supports_of_the_whole_deck(monkeypatch):
+    def build():
+        main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 10.0)
+        link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 10.0, half=2.5)
+        return [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+
+    pieces = build()
+    monkeypatch.setattr(st, "_touch_runs", lambda decks: {})
+    (whole,) = build()
+    assert len(pieces) >= 2
+    got = sorted((u.kind, round(u.x, 1)) for d in pieces for u in d.supports)
+    want = sorted((u.kind, round(u.x, 1)) for u in whole.supports)
+    assert got == want and any(k != st.ABUTMENT for k, _ in want)
+    for d in pieces:
+        for u in d.supports:
+            assert -1e-6 <= u.station <= d.length + 1e-6
+            assert u.x == pytest.approx(float(np.interp(u.station, st.arclength(d.pts), d.pts[:, 0])), abs=1.0)
+
+
+def test_stacking_conflicts_over_a_rail_deck_count_from_the_rail():
+    rail = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0 + st.TRACK_HEIGHT, carries=st.RAIL)  # formation 6
+    road = _way(2, [3, 4], [[1, -50], [1, 50]], 6.0 + 5.7 + 0.3 + 2.3)  # 5.7 + 0.3 over the formation
+    decks = st.build_decks([rail, road], [], st.Clearance(), _flat(0.0))
+    got = st.stacking_conflicts(decks)
+    assert [(c.upper, c.lower) for c in got] == [(2, 1)], "only 0.3 m less the track over the rail"

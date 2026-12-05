@@ -25,6 +25,7 @@ FLAT_MARGIN = 2.0  # m of flat ground beside the road edge
 GROUND_BELOW_ROAD = 0.15  # m, shaped ground under the road surface
 MAX_RAMP_RAISE = 8.0  # m an overpass may lift its approaches to clear what passes underneath
 MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical curve
+TUNNEL_KEY = -(10 ** 6)  # component key of tunnel points: below every bridge layer, never split
 
 
 @dataclass
@@ -136,11 +137,14 @@ class RoadNetwork:
         """Heights for points used only by bridges or tunnels, component by component (lowest
         layer first, so a bridge over a bridge clears it)."""
         todo = {s for w in self.ways if w.bridge or w.tunnel for s in w.sid if s not in h}
-        # A point belongs to the lowest layer of its structure ways. Components are split by
-        # layer: in an interchange a flyover (layer 2) joined to the decks below it (layer 1)
-        # is solved after them, anchored where it meets them, and clears them where it crosses.
-        point_layer = {s: min(self.ways[wi].layer for wi in self.point_ways[s]
-                              if self.ways[wi].bridge or self.ways[wi].tunnel) for s in todo}
+        # A bridge point belongs to the lowest layer of its bridge ways. Bridge components are
+        # split by layer: in an interchange a flyover (layer 2) joined to the decks below it
+        # (layer 1) is solved after them, anchored where it meets them, and clears them where it
+        # crosses. Tunnel networks stay whole (their layers order nothing here) and come first.
+        point_layer = {}
+        for s in todo:
+            decks = [self.ways[wi].layer for wi in self.point_ways[s] if self.ways[wi].bridge]
+            point_layer[s] = min(decks) if decks else TUNNEL_KEY
         comps = []
         seen: set[int] = set()
         for start in sorted(todo):

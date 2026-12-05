@@ -132,7 +132,7 @@ def layer_of(tags, default: int) -> int:
     value = tags.get("layer")
     try:
         return int(float(value)) if value is not None else default
-    except ValueError:
+    except (ValueError, OverflowError):
         return default
 
 
@@ -867,7 +867,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
         _room(d, clearance)
     _close_groups(decks)
-    decks = _split_touching(decks)
+    cuts = _touch_runs(decks)
     # The main deck of an outline first: the others put their piers where it has them.
     order = sorted(range(len(decks)), key=lambda k: (decks[k].group, not decks[k].primary, k))
     main: dict[int, Deck] = {}
@@ -885,7 +885,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         _haunches(d)
         if d.group and d.primary:
             main[d.group] = d
-    return decks
+    return [p for k, d in enumerate(decks) for p in _cut(d, cuts.get(k))]
 
 
 @dataclass
@@ -919,6 +919,8 @@ def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
                 ya, da = (float(np.interp(lines[i].project(p), arclength(a.pts), v)) for v in (a.y, a.depth))
                 yb, db = (float(np.interp(lines[j].project(p), arclength(b.pts), v)) for v in (b.y, b.depth))
                 up, lo, gap = (a, b, ya - da - yb) if ya >= yb else (b, a, yb - db - ya)
+                if lo.carries == RAIL:
+                    gap -= TRACK_HEIGHT  # the rail clearance counts from the rail, above the formation
                 if gap < need[lo.carries] - 0.1:
                     out.append(Stacking(up.osm_id, lo.osm_id, round(gap, 2), need[lo.carries], x, z))
     return out
@@ -1049,22 +1051,23 @@ def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) 
     return near
 
 
-def _split_touching(decks: list[Deck]) -> list[Deck]:
+def _touch_runs(decks: list[Deck]) -> dict[int, list[list]]:
     """Decks of roads that merge or diverge on a bridge (they share a node) run side by side
     near the junction: the parapet between them would stand in the other's lane. Such a deck
     is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
     the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
     in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
     lose its parapet rather than keep a wall in a lane). Decks of one outline count too
-    (`_close_groups` already drops the parapet of decks alongside for most of their length)."""
+    (`_close_groups` already drops the parapet of decks alongside for most of their length).
+    Returns deck index -> runs [i0, i1, no parapet left, no parapet right] for the decks to
+    cut; `_cut` cuts them once the supports are laid out on the whole deck."""
     by_node: dict[int, list[int]] = {}
     for k, d in enumerate(decks):
         for n in d.nodes:
             by_node.setdefault(n, []).append(k)
-    out: list[Deck] = []
+    out: dict[int, list[list]] = {}
     for k, d in enumerate(decks):
         if len(d.pts) < 3:
-            out.append(d)
             continue
         linked = {j for n in d.nodes for j in by_node[n] if j != k}
         if d.group:
@@ -1074,7 +1077,6 @@ def _split_touching(decks: list[Deck]) -> list[Deck]:
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
                 state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
         if not state.any():
-            out.append(d)
             continue
         s = arclength(d.pts)
         # Runs of equal state (a point's state holds for the segment after it); short runs join
@@ -1120,17 +1122,30 @@ def _split_touching(decks: list[Deck]) -> list[Deck]:
                 else:
                     merged.append(r)
             runs = merged
-        longest = max(range(len(runs)), key=lambda q: s[runs[q][1]] - s[runs[q][0]])
-        for q, (i0, i1, left, right) in enumerate(runs):
-            sl = slice(i0, i1 + 1)
-            piece = replace(d, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
-                            depth=d.depth[sl], room=None if d.room is None else d.room[sl],
-                            open_start=d.open_start if q == 0 else True,
-                            open_end=d.open_end if q == len(runs) - 1 else True,
-                            parapet_left=P_NONE if left else d.parapet_left,
-                            parapet_right=P_NONE if right else d.parapet_right,
-                            primary=d.primary and q == longest, supports=[])
-            out.append(piece)
+        out[k] = runs
+    return out
+
+
+def _cut(d: Deck, runs: list[list] | None) -> list[Deck]:
+    """The pieces of deck `d` for its runs (`_touch_runs`); each piece keeps the supports laid
+    out on the whole deck within it (stations from the piece start)."""
+    if not runs:
+        return [d]
+    s = arclength(d.pts)
+    longest = max(range(len(runs)), key=lambda q: s[runs[q][1]] - s[runs[q][0]])
+    out = []
+    for q, (i0, i1, left, right) in enumerate(runs):
+        sl = slice(i0, i1 + 1)
+        a, b = float(s[i0]), float(s[i1])
+        last = q == len(runs) - 1
+        sup = [replace(u, station=u.station - a) for u in d.supports
+               if a <= u.station < b or (last and u.station >= a)]
+        out.append(replace(d, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
+                           depth=d.depth[sl], room=None if d.room is None else d.room[sl],
+                           open_start=d.open_start if q == 0 else True, open_end=d.open_end if last else True,
+                           parapet_left=P_NONE if left else d.parapet_left,
+                           parapet_right=P_NONE if right else d.parapet_right,
+                           primary=d.primary and q == longest, supports=sup))
     return out
 
 
