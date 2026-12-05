@@ -26,8 +26,10 @@ Every face has a class:
 - **Terrain** faces: ring vertices shared with a decided face are **pinned** to that face's
   height (the highest one if several meet), so the ground meets the road and sidewalk edges
   exactly. The other vertices carry `HEIGHTFIELD`: they follow the tile's heightfield.
-- **Priority** where footprints overlap: hole > road > sidewalk > path > rail > water > the
+- **Priority** where footprints overlap: road > sidewalk > path > hole > rail > water > the
   surface areas (later paint wins, as in surface.bin; a grass paint makes ground again) > ground.
+  A hole never removes a decided face: those are layer-0 ground (a road entering a tunnel is not,
+  there), so a road beside a portal or over a culvert opening keeps its surface.
 - Only layer-0 ground enters: road/sidewalk parts on bridges and in tunnels are left out (decks
   and tubes stay with STRUCTURES).
 - **Tile edges:** every tile's arrangement ends at its tile edges, whose vertices and heights are
