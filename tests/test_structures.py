@@ -939,3 +939,35 @@ def test_a_middle_layer_deck_over_the_low_part_of_a_layer_1_to_3_bridge_does_not
     yx = float(np.interp(0.0, xp[:, 1], xy))
     hi, lo = max(ya, yx), min(ya, yx)
     assert hi - st.deck_depth(st.BEAM, st.ROAD, 300.0) - lo >= st.CLEARANCE["road"] - 0.05, (ya, yx)
+
+
+@pytest.mark.parametrize("split", ["main", "ramp", "both"])
+def test_merging_decks_stay_level_across_split_osm_ways(split):
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    if split in ("main", "both"):
+        main = [NetWay(2, [2, 20], np.array([[-120.0, 0.0], [-20.0, 0.0]]), 4.0, True, layer=1, rank=9),
+                NetWay(21, [20, 3, 4], np.array([[-20.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)]
+    else:
+        main = [NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9)]
+    if split in ("ramp", "both"):
+        ramp = [NetWay(5, [7, 8, 30], np.array([[-90.0, 45.0], [-40.0, 9.0], [-20.0, 4.5]]), 3.0, True, layer=1, rank=7),
+                NetWay(51, [30, 3], np.array([[-20.0, 4.5], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    else:
+        ramp = [NetWay(5, [7, 8, 3], np.array([[-90.0, 45.0], [-40.0, 9.0], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9), *main,
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=7), *ramp]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp = np.vstack([net.profile(w)[0] for w in main])
+    my = np.concatenate([net.profile(w)[1] for w in main])
+    order = np.argsort(mp[:, 0])
+    mp, my = mp[order], my[order]
+    main_line = LineString(mp)
+    lp = np.vstack([net.profile(w)[0] for w in ramp])
+    ly = np.concatenate([net.profile(w)[1] for w in ramp])
+    side = [k for k in range(len(lp)) if 0.5 < main_line.distance(Point(lp[k])) < 4.0 + 3.0]
+    assert len(side) > 5
+    step = [abs(ly[k] - np.interp(lp[k, 0], mp[:, 0], my)) for k in side]
+    assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"

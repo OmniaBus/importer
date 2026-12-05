@@ -601,6 +601,12 @@ def _level_ties(ways, deck, tube, slots, along, pos, rank, share) -> dict[int, l
             for k in range(1, len(slots[wi]) - 1):
                 if int(slots[wi][k]) in at_node:
                     at_node[int(slots[wi][k])].append((wi, k))
+    # Deck ways meeting end to end (a deck split into several OSM ways) continue each other.
+    ends: dict[int, list[tuple[int, int]]] = {}
+    for wi in range(len(ways)):
+        if deck[wi] and not tube[wi] and len(slots[wi]) > 1:
+            for k in (0, len(slots[wi]) - 1):
+                ends.setdefault(int(slots[wi][k]), []).append((wi, k))
     out: dict[int, list] = {}
     for node, arms in at_node.items():
         if len(arms) < 2:
@@ -612,39 +618,55 @@ def _level_ties(ways, deck, tube, slots, along, pos, rank, share) -> dict[int, l
                     continue  # points of the lower class (b) are tied to the higher (a)
                 for sb in (-1, 1):
                     for sa in (-1, 1):
-                        _tie_arm(out, ways, slots, along, pos, rank, share, wa, ka, sa, wb, kb, sb)
+                        a = _deck_arm(slots, along, ends, wa, ka, sa, LEVEL_REACH + 10.0)
+                        b = _deck_arm(slots, along, ends, wb, kb, sb, LEVEL_REACH)
+                        if a is not None and b is not None:
+                            touch = ways[wa].half_width + ways[wb].half_width + 0.5
+                            _tie_arm(out, pos, share, rank, a, b, touch)
     return out
 
 
-def _tie_arm(out, ways, slots, along, pos, rank, share, wa, ka, sa, wb, kb, sb) -> None:
-    """Tie the arm of way b leaving its point kb in direction sb to the arm of way a leaving ka
-    in direction sa, if the two leave the node side by side."""
-    na, nb = len(slots[wa]), len(slots[wb])
-    if not (0 <= ka + sa < na and 0 <= kb + sb < nb):
-        return
-    da, db = pos[slots[wa][ka + sa]] - pos[slots[wa][ka]], pos[slots[wb][kb + sb]] - pos[slots[wb][kb]]
+def _deck_arm(slots, along, ends, wi, k, step, reach):
+    """Support slots from point k of deck way wi in direction `step`, on into the next deck way
+    where exactly two deck ways meet end to end, up to `reach` metres: (slots, ways) or None."""
+    if not 0 <= k + step < len(slots[wi]):
+        return None
+    out, used, total = [int(slots[wi][k])], [wi], 0.0
+    while total <= reach:
+        nk = k + step
+        if 0 <= nk < len(slots[wi]):
+            total += abs(float(along[wi][nk] - along[wi][k]))
+            out.append(int(slots[wi][nk]))
+            k = nk
+            continue
+        nxt = [(w, e) for w, e in ends.get(int(slots[wi][k]), []) if w != wi]
+        if len(ends.get(int(slots[wi][k]), [])) != 2 or len(nxt) != 1 or nxt[0][0] in used:
+            break
+        wi, k = nxt[0]
+        step = 1 if k == 0 else -1
+        used.append(wi)
+    return out, used
+
+
+def _tie_arm(out, pos, share, rank, a, b, touch) -> None:
+    """Tie the points of arm b (after the node) to the line of arm a while the two run side by
+    side (they must leave the node within LEVEL_COS of each other)."""
+    (sa_, wa_), (sb_, wb_) = a, b
+    da, db = pos[sa_[1]] - pos[sa_[0]], pos[sb_[1]] - pos[sb_[0]]
     la, lb = float(np.linalg.norm(da)), float(np.linalg.norm(db))
     if la < 1e-6 or lb < 1e-6 or (da @ db) / (la * lb) < LEVEL_COS:
         return
-    ia = np.arange(ka, na) if sa > 0 else np.arange(ka, -1, -1)
-    ia = ia[np.abs(along[wa][ia] - along[wa][ka]) <= LEVEL_REACH + 10.0]
-    if len(ia) < 2:
-        return
-    line = pos[slots[wa][ia]]
-    touch = ways[wa].half_width + ways[wb].half_width + 0.5
-    r = min(rank[wa], rank[wb])
-    k = kb + sb
-    while 0 <= k < nb and abs(along[wb][k] - along[wb][kb]) <= LEVEL_REACH:
-        p = pos[slots[wb][k]]
-        seg = line[1:] - line[:-1]
+    line = pos[np.array(sa_)]
+    seg = line[1:] - line[:-1]
+    r = min(rank[w] for w in wa_ + wb_)  # every point involved is known or solved at this rank
+    for slot in sb_[1:]:
+        p = pos[slot]
         t = np.clip(np.einsum("ij,ij->i", p - line[:-1], seg) / np.maximum(np.einsum("ij,ij->i", seg, seg), 1e-12), 0, 1)
         d = np.linalg.norm(line[:-1] + seg * t[:, None] - p, axis=1)
         m = int(np.argmin(d))
         if d[m] > touch:
             break  # the arms have parted
-        out.setdefault(r, []).append((int(slots[wb][k]), int(slots[wa][ia[m]]), int(slots[wa][ia[m + 1]]),
-                                      float(t[m]), LEVEL_WEIGHT * float(share[slots[wb][k]])))
-        k += sb
+        out.setdefault(r, []).append((slot, sa_[m], sa_[m + 1], float(t[m]), LEVEL_WEIGHT * float(share[slot])))
 
 
 # --- junction layout <-> planes ---------------------------------------------------------------
