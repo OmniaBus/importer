@@ -208,6 +208,7 @@ class TileBoundary:
         self.inner = shapely.buffer(Polygon(self.ring.astype(float)), -10.0 * ON_BOUNDARY)
         self.tree = shapely.STRtree(shapely.points(self.ring.astype(float)))
         self.stats = {"boundary_vertices": len(self.ring), "snapped": 0, "unmatched": 0, "inserted": 0}
+        self.unmatched: list[list[int]] = []  # where (mm), for the build log
         top = np.full(len(self.ring), HEIGHTFIELD, np.int64)
         for h in self.decided.values():
             top = np.maximum(top, h)
@@ -239,12 +240,22 @@ class TileBoundary:
             if keys[j] in self.index:
                 continue
             i, d = self.tree.query_nearest(shapely.points(q[j].astype(float)), return_distance=True)
-            if len(i) and d[0] <= SNAP_BOUNDARY:
+            if d[0] <= SNAP_BOUNDARY:
                 q[j] = self.ring[i[0]]
                 self.stats["snapped"] += 1
-            else:
-                self.stats["unmatched"] += 1
+                continue
+            mids = (q[j] + q[[(j - 1) % len(q), (j + 1) % len(q)]]) / 2
+            if (shapely.distance(self.line, shapely.points(mids)) > ON_BOUNDARY).all():
+                continue  # a vertex just inside, not on the tile edge (no edge of the ring runs along it)
+            # On the tile edge with no decided point near (an outline running along the edge):
+            # it must not stay a vertex the neighbour tile lacks.
+            q[j] = self.ring[i[0]]
+            self.stats["unmatched"] += 1
+            if len(self.unmatched) < 4:
+                self.unmatched.append([*q[j].tolist(), round(float(d[0]))])
         q = q[np.any(q != np.roll(q, 1, axis=0), axis=1)]
+        if len(q) < 3:
+            return q  # collapsed onto the boundary (the caller drops it)
         idx = np.array([self.index.get(k, -1) for k in _pack(q).tolist()])
         m = len(self.ring)
         out = []
