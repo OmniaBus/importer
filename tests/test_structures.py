@@ -738,3 +738,24 @@ def test_stacking_conflicts_report_crossing_decks_without_clear_height():
     assert [(c.upper, c.lower) for c in got] == [(2, 1)]
     assert got[0].gap < 3.0 and got[0].need == st.CLEARANCE["road"]
     assert (got[0].x, got[0].z) == pytest.approx((1.0, 0.0))
+
+
+def test_a_ramp_merging_on_a_bridge_is_level_with_the_deck_where_they_touch():
+    # The link starts on a 12 m high bank and joins the flat main deck at node 3 (0, 0): where
+    # the two run side by side their surfaces must meet (no step between merging lanes).
+    h = np.zeros((200, 200), np.float32)
+    h[100:, :60] = 12.0  # the bank under the link's ground start (x < -80, z > 0)
+    t = Terrain(h, 2.0, -200.0, -200.0)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-120.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(2, [2, 3, 4], np.array([[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]]), 4.0, True, layer=1, rank=9),
+            NetWay(3, [4, 5], np.array([[120.0, 0.0], [190.0, 0.0]]), 4.0, False, rank=9),
+            NetWay(4, [6, 7], np.array([[-190.0, 60.0], [-90.0, 45.0]]), 3.0, False, rank=7),
+            NetWay(5, [7, 8, 3], np.array([[-90.0, 45.0], [-40.0, 9.0], [0.0, 0.0]]), 3.0, True, layer=1, rank=7)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    mp, my = net.profile(ways[1])
+    lp, ly = net.profile(ways[4])
+    main = LineString(mp)
+    side = [k for k in range(len(lp)) if 0.5 < main.distance(Point(lp[k])) < 4.0 + 3.0]
+    assert len(side) > 5
+    step = [abs(ly[k] - np.interp(main.project(Point(lp[k])), st.arclength(mp), my)) for k in side]
+    assert max(step) < 0.05, f"step {max(step):.2f} m between the merging decks"

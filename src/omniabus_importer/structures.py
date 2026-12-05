@@ -1058,8 +1058,8 @@ def _split_touching(decks: list[Deck]) -> list[Deck]:
     is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
     the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
     in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
-    lose its parapet rather than keep a wall in a lane). Decks of one outline that meet
-    halfway (`_close_groups`) count at any height, like there."""
+    lose its parapet rather than keep a wall in a lane). Decks of one outline count too
+    (`_close_groups` already drops the parapet of decks alongside for most of their length)."""
     by_node: dict[int, list[int]] = {}
     for k, d in enumerate(decks):
         for n in d.nodes:
@@ -1074,9 +1074,8 @@ def _split_touching(decks: list[Deck]) -> list[Deck]:
             linked |= {j for j, o in enumerate(decks) if j != k and o.group == d.group}
         state = np.zeros((len(d.pts), 2), bool)  # touching on the left / right
         for j in sorted(linked):
-            same = bool(d.group) and decks[j].group == d.group
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
-                state[:, c] |= _beside(d, decks[j], side, w, None if same else TOUCH_DY)
+                state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
         if not state.any():
             out.append(d)
             continue

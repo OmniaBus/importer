@@ -63,6 +63,9 @@ FLOOR_TOLERANCE = 0.005  # m a point may sit below its floor before the floor ta
 FLOOR_START_MULT = 100.0  # first weight of a floor that takes hold (relative to a data row)
 FLOOR_MAX_MULT = 1e8  # floors beat the terrain and any curvature limit
 FLOOR_ITERATIONS = 8  # extra rounds for floors to take hold (x10 per round)
+LEVEL_COS = math.cos(math.radians(30))  # decks leaving a node closer than this run side by side
+LEVEL_REACH = 80.0  # m from the node over which converging decks are held level across
+LEVEL_WEIGHT = 100.0  # weight per metre of a point held level with the deck beside it
 
 
 def smoothing_length(rank: int) -> float:
@@ -414,6 +417,8 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
                     continue
                 triples.setdefault(min(ra, rb), []).append((pa, i, pb, la, lb))
 
+    levels = _level_ties(ways, deck, tube, slots, along, pos, rank, share)
+
     # --- rank by rank ---------------------------------------------------------------------
     known = np.full(n, np.nan)
     for i, y in pinned_at.items():
@@ -479,6 +484,16 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
                 continue
             rows.add(cs, cf, -k0, lam * (l1 + l2) / 2, lim)
             curv_pts.append(b)
+        # Decks merging or diverging on a bridge: level across where their surfaces touch.
+        for i, ja, jb, t, wgt in levels.get(r, []):
+            cs, cf, k0 = expand(i)
+            for q, f in ((ja, -(1.0 - t)), (jb, -t)):
+                pc, pf, pk = expand(q)
+                cs += pc
+                cf += [f * x for x in pf]
+                k0 += f * pk
+            if cs:
+                rows.add(cs, cf, -k0, wgt)
         for ci in my:
             c = clusters[ci]
             on = bound == ci
@@ -568,6 +583,68 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     heights = {s: float(known[i]) for s, i in index.items()}
     planes = {node: pl for pl in planes_solved.values() for node in pl.nodes}
     return heights, planes, np.where(steep | ~has_data, np.nan, known - z)
+
+
+def _level_ties(ways, deck, tube, slots, along, pos, rank, share) -> dict[int, list]:
+    """Rows holding two bridge decks level across where they run side by side near the node
+    they share (a ramp merging onto or diverging from a deck): (point, a, b, t, weight) with
+    the point's height = the other deck's between its support points a and b (at t), grouped by
+    the lowest rank involved (solved last, when the other side is known)."""
+    at_node: dict[int, list[tuple[int, int]]] = {}  # support slot -> (way, end index)
+    for wi, w in enumerate(ways):
+        if deck[wi] and not tube[wi] and len(slots[wi]) > 1:
+            at_node.setdefault(int(slots[wi][0]), []).append((wi, 0))
+            at_node.setdefault(int(slots[wi][-1]), []).append((wi, len(slots[wi]) - 1))
+    # Inner points of a deck that another deck starts or ends at count too.
+    for wi, w in enumerate(ways):
+        if deck[wi] and not tube[wi]:
+            for k in range(1, len(slots[wi]) - 1):
+                if int(slots[wi][k]) in at_node:
+                    at_node[int(slots[wi][k])].append((wi, k))
+    out: dict[int, list] = {}
+    for node, arms in at_node.items():
+        if len(arms) < 2:
+            continue
+        for x in range(len(arms)):
+            for y in range(len(arms)):
+                (wa, ka), (wb, kb) = arms[x], arms[y]
+                if wa == wb or (rank[wb], -wb) > (rank[wa], -wa):
+                    continue  # points of the lower class (b) are tied to the higher (a)
+                for sb in (-1, 1):
+                    for sa in (-1, 1):
+                        _tie_arm(out, ways, slots, along, pos, rank, share, wa, ka, sa, wb, kb, sb)
+    return out
+
+
+def _tie_arm(out, ways, slots, along, pos, rank, share, wa, ka, sa, wb, kb, sb) -> None:
+    """Tie the arm of way b leaving its point kb in direction sb to the arm of way a leaving ka
+    in direction sa, if the two leave the node side by side."""
+    na, nb = len(slots[wa]), len(slots[wb])
+    if not (0 <= ka + sa < na and 0 <= kb + sb < nb):
+        return
+    da, db = pos[slots[wa][ka + sa]] - pos[slots[wa][ka]], pos[slots[wb][kb + sb]] - pos[slots[wb][kb]]
+    la, lb = float(np.linalg.norm(da)), float(np.linalg.norm(db))
+    if la < 1e-6 or lb < 1e-6 or (da @ db) / (la * lb) < LEVEL_COS:
+        return
+    ia = np.arange(ka, na) if sa > 0 else np.arange(ka, -1, -1)
+    ia = ia[np.abs(along[wa][ia] - along[wa][ka]) <= LEVEL_REACH + 10.0]
+    if len(ia) < 2:
+        return
+    line = pos[slots[wa][ia]]
+    touch = ways[wa].half_width + ways[wb].half_width + 0.5
+    r = min(rank[wa], rank[wb])
+    k = kb + sb
+    while 0 <= k < nb and abs(along[wb][k] - along[wb][kb]) <= LEVEL_REACH:
+        p = pos[slots[wb][k]]
+        seg = line[1:] - line[:-1]
+        t = np.clip(np.einsum("ij,ij->i", p - line[:-1], seg) / np.maximum(np.einsum("ij,ij->i", seg, seg), 1e-12), 0, 1)
+        d = np.linalg.norm(line[:-1] + seg * t[:, None] - p, axis=1)
+        m = int(np.argmin(d))
+        if d[m] > touch:
+            break  # the arms have parted
+        out.setdefault(r, []).append((int(slots[wb][k]), int(slots[wa][ia[m]]), int(slots[wa][ia[m + 1]]),
+                                      float(t[m]), LEVEL_WEIGHT * float(share[slots[wb][k]])))
+        k += sb
 
 
 # --- junction layout <-> planes ---------------------------------------------------------------

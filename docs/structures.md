@@ -52,6 +52,10 @@ truss, suspension and cable-stayed bridges).
   where it meets them, and clears them where it crosses. A way sharing a node with the
   structure (its approach, a deck it branches off) counts only where it crosses the structure
   away from the shared nodes (a flyover passing back over the deck it left).
+- **Merging decks** (a ramp joining or leaving a deck at a node, the two leaving it within
+  30° of each other): the solve holds the lower-class deck level with the other where their
+  surfaces touch, up to 80 m from the node (`profile_solve._level_ties`), so merging lanes
+  have no step between them.
 - **Report**: crossing decks that still leave less than the lower deck's clear height (the
   grade limits did not allow more) are listed by the build (`stacking_conflicts`, a warning
   with the OSM ids), not hidden.
@@ -95,8 +99,8 @@ truss, suspension and cable-stayed bridges).
 - Parapets: steel railing where a sidewalk or path runs along the edge (wooden on wooden
   bridges), stone on stone/brick bridges, concrete otherwise; rail decks get railings.
   Decks of roads that merge or diverge on a bridge (they share a node) and decks of one outline
-  run side by side near a junction: a deck is cut where the other comes alongside (merging
-  roads: within 0.75 m of height) or leaves it, and the pieces alongside have no parapet on
+  run side by side near a junction: a deck is cut where the other comes alongside (within
+  0.75 m of height) or leaves it, and the pieces alongside have no parapet on
   that side (it would stand in the other's lane; the parapet type is per deck). Pieces are at
   least 10 m long, share the cut point and are open there.
 - Supports: an abutment at every true end (2 m wide, front face 3 m inside the deck end) unless a
