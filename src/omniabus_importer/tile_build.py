@@ -1577,7 +1577,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         layer = structures.layer_of(tags, 1 if is_bridge else (-1 if is_tunnel else 0))
         if prof is not None:
             drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
-                                    prof.rank), prof))
+                                    prof.rank, structures.road_clearance(tags)), prof))
             if is_bridge or is_tunnel:
                 structure_tags[w.id] = dict(tags)
             lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
@@ -1655,7 +1655,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           if w.carries == structures.RAIL else None)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if nw.bridge or nw.tunnel] + other
-    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over)
+    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
     tubes, holes, cuttings = structures.build_tubes(
         struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
@@ -1707,7 +1707,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     say("rail: tracks")
     rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
-                                  _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other))
+                                  _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other),
+                                  structures.deck_surface(decks))
     rail_lines = rail_plan.carve_lines()
     # Footways near the tracks keep their ground (they are draped on it, not carved).
     rail_zone = rail_plan.footprint(margin=8.0)

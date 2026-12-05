@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -549,14 +550,18 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 def build_tracks(data: RailData, ground, roads: list[RoadRef],
                  carriageway: tuple[np.ndarray, np.ndarray] | None = None,
                  paths: list[tuple[np.ndarray, float]] = (),
-                 structure_levels: dict[int, tuple[np.ndarray, np.ndarray]] | None = None) -> RailPlan:
+                 structure_levels: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+                 deck_surface: Callable[[np.ndarray, list[int]], np.ndarray] | None = None) -> RailPlan:
     """Tracks with beds and heights, switches and level crossings (no overhead line yet).
 
     `ground(x, z)` -> bare-earth height (working frame). `paths`: footways and pedestrian
     streets (centre line (m, 2), width). Trams in streets (beside a road, on a footway or
     pedestrian street, on a square) get a paved bed instead of ballast. `structure_levels`:
     OSM way id -> (points (n, 2), track level (n,)) of rail bridges and tunnels from the
-    structures module (`structures.structure_profiles`)."""
+    structures module (`structures.structure_profiles`). `deck_surface(points, osm nodes)`: the
+    surface of the road deck carrying the way under each point (nan elsewhere): a tram on a road
+    bridge that runs beside the carriageways (between them, on the outline) rides on that deck (cross-pair
+    rule: trams on road bridges sit on the road deck)."""
     plan = RailPlan()
     beds = BedIndex(roads, paths, data.squares, carriageway)
     levels = {}
@@ -592,6 +597,12 @@ def build_tracks(data: RailData, ground, roads: list[RoadRef],
                 d = shapely.line_locate_point(lp, shapely.points(pts))
                 own = road == 0
                 rys = np.where(own, np.interp(d, lcum, ly), rys)
+            if tt.bridge and tt.kind in (TRAM, LIGHT_RAIL) and deck_surface is not None:
+                # A tram beside the carriageways of a road bridge rides on the road deck, flush.
+                dy = deck_surface(pts, w.nodes)
+                on = (road == 0) & np.isfinite(dy)
+                rys = np.where(on, dy, rys)
+                bed = np.where(on, EMBEDDED, bed)
             t = Track(w, c, pts, keys, orig if n_tr == 1 else np.zeros(len(pts), bool), bed, road)
             t.y = rys  # embedded heights now (pinned), the rest after solving
             if n_tr > 1:  # parallel copies hang on the OSM end nodes (heights, tunnel portals)

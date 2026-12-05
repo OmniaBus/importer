@@ -57,6 +57,12 @@ ITERATIONS = 12
 MAX_MULT = 1e4  # cap on the reweighting (keeps the normal equations well conditioned)
 MINOR_MAX_MULT = 10.0  # the cap for side-street points on a junction plane
 MAX_PLANE_SLOPE = 0.25  # a junction plane never tilts more than this
+RISE_GRADE = 0.15  # beyond one smoothing length from a bridge end the road may rise off the terrain range
+RISE_REACH = 6.0  # ... by RISE_GRADE per metre short of this many smoothing lengths
+FLOOR_TOLERANCE = 0.005  # m a point may sit below its floor before the floor takes hold
+FLOOR_START_MULT = 100.0  # first weight of a floor that takes hold (relative to a data row)
+FLOOR_MAX_MULT = 1e8  # floors beat the terrain and any curvature limit
+FLOOR_ITERATIONS = 8  # extra rounds for floors to take hold (x10 per round)
 
 
 def smoothing_length(rank: int) -> float:
@@ -145,7 +151,8 @@ def _uf_find(parent: list[int], i: int) -> int:
 
 
 def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[JunctionSpec] = (),
-                   deck: list[bool] | None = None, fixed: dict[int, float] | None = None
+                   deck: list[bool] | None = None, fixed: dict[int, float] | None = None,
+                   floor: dict[int, float] | None = None, tube: list[bool] | None = None
                    ) -> tuple[dict[int, float], dict[int, Plane], np.ndarray]:
     """Heights of every support point of `ways` (NetWay with `sid`/`sxz` filled), `rank[i]`
     the road class of `ways[i]` (DRAW_RANK). `deck[i]`: the way is a bridge deck; its points
@@ -153,7 +160,11 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     ends of a deck no ground road reaches. Returns (height per support id, plane per junction
     node, how far each support point moved from the terrain + lift (m; NaN on decks and near
     terrain walls, where the terrain is not a road surface)). `fixed`: heights decided elsewhere
-    (support id -> height), e.g. bridge decks and tunnels; the rest of the network meets them."""
+    (support id -> height), e.g. tunnels; the rest of the network meets them. `floor`: lowest
+    heights (support id -> height), e.g. what a bridge deck must clear and the ramps an overpass
+    needs; such points stay free above it, so decks and their approaches form one smooth line
+    (no kink at an abutment). `tube[i]`: the deck way is a tunnel tube (its ends hold the road
+    to the terrain range like the ground; a bridge end lets it rise to the deck)."""
     deck = list(deck) if deck is not None else [False] * len(ways)
     # --- support points -------------------------------------------------------------------
     index: dict[int, int] = {}
@@ -260,10 +271,14 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
                 steep[sl[k]] = True
     z_lo[~has_data], z_hi[~has_data] = -np.inf, np.inf  # decks span gaps (or no terrain): no range
     # Next to a deck end the terrain drops away under the abutment: no road surface either.
+    tube = list(tube) if tube is not None else [False] * len(ways)
     on_deck = np.zeros(n, bool)
+    on_bridge = np.zeros(n, bool)
     for wi in range(len(ways)):
         if deck[wi]:
             on_deck[slots[wi]] = True
+            if not tube[wi]:
+                on_bridge[slots[wi]] = True
     for wi in range(len(ways)):
         sl, d = slots[wi], along[wi]
         ends = d[on_deck[sl]]
@@ -271,6 +286,16 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             continue
         near = np.min(np.abs(d[:, None] - ends[None]), axis=1) <= smoothing_length(rank[wi])
         steep[sl[near]] = True
+        bridge_ends, tube_ends = d[on_bridge[sl]], d[on_deck[sl] & ~on_bridge[sl]]
+        if len(bridge_ends):
+            # The road may rise off the terrain range to meet a bridge deck (the model has a gap
+            # at the bridgehead), less so further out: no cliff where the range takes hold again.
+            reach = smoothing_length(rank[wi])
+            dist = np.min(np.abs(d[:, None] - bridge_ends[None]), axis=1)
+            room = np.where(dist <= reach, np.inf, RISE_GRADE * np.maximum(RISE_REACH * reach - dist, 0.0))
+            if len(tube_ends):  # (not at a tunnel portal: the tube stays in the ground)
+                room[np.min(np.abs(d[:, None] - tube_ends[None]), axis=1) <= reach] = 0.0
+            z_hi[sl] = z_hi[sl] + room
 
     # --- junction planes ------------------------------------------------------------------
     claims: list[list[tuple[int, float]]] = [[] for _ in range(n)]  # (junction, distance to its node)
@@ -332,6 +357,10 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     pinned_at = {index[s]: float(y) for s, y in (fixed or {}).items() if s in index}
     for i in pinned_at:
         bound[i] = -1  # a fixed height wins over a junction plane
+    floor_at = {index[s]: float(y) for s, y in (floor or {}).items() if s in index and index[s] not in pinned_at}
+    lowest = np.full(n, -np.inf)
+    for i, y in floor_at.items():
+        lowest[i] = y
     # A road climbing to a fixed height off the terrain (a raised deck) needs the length of a
     # vertical curve to get there; the terrain must not hold it back on that stretch.
     for wi in range(len(ways)):
@@ -340,6 +369,10 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
         sl, d = slots[wi], along[wi]
         for k in range(len(sl)):
             y = pinned_at.get(int(sl[k]))
+            if y is None:
+                y = floor_at.get(int(sl[k]))
+                if y is not None and y <= z[sl[k]]:
+                    continue  # a floor below the terrain does not lift the road off it
             if y is None or abs(y - z[sl[k]]) <= DEVIATION_TARGET:
                 continue
             reach = 2 * math.sqrt(abs(y - z[sl[k]]) * GRADE_WINDOW / grade_change_limit(rank[wi]))
@@ -456,21 +489,31 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             if c.axis is not None:  # a main road through keeps its cross-section where it can
                 perp = (-c.axis[1], c.axis[0])
                 rows.add(c.cols[1:], list(perp), 0.0, CROSS_TILT * float(share[on & (srank == r)].sum()))
+        # Floors: one row per point, silent while the point is above its floor; a point below
+        # it gets a growing weight, a held point the curve passes above again is let go.
+        fpts = np.array([i for i in floor_at if np.isnan(known[i]) and (col[i] >= 0 or bound[i] in my)], int)
+        frow = np.arange(rows.n, rows.n + len(fpts))
+        for i in fpts:
+            cs, cf, k0 = expand(int(i))
+            rows.add(cs, cf, float(lowest[i]) - k0, float(share[i]))
         a_mat = sp.csr_matrix((rows.c, (rows.r, rows.s)), shape=(rows.n, ncol))
         rhs = np.array(rows.rhs)
         w0 = np.array(rows.w)
         lims = np.array(rows.lim)
         is_curv = ~np.isnan(lims)
         mult = np.ones(rows.n)
+        mult[frow] = 0.0
         dr = np.asarray(data_rows, int)
         cap = np.full(rows.n, MAX_MULT)
         cap[:len(dr)][srank[dr] != r] = MINOR_MAX_MULT  # side streets on a plane: never the main say
+        cap[frow] = FLOOR_MAX_MULT
         nd = len(dr)
         cmid = np.asarray(curv_pts, int)
         crow = np.nonzero(is_curv)[0]
         pinned = np.zeros(n, bool)  # points the terrain holds: no further smoothing push there
         u = np.zeros(ncol)
-        for _ in range(ITERATIONS):
+        used = mult[frow].copy()
+        for _ in range(ITERATIONS + (FLOOR_ITERATIONS if len(fpts) else 0)):
             wt = w0 * mult
             normal = (a_mat.T @ sp.diags(wt) @ a_mat).tocsc()
             u = np.atleast_1d(spsolve(normal, a_mat.T @ (wt * rhs)))
@@ -482,15 +525,29 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             room = mult[:nd] < cap[:nd]  # rows at their cap have had their say
             out &= room
             far &= room
+            below = (val[frow] < -FLOOR_TOLERANCE) & (mult[frow] < cap[frow])
+            lifted = (val[frow] > FLOOR_TOLERANCE) & (mult[frow] > 0)  # the curve passes above it now
             over = np.abs(val[crow]) > lims[crow] * 1.02
             over &= ~pinned[cmid]
-            if not over.any() and not out.any() and not far.any():
+            if not over.any() and not out.any() and not far.any() and not below.any() and not lifted.any():
                 break
+            used = mult[frow].copy()  # the floor weights the last solve had
+            mult[frow[below]] = np.maximum(mult[frow[below]] * 10.0, FLOOR_START_MULT)
+            mult[frow[lifted]] = 0.0
             rc = crow[over]
             mult[rc] *= np.clip((np.abs(val[rc]) / lims[rc]) ** 2, 2.0, 50.0)
             grow = far | out
             mult[:nd][grow] *= np.clip((np.abs(val[:nd][grow]) / DEVIATION_TARGET) ** 2, 4.0, 50.0)
             np.minimum(mult, cap, out=mult)
+        else:
+            # Out of rounds with floors still not held: one more solve with them at full weight,
+            # so the final lift onto them below is millimetres, not a kink.
+            short = (val[frow] < -FLOOR_TOLERANCE) & (used < FLOOR_MAX_MULT) if len(frow) else np.zeros(0, bool)
+            if short.any():
+                mult[frow[short]] = FLOOR_MAX_MULT
+                wt = w0 * mult
+                normal = (a_mat.T @ sp.diags(wt) @ a_mat).tocsc()
+                u = np.atleast_1d(spsolve(normal, a_mat.T @ (wt * rhs)))
         # Safety net for cliffs the reweighting cannot resolve: never leave the local range.
         if not np.all(np.isfinite(u)):
             raise RuntimeError(f"road profile solve failed for rank {r} (singular system)")
@@ -505,6 +562,9 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
             planes_solved[ci] = Plane(c.centre, float(p[0]), np.array(g, float), list(c.nodes))
         for i in np.nonzero(np.isin(bound, my))[0]:  # (the clip only bites on cliffs, like above)
             known[i] = np.clip(planes_solved[bound[i]].height(pos[i]), z_lo[i] - OVERSHOOT, z_hi[i] + OVERSHOOT)
+        # What the penalty left below a floor (millimetres) is lifted onto it.
+        mine_pts = np.concatenate([free, np.nonzero(np.isin(bound, my))[0]])
+        known[mine_pts] = np.maximum(known[mine_pts], lowest[mine_pts])
     heights = {s: float(known[i]) for s, i in index.items()}
     planes = {node: pl for pl in planes_solved.values() for node in pl.nodes}
     return heights, planes, np.where(steep | ~has_data, np.nan, known - z)

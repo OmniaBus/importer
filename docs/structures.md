@@ -26,25 +26,39 @@ truss, suspension and cable-stayed bridges).
 
 ## Heights
 
-- **Road bridges** (in the road network, `road_network.py`): the support points of a bridge
-  component (bridge ways chained end to end between two ground roads) follow a vertical curve
-  between the two anchors: a crest of 0.4 % of the length (at most 1 m, none under 15 m), raised
-  where anything of a lower layer passes underneath — ground roads, ground paths, railways,
-  waterways and lower bridges — so its surface keeps its clearance (road 4.5 m, path 2.5 m,
-  rail 5.7 m above the rail, river/canal 3 m, stream 0.8 m, ditch 0.5 m) plus the deck depth.
-  Only ways that actually cross the bridge count (at more than ~25°; tram tracks or sidewalks
-  running along the approach do not). Grades are limited (road 6 %, path 8 %); where a crossing
-  road or railway cannot be cleared within the grade from the ends (a short overpass whose
-  approaches sit low in the terrain model), the approaches are lifted into ramps at the grade,
-  at most 8 m (the road carve builds the embankments). Other requirements (waterways, paths)
-  are never asked above what the grade allows. Navigable rivers (`CEMT`, `boat`/`ship=yes`)
-  need 7 m.
-  Waterways are cleared from their water surface (`water.Water.surface_at`), and pier
-  placement, arch room and tied-arch decisions look at the water surface where it is above the
-  ground; pier feet stand on the water-carved bed (the water carve runs before structures). Components are solved
-  lowest layer first, so a bridge over a bridge clears it. Components that are not a simple chain
-  (interchanges) interpolate between their two nearest anchors as before.
-- **Path bridges**: the same curve, anchored on the ground at their chain ends.
+- **Road bridges** (in the road network, `road_network.py`, `profile_solve.py`): decks are
+  solved *with* their approaches, so the grade is continuous at every abutment. The first
+  profile-solve pass treats a deck as a smooth link between its approaches (no terrain on it).
+  Then every bridge component (bridge ways chained end to end between ground roads) gets a
+  **floor** per support point: the straight line between its two anchors, raised where anything
+  of a lower layer passes underneath — ground roads, ground paths, railways, waterways and lower
+  bridges — so that thing keeps its clearance plus the girder depth. The second pass solves the
+  decks again together with the ground, above their floors (`solve_profiles(floor=…)`: a lower
+  bound, not a fixed height). Requirements are spread along the deck with the grade (road 6 %,
+  path 8 %) and capped by what the grade allows from the ends; only ways that actually cross
+  the bridge count (at more than ~25°; tram tracks or sidewalks along the approach do not).
+  Where a crossing road or railway cannot be cleared within the grade (a short overpass whose
+  approaches sit low in the terrain model), the approaches are raised into ramps at the grade,
+  at most 8 m; the ramp is a floor too, so the solve rounds it off (the road carve builds the
+  embankments). Other requirements (waterways, paths) are never asked above what the grade
+  allows. Components that are not a simple chain (ramps joining on a bridge, interchanges) get
+  floors from their requirements (capped by the grade from the nearest approach) and are solved
+  the same way; their approaches are not raised. Near a bridge end the road may leave the
+  terrain range (the bare-earth model has a gap at a bridgehead), less so further out
+  (`RISE_GRADE`); at a tunnel portal it may not. Components are solved lowest layer first, so a
+  bridge over a bridge clears it.
+- **Clearance** (what a deck leaves above the surface below): roads `maxheight:physical` as
+  tagged, else the signed `maxheight` + 0.1 m, `maxheight=below_default` 3.8 m, otherwise (also
+  `maxheight=default|none`) 4.5 m; paths 2.5 m; railways 5.7 m above the rail; rivers and canals
+  3 m (navigable: `CEMT`, `boat`/`ship=yes`, 7 m), streams 0.8 m, ditches 0.5 m. Waterways are
+  cleared from their water surface (`water.Water.surface_at`); pier placement, arch room and
+  tied-arch decisions look at the water surface where it is above the ground; pier feet stand
+  on the water-carved bed (the water carve runs before structures).
+- **Path bridges** (outside the road network): the smoothest line above the same floor,
+  anchored on the ground at their chain ends. Roads and railways below are cleared in full:
+  the deck climbs up to 50 % (stairs, steep ramps) and where even that cannot reach the
+  required height its end stands raised on its abutment (stairs or lifts beside a footbridge
+  are not part of the bridge way).
 - **Rail bridges and tunnels** (cross-pair rule with RAIL): the track level runs straight between
   the track levels at the structure ends (`structures.straight_level`, ground + 0.65 m); deck top
   and tube floor are the formation, 0.65 m below the track.
@@ -62,7 +76,14 @@ truss, suspension and cable-stayed bridges).
   and right outer edge (surface half width + 0.5 m parapet margin; on an outline: the distance to
   the outline along the cross-section), depth (road 0.8–3 m, rail 1.2–3.5 m, path 0.4–1.5 m by
   length; arches: deep at the supports, thin at the crown, soffit kept above the ground).
-  Grouped decks sit under the lowest member surface at each station.
+  Girders thin to 60 % over the last 20 m before a true end, are never deeper than the room
+  above what passes underneath (at least 0.3 m), and beam bridges with spans of 40 m or more
+  get their depth by span instead of total length, 1.6 times deeper over the piers (haunches
+  fading out over a quarter span).
+  Grouped decks sit under the lowest member surface at each station. Decks of one outline side
+  by side (both carriageways, the tram tracks between them) meet halfway between their
+  centrelines, without a railing between them, and put their piers where the outline's main
+  deck has them (one pier wall under the full width).
 - Parapets: steel railing where a sidewalk or path runs along the edge (wooden on wooden
   bridges), stone on stone/brick bridges, concrete otherwise; rail decks get railings.
 - Supports: an abutment at every true end (2 m wide, front face 3 m inside the deck end) unless a
@@ -72,6 +93,10 @@ truss, suspension and cable-stayed bridges).
   every way passing underneath (also ramps branching off under the deck), only where the deck is at least 2 m above the ground; wall piers
   under wide (> 12 m), rail and long (> 150 m) decks, round columns otherwise. Foot = lowest
   carved ground of that tile under the footprint − 0.5 m.
+- Mapped `bridge:support=pier` nodes under a deck set its pier stations (one pier per 5 m);
+  spans they leave open get generated piers only beyond 2.5 times the type's spacing (at
+  most 120 m for beam bridges, side decks of cable-stayed or suspension bridges included); a
+  pier under a lower deck that the deck crosses is not taken. Pylons stay where `_pylons` puts them.
 - An end where another deck continues (a junction on the bridge) has no abutment (OPEN flag).
 
 ## Tunnels

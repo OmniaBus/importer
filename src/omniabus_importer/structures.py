@@ -27,12 +27,15 @@ tile's part.
 from __future__ import annotations
 
 import math
+import re
 import struct
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import scipy.sparse as sp
 import shapely
+from scipy.sparse.linalg import spsolve
 from shapely.geometry import LineString, Polygon
 
 PART_VERSION = 1
@@ -77,6 +80,14 @@ HOLE_OUTWARD = 4.0  # m, hole reaches this far out of the portal over the cuttin
 MIN_TUBE = 4.0  # m, shorter covered runs stay open
 CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the surface it is given
 CUT_EXTENSION = 12.0  # m, cuttings of path tunnels reach beyond the OSM end
+END_TAPER = 20.0  # m over which a girder thins towards a true end
+END_DEPTH = 0.6  # of the depth left at a true end
+BOUND_MAX = 1e8  # largest weight of a bound in smooth_above
+MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short)
+GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
+HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
+HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
+HAUNCH_SPAN = 40.0  # m, shorter spans keep a constant depth
 END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
 PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
     BEAM: {ROAD: 35.0, MIXED: 35.0, RAIL: 30.0, PATH: 25.0},
@@ -90,6 +101,10 @@ MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along
 RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
 LONG_BRIDGE = 150.0  # m: longer decks get fewer, longer spans
 MAX_LONG_SPAN = 90.0  # m
+MAPPED_MAX_SPAN = 120.0  # m, longest beam span left between mapped piers (partly mapped long bridges)
+MAXHEIGHT_MARGIN = 0.1  # m between a signed maxheight and the structure above it
+BELOW_DEFAULT_CLEARANCE = 3.8  # m, maxheight=below_default (lower than the 4 m default, not signed)
+STAIR_GRADE = 0.5  # a footbridge climbs this steeply (stairs, steep ramps) to clear a road or railway
 NAVIGABLE_CLEARANCE = 7.0  # m above a navigable river (CEMT class, boat/ship=yes)
 WATERWAY_WIDTH = {"river": 10.0, "stream": 2.0, "canal": 8.0, "ditch": 1.0, "drain": 1.0}
 
@@ -111,6 +126,39 @@ def layer_of(tags, default: int) -> int:
         return int(float(tags.get("layer", default)))
     except (TypeError, ValueError):
         return default
+
+
+def parse_height(value: str | None) -> float | None:
+    """A height tag in metres ("4.2", "4,2 m", "13'6\"" in feet and inches); None if it is no number
+    (default, none, below_default, ...)."""
+    if not value:
+        return None
+    v = value.strip().lower()
+    ft = re.fullmatch(r"(\d+(?:\.\d+)?)\s*'\s*(?:(\d+(?:\.\d+)?)\s*\"?)?", v)
+    if ft:
+        h = float(ft.group(1)) * 0.3048 + float(ft.group(2) or 0.0) * 0.0254
+    else:
+        m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(m)?", v)
+        if not m:
+            return None
+        h = float(m.group(1).replace(",", "."))
+    return h if 0.5 <= h <= 30.0 else None
+
+
+def road_clearance(tags) -> float:
+    """Clear height a road needs under a bridge (m): maxheight:physical as tagged, else the signed
+    maxheight + MAXHEIGHT_MARGIN (the sign stays below the structure), else the default
+    CLEARANCE["road"] (also for maxheight=default/none: no restriction, a bus or lorry fits);
+    maxheight=below_default (an unsigned low structure, under 4 m): BELOW_DEFAULT_CLEARANCE."""
+    phys = parse_height(tags.get("maxheight:physical"))
+    if phys is not None:
+        return phys
+    signed = parse_height(tags.get("maxheight"))
+    if signed is not None:
+        return signed + MAXHEIGHT_MARGIN
+    if tags.get("maxheight") == "below_default":
+        return BELOW_DEFAULT_CLEARANCE
+    return CLEARANCE["road"]
 
 
 def is_bridge(tags) -> bool:
@@ -192,43 +240,15 @@ def straight_level(p: np.ndarray, y0: float, y1: float) -> np.ndarray:
     return y0 + (y1 - y0) * s / s[-1]
 
 
-def _cones(req: np.ndarray, s: np.ndarray, grade: float) -> np.ndarray:
-    """max_j(req_j - grade * |s_i - s_j|): each requirement spread with the grade (two passes)."""
-    c = req.copy()
-    for i in range(1, len(c)):
-        c[i] = max(c[i], c[i - 1] - grade * (s[i] - s[i - 1]))
-    for i in range(len(c) - 2, -1, -1):
-        c[i] = max(c[i], c[i + 1] - grade * (s[i + 1] - s[i]))
-    return c
-
-
-def _smooth(y: np.ndarray, s: np.ndarray, length: float, passes: int = 3) -> np.ndarray:
-    """Moving average over ~`length` metres, ends fixed (point-reflected beyond them)."""
-    if len(y) < 3:
-        return y
-    step = max(float(np.median(np.diff(s))), 1e-3)
-    k = min(int(round(length / step / 2)), len(y) - 1)  # never wider than the series
-    if k < 1:
-        return y
-    y = y.copy()
-    for _ in range(passes):
-        # Point reflection about the ends keeps straight ramps straight.
-        pad = np.concatenate([2 * y[0] - y[k:0:-1], y, 2 * y[-1] - y[-2:-k - 2:-1]])
-        cs = np.concatenate([[0.0], np.cumsum(pad)])
-        avg = (cs[2 * k + 1:] - cs[:-2 * k - 1]) / (2 * k + 1)
-        avg[0], avg[-1] = y[0], y[-1]
-        y = avg
-    return y
-
-
-def deck_profile(s: np.ndarray, y0: float, y1: float, required: np.ndarray | None = None,
-                 grade: float = MAX_GRADE[ROAD], camber: float | None = None) -> np.ndarray:
-    """Deck top heights at the stations `s` (0 .. length) between abutments at y0 and y1.
-
-    A parabolic crest (`camber`, default 0.4 % of the length, at most 1 m) over the straight
-    line, raised where `required` (minimum heights per station, -inf where nothing) says so.
-    Requirements are spread with `grade` and never asked above what the grade allows from the
-    two ends, so the deck stays drivable; the ends keep y0 and y1."""
+def deck_floor(s: np.ndarray, y0: float, y1: float, required: np.ndarray | None = None,
+               grade: float = MAX_GRADE[ROAD], camber: float | None = None,
+               hard: np.ndarray | None = None) -> np.ndarray:
+    """Lowest deck top heights at the stations `s` between abutments at y0 and y1: a parabolic
+    crest (`camber`, default 0.4 % of the length, at most 1 m) over the straight line, raised to
+    `required` (minimum heights per station, -inf where nothing), spread along the deck with
+    `grade`. A requirement is never asked above what `grade` allows from the two ends (the deck
+    stays drivable). `hard`: requirements that must be met even steeper, up to STAIR_GRADE from
+    the ends (a footbridge over a road climbs by stairs or steep ramps rather than block it)."""
     s = np.asarray(s, float)
     L = float(s[-1])
     if L <= 0:
@@ -240,12 +260,90 @@ def deck_profile(s: np.ndarray, y0: float, y1: float, required: np.ndarray | Non
     if required is not None and np.isfinite(required).any():
         req = np.where(np.isfinite(required), required, -np.inf)
         req = np.minimum(req, np.minimum(y0 + grade * s, y1 + grade * (L - s)))
-        cones = _cones(np.maximum(req, -1e9), s, grade)
-        y = np.maximum(y, cones)
-        y = _smooth(y, s, 30.0)
-        y = np.maximum(y, cones)
+        y = np.maximum(y, _cones(np.maximum(req, -1e9), s, grade))
+    if hard is not None and np.isfinite(hard).any():
+        steep = max(grade, STAIR_GRADE)
+        req = np.where(np.isfinite(hard), hard, -np.inf)
+        req = np.minimum(req, np.minimum(y0 + steep * s, y1 + steep * (L - s)))
+        y = np.maximum(y, _cones(np.maximum(req, -1e9), s, steep))
     y[0], y[-1] = y0, y1
     return y
+
+
+def _cones(req: np.ndarray, s: np.ndarray, grade: float) -> np.ndarray:
+    """max_j(req_j - grade * |s_i - s_j|): each requirement spread with the grade (two passes)."""
+    c = req.copy()
+    for i in range(1, len(c)):
+        c[i] = max(c[i], c[i - 1] - grade * (s[i] - s[i - 1]))
+    for i in range(len(c) - 2, -1, -1):
+        c[i] = max(c[i], c[i + 1] - grade * (s[i + 1] - s[i]))
+    return c
+
+
+def smooth_above(s: np.ndarray, floor: np.ndarray, ceiling: np.ndarray | None = None,
+                 length: float = 15.0) -> np.ndarray:
+    """A smooth line through floor[0] and floor[-1] that stays on or above `floor` (and on or
+    below `ceiling`, if given): it follows the floor where the floor is straight and rounds off
+    its corners over about `length` metres (least squares: curvature + a light pull to the
+    floor, the floor a hard lower bound), so a ramp keeps its grade and gets no kink."""
+    s = np.asarray(s, float)
+    floor = np.asarray(floor, float)
+    n = len(s)
+    if n < 3:
+        return floor.copy()
+    m = n - 2  # unknowns: the inner points
+    h = np.maximum(np.diff(s), 1e-3)
+    l1, l2 = h[:-1], h[1:]
+    wc = np.sqrt((l1 + l2) / 2)
+    k = np.arange(m)
+    ca, cb, cc = 2 / (l1 * (l1 + l2)) * wc, -2 / (l1 * l2) * wc, 2 / (l2 * (l1 + l2)) * wc
+    curv = sp.csr_matrix((np.concatenate([ca[1:], cb, cc[:-1]]),
+                          (np.concatenate([k[1:], k, k[:-1]]), np.concatenate([k[1:] - 1, k, k[:-1] + 1]))),
+                         shape=(m, m))
+    rhs = np.zeros(m)
+    rhs[0] -= ca[0] * floor[0]
+    rhs[-1] -= cc[-1] * floor[-1]
+    f = floor[1:-1]
+    top = np.full(m, np.inf) if ceiling is None else np.maximum(np.asarray(ceiling, float)[1:-1], f)
+    cc_mat = (curv.T @ curv).tocsc()
+    cc_rhs = curv.T @ rhs
+    pull = wc ** 2 / length ** 4  # weight of the pull to the floor (squared)
+    # The bounds by penalty: a point outside gets a growing weight towards the bound, a held
+    # point the line leaves on the inside again is let go.
+    w_lo, w_hi = np.zeros(m), np.zeros(m)
+    y = f.copy()
+    for _ in range(60):
+        diag = pull + w_lo + w_hi
+        b = cc_rhs + pull * f + w_lo * f + w_hi * np.where(np.isfinite(top), top, 0.0)
+        y = spsolve((cc_mat + sp.diags(diag)).tocsc(), b)
+        lo, hi = y < f - 1e-4, y > top + 1e-4
+        free_lo = (y > f + 1e-4) & (w_lo > 0)
+        free_hi = (y < top - 1e-4) & (w_hi > 0)
+        if not (lo.any() or hi.any() or free_lo.any() or free_hi.any()):
+            break
+        if not (free_lo.any() or free_hi.any()) and (w_lo[lo] >= BOUND_MAX).all() and (w_hi[hi] >= BOUND_MAX).all():
+            break  # the bounds are at full weight: what is left is millimetres (clipped below)
+        w_lo[lo] = np.minimum(np.maximum(w_lo[lo] * 10.0, 1.0), BOUND_MAX)
+        w_hi[hi] = np.minimum(np.maximum(w_hi[hi] * 10.0, 1.0), BOUND_MAX)
+        w_lo[free_lo] = 0.0
+        w_hi[free_hi] = 0.0
+    y = np.minimum(np.maximum(y, f), np.maximum(top, f))
+    return np.concatenate([[floor[0]], y, [floor[-1]]])
+
+
+def deck_profile(s: np.ndarray, y0: float, y1: float, required: np.ndarray | None = None,
+                 grade: float = MAX_GRADE[ROAD], camber: float | None = None,
+                 hard: np.ndarray | None = None) -> np.ndarray:
+    """Deck top heights at the stations `s` (0 .. length) between abutments at y0 and y1: the
+    smoothest line on or above `deck_floor` (no corners where a requirement starts). The ends
+    keep y0 and y1. In the road network the decks are solved together with their approaches
+    (`profile_solve`, the floor is a lower bound there); this is the profile of a deck alone."""
+    s = np.asarray(s, float)
+    floor = deck_floor(s, y0, y1, required, grade, camber, hard)
+    if not any(r is not None and np.isfinite(r).any() for r in (required, hard)):
+        return floor
+    # Never steeper from an end than the grade allows (the floor is spread with it already).
+    return smooth_above(s, floor, np.minimum(y0 + grade * s, y1 + grade * (s[-1] - s)))
 
 
 def tunnel_profile(s: np.ndarray, y0: float, y1: float, ceiling: np.ndarray,
@@ -430,6 +528,10 @@ class Deck:
     end_nodes: tuple[int, int] = (0, 0)
     primary: bool = True  # the main deck of its outline (pylons stand only there)
     supports: list[Support] = field(default_factory=list)
+    group: int = 0  # man_made=bridge outline it belongs to (0: none)
+    room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
+    pier_at: list[float] | None = None  # stations for piers (mapped, or the outline's main deck's); gaps get generated ones
+    pier_mapped: bool = False  # pier_at comes from mapped bridge:support=pier nodes
 
     @property
     def length(self) -> float:
@@ -480,15 +582,31 @@ class StructureWay:
     way_ids: list[int] = field(default_factory=list)  # OSM ways of the chain (standalone profiles)
 
 
-def deck_depth(structure: int, carries: int, length: float) -> float:
-    """Default deck depth (top to soffit) by type and length."""
+def deck_depth(structure: int, carries: int, length: float, s: np.ndarray | None = None,
+               open_ends: tuple[bool, bool] = (False, False)):
+    """Default deck depth (top to soffit) by type and length; with the stations `s`, per station:
+    girders get thinner towards a true end (END_DEPTH of it at the end, over END_TAPER), so the
+    end span clears what passes under it close to the abutment."""
     if carries == PATH:
-        return float(np.clip(0.4 + length / 80.0, 0.4, 1.5))
-    if carries == RAIL:
-        return float(np.clip(1.0 + length / 50.0, 1.2, 3.5))
-    if structure == TRUSS:
-        return 1.0
-    return float(np.clip(0.6 + length / 60.0, 0.8, 3.0))
+        d = float(np.clip(0.4 + length / 80.0, 0.4, 1.5))
+    elif carries == RAIL:
+        d = float(np.clip(1.0 + length / 50.0, 1.2, 3.5))
+    elif structure == TRUSS:
+        d = 1.0
+    else:
+        d = float(np.clip(0.6 + length / 60.0, 0.8, 3.0))
+    if s is None:
+        return d
+    s = np.asarray(s, float)
+    depth = np.full(len(s), d)
+    if structure in (BEAM, TIED_ARCH, CABLE_STAYED, SUSPENSION) and length > 0:
+        run = min(END_TAPER, length / 4)
+        for is_open, dist in ((open_ends[0], s), (open_ends[1], length - s)):
+            if is_open or run <= 0:
+                continue
+            u = np.clip(dist / run, 0.0, 1.0)
+            depth = np.minimum(depth, d * (END_DEPTH + (1.0 - END_DEPTH) * u * u * (3 - 2 * u)))
+    return np.maximum(depth, min(d, 0.4 if carries == PATH else 0.6))
 
 
 def _default_parapet(carries: int, material: int, sidewalk: bool, highway: str | None) -> int:
@@ -591,10 +709,13 @@ class Outline:
 
 
 def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Clearance,
-                ground: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> list[Deck]:
+                ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
+                piers: np.ndarray | None = None) -> list[Deck]:
     """Decks for the bridge ways (profiles already decided), with supports.
 
-    `ground(x, z)`: natural ground height (bare earth) in the working frame."""
+    `ground(x, z)`: natural ground height (bare earth) in the working frame. `piers`: mapped
+    pier positions (bridge:support=pier nodes, (n, 2)); a deck over some of them puts its piers
+    there."""
     bridges = [w for w in ways if w.bridge]
     # Ways running mostly on a man_made=bridge outline belong to it (the first outline wins).
     member_of: dict[int, int] = {}
@@ -677,6 +798,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                            max(w.layer for w in group_ways), p, top, wl, wr, par, par, nodes,
                            frozenset(n for w in group_ways for n in w.nodes))
             d.primary = j == primary
+            d.group = o.osm_id
             decks.append(d)
     rest = [w for i, w in enumerate(bridges) if i not in member_of] + leftover
     for ch in _chains(rest):
@@ -699,9 +821,160 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for d in decks:
         d.open_start = on_deck.get(d.end_nodes[0], 0) > 1
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
-    for d in decks:
+        _room(d, clearance)
+    _close_groups(decks)
+    # The main deck of an outline first: the others put their piers where it has them.
+    order = sorted(range(len(decks)), key=lambda k: (decks[k].group, not decks[k].primary, k))
+    main: dict[int, Deck] = {}
+    for k in order:
+        d = decks[k]
+        m = main.get(d.group) if d.group else None
+        mapped = _mapped_piers(d, piers, decks)
+        if mapped:
+            d.pier_at, d.pier_mapped = mapped, True
+        elif m is not None:
+            dl = LineString(d.pts)
+            d.pier_at = sorted(float(dl.project(shapely.Point(u.x, u.z))) for u in m.supports
+                               if u.kind in (COLUMN, WALL_PIER, PYLON)) or None
         _supports(d, clearance, ground)
+        _haunches(d)
+        if d.group and d.primary:
+            main[d.group] = d
     return decks
+
+
+def deck_surface(decks: list[Deck]) -> Callable[[np.ndarray, Sequence[int]], np.ndarray]:
+    """(points (n, 2), OSM nodes of a way) -> top of the road (or mixed) deck under each point,
+    nan elsewhere. Only decks that carry that way count (its nodes are among the deck's: a rider
+    on the deck's outline) and the other decks of that outline, never a deck that merely passes
+    over it."""
+    road = [d for d in decks if d.carries in (ROAD, MIXED) and len(d.pts) >= 2]
+    lines = [LineString(d.pts) for d in road]
+    polys = []
+    for d in road:
+        nl = left_normals(d.pts)
+        ring = np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]])
+        polys.append(shapely.make_valid(Polygon(ring)))
+    tree = shapely.STRtree(polys) if polys else None
+    cums = [arclength(d.pts) for d in road]
+
+    def sample(pts: np.ndarray, nodes: Sequence[int]) -> np.ndarray:
+        pts = np.asarray(pts, float)
+        out = np.full(len(pts), np.nan)
+        nodes = set(nodes)
+        if tree is None or not len(pts) or not nodes:
+            return out
+        # The decks carrying the way, and the other decks of their outline (side by side).
+        groups = {d.group for d in road if d.group and d.nodes & nodes}
+        geoms = shapely.points(pts)
+        pi, di = tree.query(geoms, predicate="intersects")
+        for p, k in zip(pi.tolist(), di.tolist()):
+            if not (road[k].nodes & nodes or road[k].group in groups):
+                continue
+            y = float(np.interp(lines[k].project(geoms[p]), cums[k], road[k].y))
+            out[p] = y if np.isnan(out[p]) else max(out[p], y)
+        return out
+    return sample
+
+
+def _mapped_piers(d: Deck, piers: np.ndarray | None, decks: Sequence[Deck] = ()) -> list[float]:
+    """Stations of the mapped piers under the deck (within its width), if any; not those under
+    a lower deck it crosses (they carry that one)."""
+    if piers is None or not len(piers):
+        return []
+    dl = LineString(d.pts)
+    reach = float(max(d.w_left.max(), d.w_right.max())) + 1.0
+    pts = shapely.points(piers)
+    near = shapely.distance(pts, dl) <= reach
+    for o in decks:
+        if o is d or o.layer >= d.layer or not near.any():
+            continue
+        near &= shapely.distance(pts, LineString(o.pts)) > float(max(o.w_left.max(), o.w_right.max())) + 1.0
+    if not near.any():
+        return []
+    st_ = sorted(float(t) for t in shapely.line_locate_point(dl, pts[near]))
+    out: list[float] = []
+    for t in st_:  # one pier per station (a pier mapped as several nodes across the deck)
+        if not out or t - out[-1] > 5.0:
+            out.append(t)
+    return out
+
+
+def _room(d: Deck, clearance: Clearance) -> None:
+    """Girder depth by type and length, thinner towards true ends, and never deeper than the
+    room above what passes underneath (`room`: deck top - what it must clear)."""
+    s = arclength(d.pts)
+    d.depth = np.asarray(deck_depth(d.structure, d.carries, d.length, s, (d.open_start, d.open_end)), float)
+    half = float(np.median((d.w_left + d.w_right) / 2))
+    need = clearance.required(d.pts, half, d.layer, d.nodes)
+    d.room = np.where(np.isfinite(need), d.y - need, np.inf)
+    d.depth = np.clip(np.minimum(d.depth, d.room), MIN_DEPTH, 30.0)
+
+
+def _close_groups(decks: list[Deck]) -> None:
+    """Decks of one outline side by side (both carriageways, tracks between them) meet halfway
+    between their centrelines: no gap down to the river between them and no railing in the
+    middle of the bridge."""
+    by_group: dict[int, list[Deck]] = {}
+    for d in decks:
+        if d.group:
+            by_group.setdefault(d.group, []).append(d)
+    for members in by_group.values():
+        if len(members) < 2:
+            continue
+        for d in members:
+            nl = left_normals(d.pts)
+            for side, w in ((1.0, d.w_left), (-1.0, d.w_right)):
+                touch = np.zeros(len(d.pts), bool)
+                for o in members:
+                    if o is d:
+                        continue
+                    ol = LineString(o.pts)
+                    proj = shapely.line_locate_point(ol, shapely.points(d.pts))
+                    q = np.array([ol.interpolate(t).coords[0] for t in proj])
+                    off = np.einsum("ij,ij->i", q - d.pts, nl) * side  # > 0: o lies on this side
+                    dist = np.linalg.norm(q - d.pts, axis=1)
+                    o_w = float(np.median(np.maximum(o.w_left, o.w_right)))
+                    near = (off > 0.5) & (dist < w + o_w + GROUP_GAP) & (np.abs(off) > 0.7 * dist)
+                    w[near] = np.where(touch[near], np.minimum(w[near], dist[near] / 2), dist[near] / 2)
+                    touch |= near
+                if touch.mean() >= 0.5:
+                    if side > 0:
+                        d.parapet_left = P_NONE
+                    else:
+                        d.parapet_right = P_NONE
+
+
+def _haunches(d: Deck) -> None:
+    """Beam bridges with piers: the girder is deeper over the piers (haunch) and slenderer in
+    the spans (depth by span instead of total length), within the room above what is below.
+    Supports keep the underside above them."""
+    if d.structure != BEAM:
+        return
+    piers = [u.station for u in d.supports if u.kind in (COLUMN, WALL_PIER, PYLON)]
+    if not piers:
+        return
+    s = arclength(d.pts)
+    L = float(s[-1])
+    stations = [0.0] + piers + [L]
+    span = np.zeros(len(s))
+    for a, b in zip(stations[:-1], stations[1:]):
+        span[(s >= a) & (s <= b)] = b - a
+    if span.max() < HAUNCH_SPAN:
+        return
+    base = np.array([deck_depth(BEAM, d.carries, sp_) for sp_ in span])  # by span, not by length
+    near = np.min(np.abs(s[:, None] - np.array(piers)[None]), axis=1)
+    u = np.clip(near / np.maximum(HAUNCH_REACH * span, 1e-6), 0.0, 1.0)
+    depth = base * (1.0 + (HAUNCH - 1.0) * (1.0 - u) ** 2)
+    taper = np.asarray(deck_depth(BEAM, d.carries, L, s, (d.open_start, d.open_end)), float) / deck_depth(BEAM, d.carries, L)
+    depth = depth * np.minimum(taper, 1.0)
+    room = d.room if d.room is not None else np.full(len(s), np.inf)
+    d.depth = np.clip(np.minimum(depth, room), MIN_DEPTH, 30.0)
+    under = d.y - d.depth
+    for sup in d.supports:
+        top = float(np.interp(sup.station, s, under))
+        sup.y_top = top
+        sup.y_bottom = min(sup.y_bottom, top - 0.2)
 
 
 def _make_deck(osm_id, osm_type, structure, material, carries, layer, p, top, wl, wr, pl, pr, chain_nodes,
@@ -769,12 +1042,28 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
         bottom = min(_ground_min(ground, fp, p[0], p[1]) - 0.5, top - 0.2)
         sup.append(Support(ABUTMENT, CONCRETE if d.material not in (STONE, BRICK) else d.material,
                            float(p[0]), float(top), float(p[1]), float(bottom), across(i), length, abut_w, float(st)))
-    # Piers.
-    if L >= 1.3 * spacing:
-        m = int(math.ceil(L / spacing)) - 1
-        big = L > 150.0
-        for k in range(1, m + 1):
-            target = L * k / (m + 1)
+    # Piers (where the outline's main deck has them, if this deck shares an outline with it).
+    big = L > 150.0
+    anchors = sorted(t for t in (d.pier_at or []) if 5.0 <= t <= L - 5.0)
+    targets = list(anchors)
+    # Spans without a given pier get generated ones: mapped piers are trusted (only a span no
+    # bridge of this type has is filled), inherited ones only cover the main deck's length.
+    fill, split = 1.3 * spacing, spacing
+    if d.pier_mapped:  # beam bridges have no span over MAPPED_MAX_SPAN; long-span types do
+        # (side decks of a cable-stayed or suspension outline are beams: demoted after this)
+        long_span = d.structure != BEAM and (d.primary or d.structure not in (CABLE_STAYED, SUSPENSION))
+        if long_span:
+            fill = 2.5 * spacing
+        else:  # no beam span over the cap, also where the type's spacing is longer
+            fill, split = min(2.5 * spacing, MAPPED_MAX_SPAN), min(spacing, MAPPED_MAX_SPAN)
+    for a, b in zip([0.0] + anchors, anchors + [L]):
+        if b - a >= fill:
+            m = int(math.ceil((b - a) / split)) - 1
+            targets += [a + (b - a) * k / (m + 1) for k in range(1, m + 1)]
+    targets.sort()
+    grouped = d.group != 0 and P_NONE in (d.parapet_left, d.parapet_right)
+    if targets:
+        for target in targets:
             for off in [0.0] + [sgn * j for j in range(1, int(spacing * 0.35) + 1) for sgn in (1, -1)]:
                 st = target + off
                 if st < 5.0 or st > L - 5.0:
@@ -784,7 +1073,8 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
                 wide = total > 12.0 or d.carries == RAIL or big
                 kind = WALL_PIER if wide else COLUMN
                 width = 3.0 if big else (2.0 if d.carries == RAIL else (0.6 if d.carries == PATH else 1.2))
-                length = 0.8 * total if kind == WALL_PIER else width
+                # Side by side with the outline's other decks: one pier wall under all of them.
+                length = (total - 0.2 if grouped else 0.8 * total) if kind == WALL_PIER else width
                 # Centre under the deck centre between the edges.
                 c = p + nl[i] * (d.w_left[i] - d.w_right[i]) / 2
                 fp = _footprint(c[0], c[1], across(i), length, width)
@@ -1267,6 +1557,7 @@ class OsmExtras:
     rails: list[RawWay] = field(default_factory=list)  # every railway line (ground and structures)
     waterways: list[RawWay] = field(default_factory=list)  # waterway lines (ground and culverts)
     outlines: list[Outline] = field(default_factory=list)  # man_made=bridge areas (closed ways)
+    piers: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # bridge:support=pier nodes (x, z)
 
 
 RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
@@ -1287,8 +1578,13 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
     import osmium
 
     out = OsmExtras()
+    piers = []
     for w in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way():
+            if w.tags.get("bridge:support") == "pier" and w.location.valid():
+                x, z = to_w(np.array([w.location.lon]), np.array([w.location.lat]))
+                if region_box.contains(shapely.Point(float(x[0]), float(z[0]))):
+                    piers.append((float(x[0]), float(z[0])))
             continue
         tags = w.tags
         rw, ww, mm = tags.get("railway"), tags.get("waterway"), tags.get("man_made")
@@ -1320,6 +1616,7 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
             out.waterways.append(RawWay(w.id, list(ids), xz, t, WATER, waterway_width(tags) / 2,
                                         layer_of(tags, -1 if tk else 0), False, "culvert" if tk else None))
     out.outlines.sort(key=lambda o: o.osm_id)
+    out.piers = np.array(sorted(piers), float).reshape(-1, 2)
     return out
 
 
@@ -1379,10 +1676,19 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
         elif w0.carries == RAIL:
             y = straight_level(p, y0, y1)
         elif w0.bridge:
-            req = None
+            req = hard = None
             if clearance is not None:
-                req = clearance.required(p, half, layer, nodes) + deck_depth(BEAM, PATH, float(s[-1]))
-            y = deck_profile(s, y0, y1, req, MAX_GRADE[PATH])
+                depth = deck_depth(BEAM, PATH, float(s[-1]), s)
+                req = clearance.required(p, half, layer, nodes) + depth
+                # Roads and railways below are cleared in full: stairs or steep ramps at the ends,
+                # and where even they cannot reach it the deck end stands raised on its abutment
+                # (the stairs or lift beside it are not part of the bridge way).
+                hard = clearance.required(p, half, layer, nodes, ramps_only=True) + depth
+                if np.isfinite(hard).any():
+                    ok = np.isfinite(hard)
+                    y0 = max(y0, float(np.max(hard[ok] - STAIR_GRADE * s[ok])))
+                    y1 = max(y1, float(np.max(hard[ok] - STAIR_GRADE * (s[-1] - s[ok]))))
+            y = deck_profile(s, y0, y1, req, MAX_GRADE[PATH], hard=hard)
         else:
             nl = left_normals(p)
             g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * (half + 0.5), p - nl * (half + 0.5))])

@@ -37,7 +37,10 @@ def test_deck_profile_clears_a_road_underneath_within_the_grade():
     y = st.deck_profile(s, 0.0, 0.0, req)
     assert (y[70:80] >= 8.0 - 1e-9).all()
     grade = np.abs(np.diff(y)) / np.diff(s)
-    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 1e-6
+    # The ramps run at the grade; rounding off their corners steepens them a little.
+    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 0.01
+    change = np.abs(np.diff(grade * np.sign(np.diff(y)))) / np.diff(s)[1:]
+    assert change.max() < 0.01, "no kink: the grade changes by less than 1 % per metre"
 
 
 def test_deck_profile_requirement_near_the_end_is_capped_by_the_grade():
@@ -46,9 +49,33 @@ def test_deck_profile_requirement_near_the_end_is_capped_by_the_grade():
     req[2] = 20.0  # unreachable 4 m from the end
     y = st.deck_profile(s, 0.0, 0.0, req)
     assert y[2] <= 0.06 * 4 + 0.2 + 1e-6
-    assert np.abs(np.diff(y) / np.diff(s)).max() <= 0.06 + 1e-6
+    assert np.abs(np.diff(y) / np.diff(s)).max() <= 0.06 + 0.01
 
 
+def test_deck_and_approach_form_one_smooth_line_where_a_path_passes_under_the_end():
+    """Nibelungenbruecke, Urfahr end: a riverside path passes under the deck close to its end.
+    The deck used to be solved alone between fixed ends: its clearance cone made a 6 % up / 6 %
+    down spike right after the abutment (a ski jump). Decks are now solved with their approaches
+    (the requirement is a floor), so the grade changes smoothly across the end."""
+    t = Terrain(np.zeros((200, 200), np.float32), 2.0, -200.0, -200.0)
+    c = st.Clearance()
+    c.add(np.array([[-100.0, -40.0], [-100.0, 40.0]]), np.array([-4.0, -4.0]), 1.5, st.CLEARANCE["path"], 0)
+    ways = [NetWay(1, [1, 2], np.array([[-190.0, 0.0], [-125.0, 0.0]]), 6.0, False, rank=7),
+            NetWay(2, [2, 3], np.array([[-125.0, 0.0], [125.0, 0.0]]), 6.0, True, layer=1, rank=7),
+            NetWay(3, [3, 4], np.array([[125.0, 0.0], [190.0, 0.0]]), 6.0, False, rank=7)]
+    net = RoadNetwork(ways, t, 0.1, c)
+    pts = np.vstack([w.sxz for w in ways])
+    ys = np.concatenate([[net.height[s] for s in w.sid] for w in ways])
+    keep = np.concatenate([[True], np.linalg.norm(np.diff(pts, axis=0), axis=1) > 1e-6])
+    pts, ys = pts[keep], ys[keep]
+    s = st.arclength(pts)
+    g = np.diff(ys) / np.diff(s)
+    near = (s[1:-1] > 30.0) & (s[1:-1] < 110.0)  # 40 m either side of the west abutment
+    assert np.abs(np.diff(g))[near].max() < 0.03, "no kink (was 12 %): the grade changes by < 3 % per support"
+    x = pts[:, 0]
+    deck = float(np.interp(-100.0, x, ys))
+    depth = st.deck_depth(st.BEAM, st.ROAD, 250.0, np.array([25.0]))[0]
+    assert deck - depth - (-4.0) >= st.CLEARANCE["path"] - 0.05, "the path keeps its clearance"
 def test_straight_level_is_linear_by_distance():
     p = np.array([[0.0, 0.0], [30.0, 0.0], [30.0, 10.0]])
     y = st.straight_level(p, 1.0, 5.0)
@@ -134,9 +161,11 @@ def test_two_bridge_ways_make_one_deck_with_abutments_only_at_the_ends():
     assert [u.station for u in abut] == [2.0, 118.0]
     piers = [u for u in d.supports if u.kind != st.ABUTMENT]
     assert len(piers) == 3  # 120 m at 35 m spacing
+    s = st.arclength(d.pts)
     for u in piers:
-        assert u.y_top == pytest.approx(10.0 - d.depth[0])
+        assert u.y_top == pytest.approx(10.0 - np.interp(u.station, s, d.depth))
         assert u.y_bottom == pytest.approx(-0.5)
+    assert d.depth[0] < d.depth[len(s) // 2], "the girder is thinner at the abutments"
 
 
 def test_piers_avoid_a_road_underneath_and_low_decks_get_none():
@@ -159,7 +188,11 @@ def test_each_road_on_an_outline_has_its_own_deck_at_its_own_height():
     for d in decks:
         assert d.structure == st.ARCH and d.depth.min() < d.depth.max(), "arch soffit"
         mid = len(d.pts) // 2
-        assert d.w_left[mid] == pytest.approx(4.5) and d.w_right[mid] == pytest.approx(4.5), "own width, no slab"
+        # Own width outside; inside the two decks meet halfway (no gap, no railing between them).
+        assert sorted([d.w_left[mid], d.w_right[mid]]) == pytest.approx([4.5, 5.0])
+        inner_left = d.w_left[mid] > d.w_right[mid]
+        assert (d.parapet_left, d.parapet_right)[0 if inner_left else 1] == st.P_NONE
+        assert (d.parapet_left, d.parapet_right)[1 if inner_left else 0] != st.P_NONE
     assert {round(float(d.y.max()), 3) for d in decks} == {25.0, 24.0}
 
 
@@ -463,11 +496,6 @@ def test_a_bridge_over_a_ramped_approach_clears_the_raised_ramp():
     assert deck - st.deck_depth(st.BEAM, st.ROAD, 120.0) - ramp_y >= st.CLEARANCE["road"] - 0.05
 
 
-def test_smooth_keeps_a_ramp_straight_even_with_a_wide_window():
-    s = np.arange(4.0)
-    assert st._smooth(s.copy(), s, 30.0) == pytest.approx(s)
-
-
 def test_pack_refuses_non_finite_and_out_of_range_values():
     good = np.array([[0, 0, 0, 2, 2, 1], [5, 0, 0, 2, 2, 1]], float)
     deck = (st.BEAM, st.CONCRETE, st.ROAD, 0, 1, 1, st.OSM_WAY, 1, 0.0, 0.0, 0.0)
@@ -521,3 +549,80 @@ def test_wide_culverts_are_pipes_too():
     w = _way(8, [1, 2], [[0, 0], [12, 0]], 1.0, carries=st.WATER, half=2.5, bridge=False, tunnel="culvert", layer=-1)
     tubes, _, _ = st.build_tubes([w], _flat(3.0), lambda w: 0.0)
     assert tubes[0].shape == st.PIPE and tubes[0].width == pytest.approx(5.0)
+
+
+def test_road_clearance_from_maxheight_tags():
+    assert st.road_clearance({}) == st.CLEARANCE["road"]
+    assert st.road_clearance({"maxheight": "default"}) == st.CLEARANCE["road"]
+    assert st.road_clearance({"maxheight": "3.5"}) == pytest.approx(3.5 + st.MAXHEIGHT_MARGIN)
+    assert st.road_clearance({"maxheight": "3,8 m", "maxheight:physical": "4.05"}) == pytest.approx(4.05)
+    assert st.road_clearance({"maxheight": "13'6\""}) == pytest.approx(13 * 0.3048 + 6 * 0.0254 + st.MAXHEIGHT_MARGIN)
+    assert st.road_clearance({"maxheight": "below_default"}) == st.BELOW_DEFAULT_CLEARANCE
+    assert st.parse_height("none") is None and st.parse_height("signals") is None
+    assert st.parse_height("1'") is None and st.parse_height("100'") is None, "out of range in feet too"
+
+
+def test_a_footbridge_clears_the_road_below_even_if_its_ends_sit_low():
+    """Lentos footbridge over the Untere Donaulaende: the path's ends lie on low ground in the
+    terrain model; the old profile kept the 8 % path grade and left the bus 1.9 m. Roads (and
+    railways) below are now cleared in full: steep ramps (stairs), else raised deck ends."""
+    road = st.Clearance()
+    road.add(np.array([[40.0, -30.0], [40.0, 30.0]]), np.array([0.0, 0.0]), 4.0, 4.5, 0, ramp=True)
+    for length in (84.0, 12.0):
+        w = st.RawWay(7, [1, 2], np.array([[40.0 - length / 2, 0.0], [40.0 + length / 2, 0.0]]),
+                      {"highway": "footway", "bridge": "yes"}, st.PATH, 1.5, 1, True, None)
+        (sw,) = st.standalone([w], _flat(0.0), lambda w: 0.0, road)
+        at = np.argmin(np.abs(sw.pts[:, 0] - 40.0))
+        depth = st.deck_depth(st.BEAM, st.PATH, length, st.arclength(sw.pts))[at]
+        assert sw.y[at] - depth >= 4.5 - 1e-3, f"{length} m footbridge clears the road"
+
+
+def test_mapped_piers_set_the_pier_stations():
+    piers = np.array([[50.0, 0.3], [50.0, -0.3], [80.0, 0.0], [300.0, 0.0]])  # two nodes of one pier, one elsewhere
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 10.0)], [], st.Clearance(), _flat(0.0), piers)[0]
+    # Mapped piers are trusted: no extra pier in their 50 m span.
+    assert [round(u.station) for u in d.supports if u.kind != st.ABUTMENT] == [50, 80]
+    # One mapped pier on a long deck: the rest of it is not left unsupported.
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [300, 0]], 10.0)], [], st.Clearance(), _flat(0.0),
+                       np.array([[50.0, 0.0]]))[0]
+    stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
+    spacing = min(300.0 / 3.5, st.MAX_LONG_SPAN)  # a long bridge: 3-4 spans
+    assert 50 in [round(x) for x in stations] and len(stations) >= 3
+    assert max(np.diff([0.0] + stations + [300.0])) <= 2.5 * spacing
+
+
+def test_a_partly_mapped_long_bridge_gets_no_overlong_span():
+    piers = np.array([[100.0, 0.0], [300.0, 0.0]])
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [600, 0]], 20.0)], [], st.Clearance(), _flat(0.0), piers)[0]
+    stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
+    assert {100, 300} <= {round(x) for x in stations}
+    assert max(np.diff([0.0] + stations + [600.0])) <= st.MAPPED_MAX_SPAN + 1e-6
+
+
+def test_mapped_towers_of_a_suspension_bridge_get_no_pier_in_the_main_span():
+    w = _way(1, [1, 2], [[0, 0], [500, 0]], 40.0, tags={"bridge:structure": "suspension"})
+    d = st.build_decks([w], [], st.Clearance(), _flat(0.0), np.array([[100.0, 0.0], [400.0, 0.0]]))[0]
+    inner = [u for u in d.supports if u.kind != st.ABUTMENT and 110.0 < u.station < 390.0]
+    assert not inner, "the 300 m main span stays open"
+
+
+@pytest.mark.parametrize("kind,length,pier", [("cable-stayed", 600, 50.0), ("suspension", 800, 50.0),
+                                               ("suspension", 800, 160.0)])
+def test_a_side_deck_of_a_long_span_outline_fills_mapped_gaps_like_a_beam(kind, length, pier):
+    outline = st.Outline(905, Polygon([(-2, -20), (length + 2, -20), (length + 2, 20), (-2, 20)]),
+                         {"bridge:structure": kind})
+    main = _way(1, [1, 2], [[0, 6], [length, 6]], 40.0, half=5.0)
+    side = _way(2, [3, 4], [[0, -6], [300, -6]], 40.0, half=5.0)
+    decks = st.build_decks([main, side], [outline], st.Clearance(), _flat(0.0), np.array([[pier, -6.0]]))
+    d = next(d for d in decks if d.osm_id == 2)
+    stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
+    assert max(np.diff([0.0] + stations + [d.length])) <= st.MAPPED_MAX_SPAN + 1e-6
+
+
+def test_a_pier_mapped_under_a_lower_bridge_does_not_carry_the_upper_one():
+    low = _way(1, [1, 2], [[100, -60], [100, 60]], 8.0, layer=1)
+    high = _way(2, [3, 4], [[0, 0], [200, 0]], 20.0, layer=2)
+    decks = st.build_decks([low, high], [], st.Clearance(), _flat(0.0), np.array([[100.0, 0.0]]))
+    d = next(d for d in decks if d.osm_id == 2)
+    assert not d.pier_mapped
+    assert len([u for u in d.supports if u.kind != st.ABUTMENT]) >= 3
