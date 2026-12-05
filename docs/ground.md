@@ -41,6 +41,51 @@ Every face has a class:
 - All coordinates and heights are snapped to the **millimetre lattice** (OverlayNG snap rounding);
   shared edges have identical vertices (the arrangement is noded once).
 
+## The heightfield on a ground tile (conform pass)
+
+The game's terrain faces follow `terrain.bin`, so on a ground tile the heightfield must meet the
+decided edges instead of carrying the road carve (ground 0.25 m under the road surface across
+the half width + 2 m, blended back over 4 m: next to every pinned edge the grass would dive
+~25 cm within half a metre). After the regular carves (roads → water → rail → structures,
+`contract/tile-parts`) and before quantisation, `ground_tile.conform` reshapes the samples near
+the decided surfaces (layer-0 road, sidewalk, path faces; E = the topmost decided surface at the
+nearest outline point, i.e. the pinned height there; d = the distance to it):
+
+- **Outside** the footprints, within 13 m: `E + (DEM − E) · smoothstep(d / 4 m)`, limited to
+  `E ± d / 1.5` (an embankment or cutting at 1:1.5 where the road lies far above or below the
+  ground; it may reach past the 4 m shoulder, up to ~8.7 m of height).
+- **Inside**, within one cell diagonal of an outline: the decided surface height at the sample,
+  so bilinear sampling at the outline (pinned vertices, grid crossings of terrain edges that end
+  there) gives the edge height. **Deeper inside** the road carve stays (the game never samples
+  there; it keeps games without `ground.bin` working away from the edges).
+- Samples outside the footprints that a later carve changed (water bed, rail bed, tunnel
+  cuttings, under decks) keep it (the edge samples inside take the surface height regardless), and
+  the outermost rows and columns (shared with the neighbour tiles) stay as carved. The decks
+  carve runs once more afterwards, so a bank never reaches into a bridge deck.
+- **Pilot seam limitation:** keeping the outermost rows and columns as carved keeps the terrain
+  continuous with a regular neighbour, but where a road or path crosses the tile quad the
+  ground.bin terrain within one cell (~1.6 m) of the quad still dips toward the carve; and a path
+  crossing the quad is draped on the conformed terrain on the ground tile but on the carved one
+  on the neighbour, so its ribbon can step by up to ~0.25 m at the seam. Both go away in stage 3,
+  when every tile carries the part and runs the pass.
+- **Paths** are draped once, onto the terrain conformed to the roads and sidewalks, and the
+  terrain is then conformed to all decided edges including the paths (draping again would lift
+  them by their lift again). Their meshes.glb ribbons and `ground.bin` faces use those heights.
+- What stands on a road or sidewalk with a lift above the road carve (route points, stops,
+  lamps, signals and other objects with a road/sidewalk surface) keeps today's height: the
+  terrain as carved under the roads (before the pass) + its lift. On the conformed terrain the
+  edge samples are at the surface, so terrain + lift would float. This also keeps the route split
+  points and the objects a neighbour tile owns on the pilot's ground where they were: regular
+  tiles are byte-identical. Buildings, trees and ground objects stand on the conformed terrain.
+
+**Fallback:** a game without `ground.bin` draws the conformed heightfield under today's road
+meshes: near the road edges the terrain reaches the road surface and pokes through in places.
+Accepted for the pilot (not released); stage 3 makes `ground.bin` the only ground.
+
+`tools/ground_pilot_metrics.py` reports `edge`: the heightfield (bilinear) at the pinned terrain
+ring vertices minus their pinned heights (per decided class), and along the decided outlines the
+heightfield 0.5 / 1 / 2 m outward minus the edge height.
+
 ## `ground.bin` v1 (part_version 1)
 
 Optional part in the manifest `parts` with `"part_version": 1` (`contract/tile-parts`); a game

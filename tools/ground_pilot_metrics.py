@@ -58,6 +58,79 @@ def pct(a, q) -> float:
     return round(float(np.percentile(a, q)), 3) if len(a) else float("nan")
 
 
+EDGE_STEPS = (0.5, 1.0, 2.0)  # m outward from a decided outline
+
+
+def edge_conformance(g: gm.GroundPart, terrain: Terrain) -> dict:
+    """How the heightfield meets the decided outlines (what the game's terrain faces follow).
+
+    pinned: heightfield (bilinear) at every pinned terrain ring vertex minus its pinned height
+    (by the decided class it is shared with; 'all' counts each vertex once, at its pinned height).
+    outward: for every terrain edge shared with a decided face (midpoint m, its linear height),
+    the heightfield at m + d·n (n = unit normal into the terrain face, d in EDGE_STEPS) minus the
+    edge height; points that land in another decided face or off the tile are skipped."""
+    xz = g.xz * gm.QUANT
+    decided = {gm.CLASSES.index(c): c for c in gm.DECIDED}
+    owner: dict[int, set[str]] = {}
+    edges = set()
+    for f in g.faces:
+        if f.cls in decided:
+            for r in f.rings:
+                for v in r.tolist():
+                    owner.setdefault(v, set()).add(decided[f.cls])
+                edges.update(zip(np.minimum(r, np.roll(r, -1)).tolist(), np.maximum(r, np.roll(r, -1)).tolist()))
+    pin_v, pin_h = [], []
+    mids, normals, mid_h, faces = [], [], [], []
+    for f in g.faces:
+        if f.cls in decided or gm.CLASSES[f.cls] == "hole":
+            continue
+        poly = g.polygon(f)
+        for r, hh in zip(f.rings, f.heights):
+            ok = hh != gm.HEIGHTFIELD
+            pin_v.append(r[ok])
+            pin_h.append(hh[ok] * gm.QUANT)
+            rb, hb = np.roll(r, -1), np.roll(hh, -1)
+            shared = np.array([(min(a, b), max(a, b)) in edges for a, b in zip(r.tolist(), rb.tolist())], bool)
+            shared &= ok & (hb != gm.HEIGHTFIELD)
+            if not shared.any():
+                continue
+            a, b = xz[r[shared]], xz[rb[shared]]
+            d = b - a
+            n = np.column_stack([-d[:, 1], d[:, 0]]) / np.maximum(np.linalg.norm(d, axis=1), 1e-9)[:, None]
+            m = (a + b) / 2
+            probe = m + 0.05 * n
+            flip = ~shapely.contains_xy(poly, probe[:, 0], probe[:, 1])
+            n[flip] *= -1
+            mids.append(m)
+            normals.append(n)
+            mid_h.append((hh[shared] + hb[shared]) * gm.QUANT / 2)
+    out: dict = {}
+    v = np.concatenate(pin_v) if pin_v else np.zeros(0, np.int64)
+    h = np.concatenate(pin_h) if pin_h else np.zeros(0)
+    v, first = np.unique(v, return_index=True)
+    h = h[first]
+    diff = terrain.sample(xz[v, 0], xz[v, 1]) - h
+    groups = {"all": np.ones(len(v), bool)}
+    groups.update({c: np.array([c in owner.get(int(k), ()) for k in v], bool) for c in sorted(gm.DECIDED)})
+    out["pinned"] = {name: {"vertices": int(sel.sum()), "p5_m": pct(diff[sel], 5), "median_m": pct(diff[sel], 50),
+                            "p95_m": pct(diff[sel], 95), "below_10cm_share": round(float((diff[sel] < -0.10).mean()), 3)
+                            if sel.any() else 0.0}
+                     for name, sel in groups.items()}
+    if mids:
+        m, n, mh = np.vstack(mids), np.vstack(normals), np.concatenate(mid_h)
+        dec = shapely.union_all([g.polygon(f) for f in g.faces if f.cls in decided])
+        quad = shapely.box(*xz.min(axis=0), *xz.max(axis=0))
+        out["outward"] = {}
+        for d in EDGE_STEPS:
+            p = m + d * n
+            ok = shapely.contains_xy(quad, p[:, 0], p[:, 1]) & ~shapely.contains_xy(dec, p[:, 0], p[:, 1])
+            dh = terrain.sample(p[ok, 0], p[ok, 1]) - mh[ok]
+            out["outward"][f"{d:g}m"] = {"edges": int(ok.sum()), "median_m": pct(dh, 50), "p5_m": pct(dh, 5),
+                                         "p95_m": pct(dh, 95), "p95_abs_m": pct(np.abs(dh), 95),
+                                         "p95_abs_slope": pct(np.abs(dh) / d, 95)}
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("region", type=Path)
@@ -172,6 +245,7 @@ def main(argv=None) -> int:
                    "dev_m": round(float(ph[i] - same[i]), 3), "class": gm.CLASSES[cls_at[i]]}
                   for i in np.argsort(-np.nan_to_num(np.abs(ph - same)))[:12]],
     }
+    out["edge"] = edge_conformance(g, terrain)
     print(json.dumps(out, indent=1))
     if a.json:
         Path(a.json).write_text(json.dumps(out, indent=1))
