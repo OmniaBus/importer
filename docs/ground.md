@@ -61,6 +61,12 @@ nearest outline point, i.e. the pinned height there; d = the distance to it):
 - Samples a later carve changed (water bed, rail bed, tunnel cuttings, under decks) keep it, and
   the outermost rows and columns (shared with the neighbour tiles) stay as carved. The decks
   carve runs once more afterwards, so a bank never reaches into a bridge deck.
+- **Pilot seam limitation:** keeping the outermost rows and columns as carved keeps the terrain
+  continuous with a regular neighbour, but where a road or path crosses the tile quad the
+  ground.bin terrain within one cell (~1.6 m) of the quad still dips toward the carve; and a path
+  crossing the quad is draped on the conformed terrain on the ground tile but on the carved one
+  on the neighbour, so its ribbon can step by up to ~0.25 m at the seam. Both go away in stage 3,
+  when every tile carries the part and runs the pass.
 - **Paths** are draped once, onto the terrain conformed to the roads and sidewalks, and the
   terrain is then conformed to all decided edges including the paths (draping again would lift
   them by their lift again). Their meshes.glb ribbons and `ground.bin` faces use those heights.
