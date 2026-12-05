@@ -851,3 +851,13 @@ def test_cut_pieces_of_a_cable_stayed_deck_keep_one_pylon_deck():
     stayed = [d for d in pieces if d.structure == st.CABLE_STAYED]
     assert len(stayed) == 1 and any(u.kind == st.PYLON for u in stayed[0].supports)
     assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not stayed[0])
+
+
+def test_cut_pieces_of_a_truss_deck_keep_one_truss():
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 12.0, tags={"bridge:structure": "truss"})
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 12.0, half=2.5)
+    pieces = [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
+    assert len(pieces) >= 2
+    truss = [d for d in pieces if d.structure == st.TRUSS]
+    assert len(truss) == 1 and truss[0].length == max(d.length for d in pieces)
+    assert all(d.structure == st.BEAM and d.super_height == 0.0 for d in pieces if d is not truss[0])

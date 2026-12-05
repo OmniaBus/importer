@@ -1143,6 +1143,8 @@ def _cut(d: Deck, runs: list[list] | None) -> list[Deck]:
         structure, sup_h = d.structure, d.super_height
         if structure in (CABLE_STAYED, SUSPENSION) and not any(u.kind == PYLON for u in sup):
             structure, sup_h = BEAM, 0.0  # the approach spans of the long-span deck
+        elif structure == TRUSS and q != longest:
+            structure, sup_h = BEAM, 0.0  # one through truss (no truss wall in a merging lane)
         out.append(replace(d, structure=structure, super_height=sup_h, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
                            depth=d.depth[sl], room=None if d.room is None else d.room[sl],
                            open_start=d.open_start if q == 0 else True, open_end=d.open_end if last else True,
