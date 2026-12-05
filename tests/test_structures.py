@@ -920,3 +920,22 @@ def test_a_deck_over_the_lower_part_of_a_layer_changing_bridge_clears_it(x_first
     low = float(np.interp(-100.0, ap[:, 0], ay))
     top = float(np.interp(0.0, xp[:, 1], xy))
     assert top - st.deck_depth(st.BEAM, st.ROAD, 300.0) - low >= st.CLEARANCE["road"] - 0.05, (top, low)
+
+
+@pytest.mark.parametrize("x_first", [False, True])
+def test_a_middle_layer_deck_over_the_low_part_of_a_layer_1_to_3_bridge_does_not_cut_it(x_first):
+    t = Terrain(np.zeros((240, 240), np.float32), 2.0, -240.0, -240.0)
+    a = [NetWay(1, [1, 2], np.array([[-230.0, 0.0], [-200.0, 0.0]]), 4.0, False),
+         NetWay(2, [2, 3], np.array([[-200.0, 0.0], [0.0, 0.0]]), 4.0, True, layer=1),
+         NetWay(3, [3, 4], np.array([[0.0, 0.0], [200.0, 0.0]]), 4.0, True, layer=3),
+         NetWay(4, [4, 5], np.array([[200.0, 0.0], [230.0, 0.0]]), 4.0, False)]
+    x = [NetWay(5, [6, 7], np.array([[-100.0, -230.0], [-100.0, -150.0]]), 4.0, False),
+         NetWay(6, [7, 8], np.array([[-100.0, -150.0], [-100.0, 150.0]]), 4.0, True, layer=2),
+         NetWay(7, [8, 9], np.array([[-100.0, 150.0], [-100.0, 230.0]]), 4.0, False)]
+    net = RoadNetwork(x + a if x_first else a + x, t, 0.1, st.Clearance())
+    ap, ay = net.profile(a[1])
+    xp, xy = net.profile(x[1])
+    ya = float(np.interp(-100.0, ap[:, 0], ay))
+    yx = float(np.interp(0.0, xp[:, 1], xy))
+    hi, lo = max(ya, yx), min(ya, yx)
+    assert hi - st.deck_depth(st.BEAM, st.ROAD, 300.0) - lo >= st.CLEARANCE["road"] - 0.05, (ya, yx)

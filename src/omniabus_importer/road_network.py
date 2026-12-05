@@ -199,10 +199,10 @@ class RoadNetwork:
                     req = None
                     if self.clearance is not None:
                         depth = st.deck_depth(st.BEAM, st.ROAD, float(sta[-1]), sta)
-                        at = np.array([point_layer.get(x, layer) for x in chain])
-                        at[at == TUNNEL_KEY] = layer
-                        req = self._required(pts, half, at, nodes) + depth
-                        self._ramp_up(chain, sta, self._required(pts, half, at, nodes, True) + depth, h)
+                        # (a kept chain whose layer changes along it clears, at its highest
+                        # layer, every deck built before it: those can no longer clear it)
+                        req = self.clearance.required(pts, half, layer, nodes) + depth
+                        self._ramp_up(chain, sta, self.clearance.required(pts, half, layer, nodes, True) + depth, h)
                     # Heights until the second pass (bridges solved later clear these): the
                     # smooth line on the floor the second pass starts from.
                     ys = st.deck_profile(sta, h[chain[0]], h[chain[-1]], req, camber=0.0)
@@ -223,15 +223,6 @@ class RoadNetwork:
                     self._deck_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
                                        w.nodes, ramp=True)
-
-    def _required(self, pts: np.ndarray, half: float, layers: np.ndarray, nodes, ramps_only: bool = False):
-        """Clearance.required per point at that point's own layer (a chain whose layer changes
-        along it clears below each part what lies below that part's layer)."""
-        req = np.full(len(pts), -np.inf)
-        for lay in np.unique(layers):
-            r = self.clearance.required(pts, half, int(lay), nodes, ramps_only)
-            req = np.where(layers == lay, r, req)
-        return req
 
     def _component(self, start: int, todo: set[int], h: dict[int, float], point_layer: dict[int, int],
                    through: bool) -> tuple[list[int], set[int]]:

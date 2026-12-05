@@ -51,7 +51,10 @@ truss, suspension and cable-stayed bridges).
   flyover (`layer=2`) joined to the decks below it (`layer=1`) is solved after them, anchored
   where it meets them, and clears them where it crosses. A way sharing a node with the
   structure (its approach, a deck it branches off) counts only where it crosses the structure
-  away from the shared nodes (a flyover passing back over the deck it left).
+  away from the shared nodes (a flyover passing back over the deck it left). A bridge whose
+  `layer` tag changes along it (no junction there) stays one chain; it is solved at its highest
+  layer ahead of that layer's other decks and clears every deck built before it. Known limit:
+  two such bridges crossing each other's lower part (a scissor) are only cleared in one order.
 - **Merging decks** (a ramp joining or leaving a deck at a node, the two leaving it within
   30° of each other): the solve holds the lower-class deck level with the other where their
   surfaces touch, up to 80 m from the node (`profile_solve._level_ties`), so merging lanes
