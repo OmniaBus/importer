@@ -627,3 +627,25 @@ def test_conform_opens_the_outermost_rows_only_toward_ground_neighbours():
     changed = t.h != carved
     assert changed[0].any()  # north (row 0 = min z) conforms toward the neighbour
     assert not changed[-1].any() and not changed[:, 0].any() and not changed[:, -1].any()
+
+
+def test_conform_opens_the_east_column_only_toward_an_east_neighbour():
+    # An east-west road (x across the whole grid) 0.10 m above the plane: its edges reach the
+    # west and east columns.
+    from types import SimpleNamespace
+
+    from omniabus_importer.tile_build import Terrain
+    axis = np.arange(-60, 60.01, 1.6)
+    gx, gz = np.meshgrid(axis, axis)
+    dem = plane(gx, gz)
+    terrain = Terrain(dem.copy(), 1.6, -60.0, -60.0)
+    v, f = strip(-3.3, 3.3, -60, 60, 0.10)
+    v = v[:, [2, 1, 0]]  # swap x and z: the ribbon now runs east-west
+    v[:, 1] = plane(v[:, 0], v[:, 2]) + 0.10
+    tile = SimpleNamespace(from_w=np.eye(4), corners=QUAD, terrain=terrain)
+    no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
+    soups = ground_tile.decided_soups(tile, Polygon(QUAD), {"road": (v, f[:, [0, 2, 1]], np.ones(len(f), bool))}, no_paths)
+    ground_tile.conform(terrain, dem, np.zeros(dem.shape, bool), soups, open_sides=(False, True, False, False))
+    changed = terrain.h != dem
+    assert changed[:, -1].any()  # east (last column = max x) conforms toward the neighbour
+    assert not changed[:, 0].any() and not changed[0].any() and not changed[-1].any()
