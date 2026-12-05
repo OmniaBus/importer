@@ -1048,14 +1048,17 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
     targets = list(anchors)
     # Spans without a given pier get generated ones: mapped piers are trusted (only a span no
     # bridge of this type has is filled), inherited ones only cover the main deck's length.
-    fill = 1.3 * spacing
+    fill, split = 1.3 * spacing, spacing
     if d.pier_mapped:  # beam bridges have no span over MAPPED_MAX_SPAN; long-span types do
         # (side decks of a cable-stayed or suspension outline are beams: demoted after this)
         long_span = d.structure != BEAM and (d.primary or d.structure not in (CABLE_STAYED, SUSPENSION))
-        fill = 2.5 * spacing if long_span else min(2.5 * spacing, MAPPED_MAX_SPAN)
+        if long_span:
+            fill = 2.5 * spacing
+        else:  # no beam span over the cap, also where the type's spacing is longer
+            fill, split = min(2.5 * spacing, MAPPED_MAX_SPAN), min(spacing, MAPPED_MAX_SPAN)
     for a, b in zip([0.0] + anchors, anchors + [L]):
         if b - a >= fill:
-            m = int(math.ceil((b - a) / spacing)) - 1
+            m = int(math.ceil((b - a) / split)) - 1
             targets += [a + (b - a) * k / (m + 1) for k in range(1, m + 1)]
     targets.sort()
     grouped = d.group != 0 and P_NONE in (d.parapet_left, d.parapet_right)

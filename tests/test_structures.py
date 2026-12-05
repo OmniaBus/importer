@@ -606,11 +606,14 @@ def test_mapped_towers_of_a_suspension_bridge_get_no_pier_in_the_main_span():
     assert not inner, "the 300 m main span stays open"
 
 
-def test_a_side_deck_of_a_cable_stayed_outline_fills_mapped_gaps_like_a_beam():
-    outline = st.Outline(905, Polygon([(-2, -20), (602, -20), (602, 20), (-2, 20)]), {"bridge:structure": "cable-stayed"})
-    main = _way(1, [1, 2], [[0, 6], [600, 6]], 40.0, half=5.0)
+@pytest.mark.parametrize("kind,length,pier", [("cable-stayed", 600, 50.0), ("suspension", 800, 50.0),
+                                               ("suspension", 800, 160.0)])
+def test_a_side_deck_of_a_long_span_outline_fills_mapped_gaps_like_a_beam(kind, length, pier):
+    outline = st.Outline(905, Polygon([(-2, -20), (length + 2, -20), (length + 2, 20), (-2, 20)]),
+                         {"bridge:structure": kind})
+    main = _way(1, [1, 2], [[0, 6], [length, 6]], 40.0, half=5.0)
     side = _way(2, [3, 4], [[0, -6], [300, -6]], 40.0, half=5.0)
-    decks = st.build_decks([main, side], [outline], st.Clearance(), _flat(0.0), np.array([[50.0, -6.0]]))
+    decks = st.build_decks([main, side], [outline], st.Clearance(), _flat(0.0), np.array([[pier, -6.0]]))
     d = next(d for d in decks if d.osm_id == 2)
     stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
     assert max(np.diff([0.0] + stations + [d.length])) <= st.MAPPED_MAX_SPAN + 1e-6
