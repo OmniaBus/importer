@@ -137,8 +137,9 @@ class RoadNetwork:
         """Heights for points used only by bridges or tunnels, component by component (lowest
         layer first, so a bridge over a bridge clears it)."""
         todo = {s for w in self.ways if w.bridge or w.tunnel for s in w.sid if s not in h}
-        # A bridge point belongs to the lowest layer of its bridge ways. Where two bridge points
-        # of different layers meet, the component is split: in an interchange a flyover (layer
+        # A bridge point belongs to the lowest layer of its bridge ways. Where bridge points of
+        # different layers meet at a junction (not where one bridge just continues), the
+        # component is split: in an interchange a flyover (layer
         # 2) joined to the decks below it (layer 1) is solved after them, anchored where it meets
         # them, and clears them where it crosses. Tunnel points join whatever they touch (a tube
         # starting at a bridge stays one component with it, as do tunnels of several layers).
@@ -151,27 +152,16 @@ class RoadNetwork:
         for start in sorted(todo):
             if start in seen:
                 continue
-            comp, stack, anchors = [], [start], set()
-            while stack:
-                s = stack.pop()
-                if s in seen:
-                    continue
-                seen.add(s)
-                comp.append(s)
-                for n in self.neighbours[s]:
-                    if n in h:
-                        anchors.add(n)
-                    elif n in todo:
-                        ls, ln = point_layer[s], point_layer[n]
-                        if TUNNEL_KEY in (ls, ln) or ls == ln:
-                            stack.append(n)
-                        elif ln < ls:
-                            anchors.add(n)  # a lower deck: solved first (n > s: it anchors on s)
-            cset = set(comp)
-            anchors -= cset
-            layers = [point_layer[s] for s in comp if point_layer[s] != TUNNEL_KEY]
-            wis = sorted({wi for s in comp for wi in self.point_ways[s]})
+            # A bridge whose layer tag changes along it (no junction there) stays one, if it
+            # then is a simple chain; any other mix of layers is split at the layer changes.
+            comp, anchors = self._component(start, todo, h, point_layer, through=True)
+            if len({point_layer[x] for x in comp} - {TUNNEL_KEY}) > 1 and self._chain(comp, anchors) is None:
+                comp, anchors = self._component(start, todo, h, point_layer, through=False)
+            seen.update(comp)
+            layers = [point_layer[x] for x in comp if point_layer[x] != TUNNEL_KEY]
+            wis = sorted({wi for x in comp for wi in self.point_ways[x]})
             comps.append((max(layers) if layers else TUNNEL_KEY, comp, anchors, wis))
+        # (a point left out of a strict split is the start of its own component later)
         comps.sort(key=lambda c: (c[0], min(c[1])))
         registered: set[int] = set()
         for layer, comp, anchors, wis in comps:
@@ -227,6 +217,31 @@ class RoadNetwork:
                     self._deck_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
                                        w.nodes, ramp=True)
+
+    def _component(self, start: int, todo: set[int], h: dict[int, float], point_layer: dict[int, int],
+                   through: bool) -> tuple[list[int], set[int]]:
+        """Structure points connected to `start` and the points they hang on (`anchors`: ground
+        points, and lower decks where a higher one meets them). Bridge points of different
+        layers join only through tunnel points or, with `through`, where one bridge just
+        continues (both points have two neighbours)."""
+        comp, stack, anchors, seen = [], [start], set(), set()
+        while stack:
+            s = stack.pop()
+            if s in seen:
+                continue
+            seen.add(s)
+            comp.append(s)
+            for n in self.neighbours[s]:
+                if n in h:
+                    anchors.add(n)
+                elif n in todo:
+                    ls, ln = point_layer[s], point_layer[n]
+                    cont = through and len(self.neighbours[s]) == 2 and len(self.neighbours[n]) == 2
+                    if TUNNEL_KEY in (ls, ln) or ls == ln or cont:
+                        stack.append(n)
+                    elif ln < ls:
+                        anchors.add(n)  # a lower deck: solved first (n > s: it anchors on s)
+        return comp, anchors - seen
 
     def _junction_deck(self, comp: list[int], anchors: set[int], wis: list[int], layer: int,
                        h: dict[int, float]) -> None:

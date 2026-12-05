@@ -872,3 +872,32 @@ def test_stacking_conflicts_use_the_maxheight_of_the_lower_deck():
     tall = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0, tags={"maxheight:physical": "5.2"})
     got = st.stacking_conflicts(st.build_decks([tall, high], [], st.Clearance(), _flat(0.0)))
     assert [(c.upper, c.lower, c.need) for c in got] == [(2, 1, 5.2)]
+
+
+def test_a_bridge_whose_layer_changes_along_it_keeps_its_profile():
+    def deck(layer2):
+        t = Terrain(np.zeros((240, 240), np.float32), 2.0, -240.0, -240.0)
+        ways = [NetWay(1, [1, 2], np.array([[-230.0, 0.0], [-200.0, 0.0]]), 4.0, False),
+                NetWay(2, [2, 3], np.array([[-200.0, 0.0], [0.0, 0.0]]), 4.0, True, layer=1),
+                NetWay(3, [3, 4], np.array([[0.0, 0.0], [200.0, 0.0]]), 4.0, True, layer=layer2),
+                NetWay(4, [4, 5], np.array([[200.0, 0.0], [230.0, 0.0]]), 4.0, False),
+                NetWay(5, [6, 7], np.array([[-60.0, -100.0], [-60.0, 100.0]]), 4.0, False)]  # under it
+        net = RoadNetwork(ways, t, 0.1, st.Clearance())
+        return np.concatenate([net.profile(ways[1])[1], net.profile(ways[2])[1]])
+
+    assert deck(2) == pytest.approx(deck(1), abs=0.01), "layer 1 -> 2 along one bridge: same as all layer 1"
+
+
+def test_a_flyover_continuing_into_the_lower_deck_network_still_clears_it():
+    # VOEST bypass: the layer-2 flyover runs on as a layer-1 bridge (a plain continuation, no
+    # junction) that joins the network of the deck it crosses: still split by layer.
+    t = Terrain(np.zeros((320, 320), np.float32), 2.0, -320.0, -320.0)
+    ways = _crossing_ramp_ways()[:5] + [
+        NetWay(6, [8, 9], np.array([[40.0, -150.0], [150.0, -150.0]]), 3.0, True, layer=1),
+        NetWay(7, [9, 4], np.array([[150.0, -150.0], [150.0, 0.0]]), 3.0, True, layer=1)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    bp, by = net.profile(ways[2])
+    rp, ry = net.profile(ways[4])
+    low = float(np.interp(40.0, bp[:, 0], by))
+    k = np.argmin(np.hypot(rp[:, 0] - 40.0, rp[:, 1]))
+    assert ry[k] - st.deck_depth(st.BEAM, st.ROAD, 374.0) - low >= st.CLEARANCE["road"] - 0.05
