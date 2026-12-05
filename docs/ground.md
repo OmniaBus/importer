@@ -90,8 +90,8 @@ Every face has a class:
   heights is linear between them: not split at grid lines, kept at every LOD, no skirt when the
   neighbour has the part. The reference mesher does the same (it still cuts such an edge at the
   grid lines, but the cut points take the linear height: the same surface).
-- **Conform pass:** with a ground neighbour on every side (every tile of the region carries the
-  part) the outermost heightfield rows and columns are conformed too.
+- **Conform pass:** toward a ground neighbour of the same build (`shared_edges`) the outermost
+  heightfield row or column is conformed too; toward the region border it stays as carved.
 
 `tools/ground_seams.py <region>` checks the edges: per shared edge equal vertex counts and the
 largest 3D distance between matching vertices (expect ≤ 1.5 mm), and per tile the reference
@@ -117,7 +117,7 @@ nearest outline point, i.e. the pinned height there; d = the distance to it):
 - Samples outside the footprints that a later carve changed (water bed, rail bed, tunnel
   cuttings, under decks) keep it (the edge samples inside take the surface height regardless), and
   the outermost rows and columns (beyond the quad, shared with the neighbour tiles) stay as
-  carved unless every tile of the region carries the part (stage 3: then they conform too). The
+  carved, except toward a ground neighbour of the same build (stage 3: it conforms too). The
   decks carve runs once more afterwards, so a bank never reaches into a bridge deck.
 - **At the tile edges** the heights are the explicit ones decided with the neighbour ("Tile
   edges"); next to them the terrain faces follow each tile's own conformed heightfield. A path
