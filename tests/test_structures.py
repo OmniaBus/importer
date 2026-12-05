@@ -1,8 +1,9 @@
 import struct
 
 import numpy as np
+import osmium
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from omniabus_importer import structures as st
 from omniabus_importer.road_network import NetWay, RoadNetwork
@@ -114,7 +115,10 @@ def test_clearance_counts_only_lower_unconnected_ways():
     assert req.max() == pytest.approx(6.5)
     assert np.isinf(req[0]) and np.isinf(req[-1])
     assert np.isinf(c.required(bridge, 5.0, 0)).all(), "same layer does not count"
-    assert np.isinf(c.required(bridge, 5.0, 1, nodes=[7])).all(), "connected ways do not count"
+    assert np.isfinite(c.required(bridge, 5.0, 1, nodes=[7])).any(), "a connected way crossing elsewhere counts"
+    c2 = st.Clearance()
+    c2.add(np.array([[0.0, -50.0], [0.0, 0.0]]), np.array([2.0, 2.0]), 4.0, 4.5, 0, nodes=[7, 8])  # ends on the bridge
+    assert np.isinf(c2.required(bridge, 5.0, 1, nodes=[8])).all(), "a way joining at a shared node does not count"
     assert c.blocked(1).contains(Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)]))
 
 
@@ -309,6 +313,18 @@ def test_tags():
     assert st.tunnel_kind({"tunnel": "yes"}) == "tunnel"
     assert st.tunnel_kind({"tunnel": "culvert"}) == "culvert"
     assert st.layer_of({"layer": "x"}, 1) == 1 and st.layer_of({"layer": "-2"}, 0) == -2
+    assert st.layer_of({}, -1) == -1
+
+
+def test_layer_of_reads_osmium_tag_lists(tmp_path):
+    # osmium's TagList.get only accepts a string default: an int default made every OSM layer
+    # read as the default (all bridges layer 1), so stacked ramps never cleared each other.
+    osm = tmp_path / "w.osm"
+    osm.write_text('<osm version="0.6"><node id="1" lat="0" lon="0"/><node id="2" lat="0" lon="0.001"/>'
+                   '<way id="7"><nd ref="1"/><nd ref="2"/><tag k="bridge" v="yes"/><tag k="layer" v="2"/></way>'
+                   '<way id="8"><nd ref="1"/><nd ref="2"/><tag k="bridge" v="yes"/></way></osm>')
+    got = {w.id: st.layer_of(w.tags, 1) for w in osmium.FileProcessor(str(osm), osmium.osm.WAY)}
+    assert got == {7: 2, 8: 1}
     assert st.structure_type({"bridge:structure": "humpback"}) == st.ARCH
     assert st.material_of({}, st.TRUSS) == st.STEEL and st.material_of({"bridge:material": "wood"}, st.BEAM) == st.WOOD
 
@@ -626,3 +642,87 @@ def test_a_pier_mapped_under_a_lower_bridge_does_not_carry_the_upper_one():
     d = next(d for d in decks if d.osm_id == 2)
     assert not d.pier_mapped
     assert len([u for u in d.supports if u.kind != st.ABUTMENT]) >= 3
+
+
+def _crossing_ramp_ways():
+    """A layer-1 bridge (x -150..150 along z = 0) with a layer-2 flyover ramp that leaves it at
+    x = -120 and crosses back over it at x = 40, then lands on the ground at z = -150."""
+    return [NetWay(1, [1, 2], np.array([[-300.0, 0.0], [-150.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-150.0, 0.0], [-120.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[-120.0, 0.0], [150.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(4, [4, 5], np.array([[150.0, 0.0], [300.0, 0.0]]), 4.0, False),
+            NetWay(5, [3, 6, 7, 8], np.array([[-120.0, 0.0], [-40.0, 50.0], [40.0, 50.0], [40.0, -150.0]]), 3.0,
+                   True, layer=2),
+            NetWay(6, [8, 9], np.array([[40.0, -150.0], [40.0, -300.0]]), 3.0, False)]
+
+
+def test_a_higher_layer_ramp_clears_the_bridge_it_leaves_and_crosses():
+    # One connected deck network (an interchange): the flyover is part of the same component
+    # as the bridge it crosses, yet must pass over it with the full clearance.
+    t = Terrain(np.zeros((320, 320), np.float32), 2.0, -320.0, -320.0)
+    ways = _crossing_ramp_ways()
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    bp, by = net.profile(ways[2])
+    rp, ry = net.profile(ways[4])
+    low = float(np.interp(40.0, bp[:, 0], by))
+    k = np.argmin(np.hypot(rp[:, 0] - 40.0, rp[:, 1]))
+    depth = st.deck_depth(st.BEAM, st.ROAD, 374.0)
+    assert ry[k] - depth - low >= st.CLEARANCE["road"] - 0.05, f"{ry[k]:.2f} over {low:.2f}"
+    grade = np.abs(np.diff(ry)) / np.maximum(np.linalg.norm(np.diff(rp, axis=0), axis=1), 1e-9)
+    assert grade.max() <= st.MAX_GRADE[st.ROAD] + 0.02
+
+
+def _side_parapets(d):
+    return d.parapet_left, d.parapet_right
+
+
+def test_decks_merging_at_a_node_have_no_parapet_where_they_run_side_by_side():
+    # A link deck converging onto the main deck at node 2 (both at the same height, no outline):
+    # where they run side by side the parapet between them would stand in the other's lane.
+    main = _way(1, [1, 2, 3], [[0, 0], [100, 0], [200, 0]], 10.0)
+    link = _way(2, [4, 2], [[0, 40], [50, 22], [80, 6], [100, 0]], 10.0, half=2.5)
+    decks = st.build_decks([main, link], [], st.Clearance(), _flat(0.0))
+    for d in decks:
+        if d.length < 1.0:
+            continue
+        others = [o for o in decks if o is not d]
+        nl = st.left_normals(d.pts)
+        for k in range(0, len(d.pts), 3):
+            for o in others:
+                ol = LineString(o.pts)
+                q = np.asarray(ol.interpolate(ol.project(Point(d.pts[k]))).coords[0])
+                off = float(np.dot(q - d.pts[k], nl[k]))
+                dist = float(np.linalg.norm(q - d.pts[k]))
+                if dist < 1e-6 or abs(off) < 0.7 * dist:
+                    continue  # ahead/behind (its continuation), not beside
+                w_self = d.w_left[k] if off > 0 else d.w_right[k]
+                w_o = float(np.median(np.maximum(o.w_left, o.w_right)))
+                if dist < w_self + w_o - 0.5:  # the decks overlap here: no parapet on that side
+                    assert _side_parapets(d)[0 if off > 0 else 1] == st.P_NONE, (d.osm_id, k, dist)
+        for o in others:  # no parapet standing on another deck (up to the junction node)
+            inside = st._deck_polygon(o).buffer(-0.5)
+            for c, sgn in ((0, 1.0), (1, -1.0)):
+                edge = d.pts + nl * (sgn * (d.w_left if c == 0 else d.w_right))[:, None]
+                if any(inside.contains(Point(e)) for e in edge[1:-1]):
+                    assert _side_parapets(d)[c] == st.P_NONE, (d.osm_id, o.osm_id, c)
+    pieces = [d for d in decks if d.osm_id == 1 and d.pts[:, 0].max() <= 100.0 + 1e-6]
+    assert len(pieces) >= 2, "the main deck is cut where the link comes alongside"
+    assert any(st.P_NONE not in _side_parapets(d) for d in pieces), "away from the link it keeps its parapets"
+    ends = sorted((tuple(d.pts[0].round(6)), tuple(d.pts[-1].round(6)), d.open_start, d.open_end) for d in pieces)
+    for a, b in zip(ends[:-1], ends[1:]):
+        assert a[1] == b[0] and a[3] and b[2], "pieces share the cut point and are open there"
+    assert sum(1 for d in pieces for u in d.supports if u.kind == st.ABUTMENT) == 1, "one abutment, at x = 0"
+
+
+def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there():
+    # VOEST-Brücke: a link deck on the outline comes alongside the motorway deck only near its
+    # end (less than half its length): no parapet there, the rest keeps it.
+    outline = st.Outline(902, Polygon([(-5, -10), (205, -10), (205, 70), (-5, 70)]), {})
+    main = _way(1, [1, 2], [[0, 0], [200, 0]], 12.0)
+    link = _way(2, [3, 4, 5], [[0, 60], [120, 30], [200, 9]], 12.0, half=2.5)
+    decks = st.build_decks([main, link], [outline], st.Clearance(), _flat(0.0))
+    mains = sorted((d for d in decks if d.pts[:, 1].max() < 1.0), key=lambda d: d.pts[0, 0])
+    assert len(mains) >= 2
+    # The link lies at +z, i.e. on the right of the main deck (left of +x is -z).
+    assert mains[0].parapet_right != st.P_NONE and mains[-1].parapet_right == st.P_NONE
+    assert all(d.parapet_left != st.P_NONE for d in mains)

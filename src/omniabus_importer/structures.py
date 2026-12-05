@@ -30,7 +30,7 @@ import math
 import re
 import struct
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -85,6 +85,9 @@ END_DEPTH = 0.6  # of the depth left at a true end
 BOUND_MAX = 1e8  # largest weight of a bound in smooth_above
 MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short)
 GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
+TOUCH_DY = 0.75  # m: decks of merging roads side by side within this height difference join (no parapet)
+MIN_PIECE = 10.0  # m, shortest deck piece cut where a merging deck comes alongside
+EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
 HAUNCH_SPAN = 40.0  # m, shorter spans keep a constant depth
@@ -98,6 +101,8 @@ PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers bet
     CABLE_STAYED: {ROAD: 120.0, MIXED: 120.0, RAIL: 120.0, PATH: 100.0},
 }
 MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along a bridge
+SHARED_NODE_GAP = 1.0  # m: an intersection this close to a node two ways share is where they join
+SHARED_CROSSING_REACH = 10.0  # m beyond both half widths around a crossing of two connected ways
 RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
 LONG_BRIDGE = 150.0  # m: longer decks get fewer, longer spans
 MAX_LONG_SPAN = 90.0  # m
@@ -122,9 +127,12 @@ RAILWAYS = ("rail", "light_rail", "tram", "subway", "narrow_gauge", "monorail", 
 
 
 def layer_of(tags, default: int) -> int:
+    """OSM layer (default where untagged or no number). Works with plain dicts and osmium tag
+    lists alike (osmium's get only takes a string default)."""
+    value = tags.get("layer")
     try:
-        return int(float(tags.get("layer", default)))
-    except (TypeError, ValueError):
+        return int(float(value)) if value is not None else default
+    except ValueError:
         return default
 
 
@@ -421,6 +429,33 @@ def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSIN
     return False
 
 
+def _shared_vertices(a: np.ndarray, b: np.ndarray, tol: float = 1e-6) -> np.ndarray:
+    """Vertices of polyline `a` that are also vertices of `b` (the nodes two ways share)."""
+    if not len(a) or not len(b):
+        return np.zeros((0, 2))
+    d = np.abs(a[:, None, :] - b[None, :, :]).max(axis=2)
+    return a[(d <= tol).any(axis=1)]
+
+
+def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
+               min_sin: float = MIN_CROSSING_SIN) -> list[tuple[float, float]]:
+    """Points where `under` crosses `bridge` at an angle, at least SHARED_NODE_GAP from the
+    shared vertices `shared` (where a ramp branches off, the two only touch)."""
+    inter = under.intersection(bridge)
+    if inter.is_empty:
+        return []
+    out = []
+    for g in getattr(inter, "geoms", [inter]):
+        c = g if g.geom_type == "Point" else g.representative_point()
+        if len(shared) and np.hypot(shared[:, 0] - c.x, shared[:, 1] - c.y).min() < SHARED_NODE_GAP:
+            continue
+        du = _direction(under, under.project(c))
+        db = _direction(bridge, bridge.project(c))
+        if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+            out.append((c.x, c.y))
+    return out
+
+
 class Clearance:
     """Ways a bridge must clear: their course, surface height, width, layer and OSM nodes."""
 
@@ -448,8 +483,10 @@ class Clearance:
                  ramps_only: bool = False) -> np.ndarray:
         """Minimum deck TOP height per point (-inf where nothing passes underneath), before the
         deck depth is added: the surface below + its clearance. Only ways that cross the bridge
-        count; ways sharing a node with the structure (its approaches), ways at the same or a
-        higher layer and (with `ramps_only`) anything but roads and railways do not."""
+        count; ways at the same or a higher layer and (with `ramps_only`) anything but roads and
+        railways do not. A way sharing a node with the structure (its approach, a deck it
+        branches off) counts only where it crosses the structure away from the shared nodes (a
+        flyover ramp passing back over the deck it left)."""
         pts = np.asarray(pts, float)
         req = np.full(len(pts), -np.inf)
         if len(pts) < 2:
@@ -459,12 +496,19 @@ class Clearance:
         bridge = LineString(pts)
         for k in self._query(bridge.buffer(half + reach + 30.0)):
             u = self.items[int(k)]
-            if u.layer >= layer or (nodes and u.nodes & nodes) or (ramps_only and not u.ramp):
-                continue
-            if not _crosses(u.line, bridge):
+            if u.layer >= layer or (ramps_only and not u.ramp):
                 continue
             d = shapely.distance(shapely.points(pts), u.line)
             near = d <= u.half + half + reach
+            if nodes and u.nodes & nodes:
+                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts))
+                if not at:
+                    continue
+                # Only around the crossings: beside the shared node the two run side by side.
+                around = u.half + half + reach + SHARED_CROSSING_REACH
+                near &= shapely.distance(shapely.points(pts), shapely.multipoints(at)) <= around
+            elif not _crosses(u.line, bridge):
+                continue
             if not near.any():
                 continue
             # Surface height of the way below at its nearest point.
@@ -823,6 +867,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
         _room(d, clearance)
     _close_groups(decks)
+    decks = _split_touching(decks)
     # The main deck of an outline first: the others put their piers where it has them.
     order = sorted(range(len(decks)), key=lambda k: (decks[k].group, not decks[k].primary, k))
     main: dict[int, Deck] = {}
@@ -943,6 +988,116 @@ def _close_groups(decks: list[Deck]) -> None:
                         d.parapet_left = P_NONE
                     else:
                         d.parapet_right = P_NONE
+
+
+def _deck_polygon(d: Deck):
+    nl = left_normals(d.pts)
+    poly = Polygon(np.vstack([d.pts + nl * d.w_left[:, None], (d.pts - nl * d.w_right[:, None])[::-1]]))
+    return poly if poly.is_valid else poly.buffer(0)
+
+
+def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) -> np.ndarray:
+    """Per point of `d`: deck `o` runs alongside on `side` (+1 left, -1 right) close enough to
+    touch the edge `w` (within GROUP_GAP), or the edge lies on `o` (two decks converging on
+    their junction node overlap), at most `max_dy` higher or lower (None: any height)."""
+    ol = LineString(o.pts)
+    proj = shapely.line_locate_point(ol, shapely.points(d.pts))
+    q = np.array([ol.interpolate(t).coords[0] for t in proj])
+    nl = left_normals(d.pts)
+    off = np.einsum("ij,ij->i", q - d.pts, nl) * side
+    dist = np.linalg.norm(q - d.pts, axis=1)
+    o_w = float(np.median(np.maximum(o.w_left, o.w_right)))
+    near = (off > 0.5) & (dist < w + o_w + GROUP_GAP) & (np.abs(off) > 0.7 * dist)
+    # Strictly inside (a deck continuing at the end only touches the end cap).
+    edge = d.pts + nl * (side * w)[:, None]
+    near |= shapely.contains_xy(_deck_polygon(o).buffer(-EDGE_INSIDE), edge[:, 0], edge[:, 1])
+    if max_dy is not None:
+        near &= np.abs(np.interp(proj, arclength(o.pts), o.y) - d.y) <= max_dy
+    return near
+
+
+def _split_touching(decks: list[Deck]) -> list[Deck]:
+    """Decks of roads that merge or diverge on a bridge (they share a node) run side by side
+    near the junction: the parapet between them would stand in the other's lane. Such a deck
+    is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
+    the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
+    in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
+    lose its parapet rather than keep a wall in a lane). Decks of one outline that meet
+    halfway (`_close_groups`) count at any height, like there."""
+    by_node: dict[int, list[int]] = {}
+    for k, d in enumerate(decks):
+        for n in d.nodes:
+            by_node.setdefault(n, []).append(k)
+    out: list[Deck] = []
+    for k, d in enumerate(decks):
+        if len(d.pts) < 3:
+            out.append(d)
+            continue
+        linked = {j for n in d.nodes for j in by_node[n] if j != k}
+        if d.group:
+            linked |= {j for j, o in enumerate(decks) if j != k and o.group == d.group}
+        state = np.zeros((len(d.pts), 2), bool)  # touching on the left / right
+        for j in sorted(linked):
+            same = bool(d.group) and decks[j].group == d.group
+            for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
+                state[:, c] |= _beside(d, decks[j], side, w, None if same else TOUCH_DY)
+        if not state.any():
+            out.append(d)
+            continue
+        s = arclength(d.pts)
+        # Runs of equal state (a point's state holds for the segment after it); short runs join
+        # the shorter neighbour, touching wherever either touched.
+        runs = []  # [i0, i1, left, right]
+        for i in range(len(s) - 1):
+            st_ = (bool(state[i, 0] or state[i + 1, 0]), bool(state[i, 1] or state[i + 1, 1]))
+            if runs and (runs[-1][2], runs[-1][3]) == st_:
+                runs[-1][1] = i + 1
+            else:
+                runs.append([i, i + 1, *st_])
+        for _ in range(4 * len(runs)):  # every step merges two runs or makes a short one long
+            if len(runs) < 2:
+                break
+            lengths = [s[r[1]] - s[r[0]] for r in runs]
+            m = int(np.argmin(lengths))
+            if lengths[m] >= MIN_PIECE:
+                break
+            if m == 0:
+                n = 1
+            elif m == len(runs) - 1:
+                n = m - 1
+            else:
+                n = m - 1 if lengths[m - 1] <= lengths[m + 1] else m + 1
+            if lengths[n] >= 2 * MIN_PIECE:
+                # A long neighbour gives up the metres the short run lacks.
+                if n > m:
+                    cut = int(np.searchsorted(s, s[runs[m][0]] + MIN_PIECE))
+                    runs[m][1] = runs[n][0] = min(cut, runs[n][1] - 1)
+                else:
+                    cut = int(np.searchsorted(s, s[runs[m][1]] - MIN_PIECE, side="right")) - 1
+                    runs[m][0] = runs[n][1] = max(cut, runs[n][0] + 1)
+                continue
+            a, b = sorted((m, n))
+            runs[a:b + 1] = [[runs[a][0], runs[b][1], runs[a][2] or runs[b][2], runs[a][3] or runs[b][3]]]
+            # neighbours that now have the same state are one run
+            merged = [runs[0]]
+            for r in runs[1:]:
+                if (merged[-1][2], merged[-1][3]) == (r[2], r[3]):
+                    merged[-1][1] = r[1]
+                else:
+                    merged.append(r)
+            runs = merged
+        longest = max(range(len(runs)), key=lambda q: s[runs[q][1]] - s[runs[q][0]])
+        for q, (i0, i1, left, right) in enumerate(runs):
+            sl = slice(i0, i1 + 1)
+            piece = replace(d, pts=d.pts[sl], y=d.y[sl], w_left=d.w_left[sl], w_right=d.w_right[sl],
+                            depth=d.depth[sl], room=None if d.room is None else d.room[sl],
+                            open_start=d.open_start if q == 0 else True,
+                            open_end=d.open_end if q == len(runs) - 1 else True,
+                            parapet_left=P_NONE if left else d.parapet_left,
+                            parapet_right=P_NONE if right else d.parapet_right,
+                            primary=d.primary and q == longest, supports=[])
+            out.append(piece)
+    return out
 
 
 def _haunches(d: Deck) -> None:

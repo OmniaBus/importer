@@ -136,11 +136,17 @@ class RoadNetwork:
         """Heights for points used only by bridges or tunnels, component by component (lowest
         layer first, so a bridge over a bridge clears it)."""
         todo = {s for w in self.ways if w.bridge or w.tunnel for s in w.sid if s not in h}
+        # A point belongs to the lowest layer of its structure ways. Components are split by
+        # layer: in an interchange a flyover (layer 2) joined to the decks below it (layer 1)
+        # is solved after them, anchored where it meets them, and clears them where it crosses.
+        point_layer = {s: min(self.ways[wi].layer for wi in self.point_ways[s]
+                              if self.ways[wi].bridge or self.ways[wi].tunnel) for s in todo}
         comps = []
         seen: set[int] = set()
         for start in sorted(todo):
             if start in seen:
                 continue
+            layer = point_layer[start]
             comp, stack, anchors = [], [start], set()
             while stack:
                 s = stack.pop()
@@ -149,12 +155,11 @@ class RoadNetwork:
                 seen.add(s)
                 comp.append(s)
                 for n in self.neighbours[s]:
-                    if n in h:
+                    if n in h or (n in todo and point_layer[n] < layer):
                         anchors.add(n)
-                    elif n in todo:
+                    elif n in todo and point_layer[n] == layer:
                         stack.append(n)
             wis = sorted({wi for s in comp for wi in self.point_ways[s]})
-            layer = max(self.ways[wi].layer for wi in wis)
             comps.append((layer, comp, anchors, wis))
         comps.sort(key=lambda c: (c[0], min(c[1])))
         registered: set[int] = set()
