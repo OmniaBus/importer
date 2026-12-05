@@ -101,7 +101,7 @@ MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along
 RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
 LONG_BRIDGE = 150.0  # m: longer decks get fewer, longer spans
 MAX_LONG_SPAN = 90.0  # m
-MAPPED_MAX_SPAN = 120.0  # m, longest span left between mapped piers (partly mapped long bridges)
+MAPPED_MAX_SPAN = 120.0  # m, longest beam span left between mapped piers (partly mapped long bridges)
 MAXHEIGHT_MARGIN = 0.1  # m between a signed maxheight and the structure above it
 BELOW_DEFAULT_CLEARANCE = 3.8  # m, maxheight=below_default (lower than the 4 m default, not signed)
 STAIR_GRADE = 0.5  # a footbridge climbs this steeply (stairs, steep ramps) to clear a road or railway
@@ -1043,7 +1043,9 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
     targets = list(anchors)
     # Spans without a given pier get generated ones: mapped piers are trusted (only a span no
     # bridge of this type has is filled), inherited ones only cover the main deck's length.
-    fill = min(2.5 * spacing, MAPPED_MAX_SPAN) if d.pier_mapped else 1.3 * spacing
+    fill = 1.3 * spacing
+    if d.pier_mapped:  # beam bridges have no span over MAPPED_MAX_SPAN; long-span types do
+        fill = min(2.5 * spacing, MAPPED_MAX_SPAN) if d.structure == BEAM else 2.5 * spacing
     for a, b in zip([0.0] + anchors, anchors + [L]):
         if b - a >= fill:
             m = int(math.ceil((b - a) / spacing)) - 1
@@ -1569,7 +1571,7 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
     piers = []
     for w in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if not w.is_way():
-            if w.tags.get("bridge:support") in ("pier", "pylon") and w.location.valid():
+            if w.tags.get("bridge:support") == "pier" and w.location.valid():
                 x, z = to_w(np.array([w.location.lon]), np.array([w.location.lat]))
                 if region_box.contains(shapely.Point(float(x[0]), float(z[0]))):
                     piers.append((float(x[0]), float(z[0])))

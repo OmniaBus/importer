@@ -597,3 +597,10 @@ def test_a_partly_mapped_long_bridge_gets_no_overlong_span():
     stations = [u.station for u in d.supports if u.kind != st.ABUTMENT]
     assert {100, 300} <= {round(x) for x in stations}
     assert max(np.diff([0.0] + stations + [600.0])) <= st.MAPPED_MAX_SPAN + 1e-6
+
+
+def test_mapped_towers_of_a_suspension_bridge_get_no_pier_in_the_main_span():
+    w = _way(1, [1, 2], [[0, 0], [500, 0]], 40.0, tags={"bridge:structure": "suspension"})
+    d = st.build_decks([w], [], st.Clearance(), _flat(0.0), np.array([[100.0, 0.0], [400.0, 0.0]]))[0]
+    inner = [u for u in d.supports if u.kind != st.ABUTMENT and 110.0 < u.station < 390.0]
+    assert not inner, "the 300 m main span stays open"
