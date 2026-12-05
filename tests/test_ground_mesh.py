@@ -374,4 +374,79 @@ def test_pilot_build_leaves_the_other_tiles_unchanged(town, flat_dem, tmp_path):
         else:
             assert set(sha_g) == set(sha_d) | {"ground.bin"}
             changed = {k for k in sha_d if sha_d[k] != sha_g[k]}
-            assert changed <= {"tile.json", "meshes.glb"}
+            # The heightfield meets the decided edges (conform pass), and what stands on it follows.
+            assert "terrain.bin" in changed
+            assert changed <= {"tile.json", "meshes.glb", "terrain.bin", "objects.bin", "lamps.bin", "stops.bin"}
+            # What stands on the roads keeps its height (the terrain as carved, + its lift).
+            md, mg = read_meta(tmp_path / "d", key), read_meta(tmp_path / "g", key)
+            assert mg["routes"] == md["routes"] and mg.get("stops") == md.get("stops")
+
+
+def conform_scene(drop=0.0):
+    """A carved terrain under a road (and a raised sidewalk) on the plane; the DEM `drop` m below
+    the plane beside them (an embankment)."""
+    from types import SimpleNamespace
+
+    from omniabus_importer.road_network import carve
+    from omniabus_importer.tile_build import Terrain
+    axis = np.arange(-60, 60.01, 1.6)
+    gx, gz = np.meshgrid(axis, axis)
+    dem = plane(gx, gz) - drop * (np.abs(gx) > 5.3)
+    terrain = Terrain(dem.copy(), 1.6, -60.0, -60.0)
+    zs = np.linspace(-60, 60, 61)
+    carve(terrain, [(np.column_stack([np.zeros_like(zs), zs]), plane(0.0, zs) + 0.10, 5.3)], 0.10)
+    tile = SimpleNamespace(from_w=np.eye(4), corners=QUAD, terrain=terrain)
+    road = strip(-3.3, 3.3, -60, 60, 0.10)
+    walk = strip(3.3, 5.3, -60, 60, 0.25)
+    surfaces = {"road": (*road, np.ones(len(road[1]), bool)), "sidewalk": (*walk, np.ones(len(walk[1]), bool))}
+    no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
+    return tile, dem, ground_tile.decided_soups(tile, Polygon(QUAD), surfaces, no_paths)
+
+
+def test_conform_meets_the_decided_edges_and_keeps_the_carve_inside():
+    tile, dem, soups = conform_scene()
+    t = tile.terrain
+    carved = t.h.copy()
+    keep = np.zeros(t.h.shape, bool)
+    keep[40, 2] = True  # a later carve changed this sample (x = -56.8, outside the reach anyway)
+    keep[40, 34] = True  # x = -5.6: next to the road
+    stats = ground_tile.conform(t, dem, keep, soups)
+    assert stats["conformed"] > 0 and stats["edge_samples"] > 0
+    zs = np.linspace(-40, 40, 33)
+    for x, lift in ((-3.3, 0.10), (5.3, 0.25)):  # the outer edges: road (left), sidewalk (right)
+        assert np.abs(t.sample(np.full_like(zs, x), zs) - (plane(x, zs) + lift)).max() < 0.01
+    # Outward: within edge +- the bank slope, back on the DEM beyond the shoulder.
+    for d in (0.5, 1.0, 2.0, 3.0):
+        x = -3.3 - d
+        dh = t.sample(np.full_like(zs, x), zs) - (plane(-3.3, zs) + 0.10)
+        assert np.abs(dh).max() <= ground_tile.BANK_SLOPE * d + 0.01
+    far = -3.3 - ground_tile.SHOULDER - 1.6
+    assert np.abs(t.sample(np.full_like(zs, far), zs) - plane(far, zs)).max() < 0.01
+    assert t.h[40, 37] == carved[40, 37]  # x = -0.8: deep inside the road, still carved
+    assert t.h[40, 34] == carved[40, 34] and t.h[40, 2] == carved[40, 2]  # kept
+    assert (t.h[0] == carved[0]).all() and (t.h[:, -1] == carved[:, -1]).all()  # shared with the neighbours
+
+
+def test_conform_banks_down_to_a_lower_dem_at_the_bank_slope():
+    tile, dem, soups = conform_scene(drop=3.0)
+    t = tile.terrain
+    ground_tile.conform(t, dem, np.zeros(t.h.shape, bool), soups)
+    row = t.h[40]
+    x = -60 + 1.6 * np.arange(len(row))
+    left = x < -3.3
+    e = plane(-3.3, -60 + 1.6 * 40) + 0.10  # the road edge height on that row (z = 4)
+    d = -3.3 - x[left]
+    assert (row[left] >= e - ground_tile.BANK_SLOPE * d - 1e-6).all()  # never steeper than the bank
+    assert (row[left] <= e + 1e-6).all()
+    bottom = d > 3.0 / ground_tile.BANK_SLOPE + ground_tile.SHOULDER
+    assert np.abs(row[left][bottom] - dem[40][left][bottom]).max() < 1e-6  # the bank ends on the DEM
+
+
+def test_decided_soups_take_the_given_path_heights():
+    tile, _, _ = conform_scene()
+    path_v, path_f = strip(20, 22, -60, 60, 0.0)
+    lift = np.full(len(path_v), 0.08)
+    draped = ground_tile.drape_paths(tile.terrain, tile.from_w, path_v, lift)
+    assert draped[10] == pytest.approx(plane(22.0, path_v[10, 2]) + 0.08, abs=1e-6)  # the higher end of its pair
+    soups = ground_tile.decided_soups(tile, Polygon(QUAD), {}, (path_v, path_f, lift), draped + 1.0)
+    assert soups["path"].heights(np.array([[21.0, 0.0]]))[0] == pytest.approx(plane(22.0, 0.0) + 1.08, abs=0.01)

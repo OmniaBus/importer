@@ -599,6 +599,8 @@ class _Tile:
     step: float = 0.0
     covered_fraction: float = 1.0
     stats: dict = field(default_factory=dict)
+    path_y: np.ndarray | None = None  # ground tiles: path vertex heights decided before the conform pass
+    road_terrain: Terrain | None = None  # ground tiles: the (quantised) terrain before the conform pass
 
     @property
     def half_extent(self) -> float:
@@ -610,6 +612,20 @@ class _Tile:
         p = apply(self.from_w, pts_w)
         p[:, 1] = self.terrain.sample(p[:, 0], p[:, 2]) + lift
         return p
+
+    def on_road(self, pts_w: np.ndarray, lift: float = 0.0) -> np.ndarray:
+        """As `ground`, on the terrain as carved under the roads: on a ground tile the one before
+        the conform pass. For what stands on a road or sidewalk with a lift above that carve
+        (route points, stops, lamps, signals): the conform pass sets the samples at the road
+        edges to the surface height, so terrain + lift would float there; and a split point
+        shared with a neighbour tile stays where it was."""
+        p = apply(self.from_w, pts_w)
+        p[:, 1] = self.road_height(p[:, 0], p[:, 2]) + lift
+        return p
+
+    def road_height(self, x, z) -> np.ndarray:
+        """The terrain of `on_road` at tile-frame (x, z)."""
+        return (self.terrain if self.road_terrain is None else self.road_terrain).sample(x, z)
 
 
 class _Owners:
@@ -1055,8 +1071,11 @@ def _ground_objects(placed, controllers, tiles: list[_Tile], owners: _Owners, h_
         out = p.copy()
         for ti in np.unique(under[under >= 0]):
             sel = under == ti
+            # Objects on a road or sidewalk (a lift) stand on the carved terrain + their lift, as
+            # their surface was decided; on the ground, on the (conformed) terrain.
             q = tiles[ti].ground(p[sel])
-            q[:, 1] += lift[sel]
+            r = tiles[ti].on_road(p[sel])
+            q[:, 1] = np.where(lift[sel] > 0, r[:, 1], q[:, 1]) + lift[sel]
             out[sel] = apply(tiles[ti].to_w, q)
         return out
 
@@ -1466,6 +1485,38 @@ def _ground_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _Mesh
     return surfaces, paths, areas, [np.asarray(h, float) for h in holes]  # (n, 3) rings with heights
 
 
+def _conform_inputs(cfg: RegionConfig, carriageway: _MeshBucket, sidewalks: _MeshBucket, elevated: dict,
+                    paths: _MeshBucket, path_lift: list[np.ndarray]) -> tuple:
+    """What the conform pass of the ground tiles needs (working frame): the road and sidewalk
+    arrays with their bridge/tunnel faces, and the paths with their lifts."""
+    if not cfg.ground_tiles:
+        return ()
+    surfaces = {name: (*_bucket_arrays(bucket), _part_faces(bucket, elevated[name + "s"]))
+                for name, bucket in (("road", carriageway), ("sidewalk", sidewalks))}
+    return surfaces, (*_bucket_arrays(paths), np.concatenate(path_lift) if path_lift else np.zeros(0))
+
+
+def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: np.ndarray, inputs: tuple,
+                    decks: list) -> dict:
+    """Ground tiles (docs/ground.md): the terrain beside the decided surfaces meets their edges
+    instead of carrying the road carve. Samples a later carve changed (water, rail, structures)
+    keep it. Sets `t.path_y`: the paths are draped once, onto the terrain conformed to the roads
+    and sidewalks, and the terrain then meets the path edges too (draping again would lift them)."""
+    surfaces, paths = inputs
+    keep = t.terrain.h != road_carved
+    surfaces = {name: (v, f, ~ground_tile.not_ground(t, v, f, el, quad_w)) for name, (v, f, el) in surfaces.items()}
+    carved = t.terrain.h.copy()
+    no_paths = (np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0))
+    ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, no_paths))
+    pv, _, lift = paths
+    t.path_y = ground_tile.drape_paths(t.terrain, t.from_w, pv, lift)
+    t.terrain.h = carved
+    stats = ground_tile.conform(t.terrain, dem_h, keep, ground_tile.decided_soups(t, quad_w, surfaces, paths, t.path_y))
+    structures.carve(t.terrain, decks)  # the banks never reach into a deck
+    stats["kept_by_later_carves"] = int(keep.sum())
+    return stats
+
+
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
            geoid: Geoid, say: Progress) -> dict:
     sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
@@ -1727,7 +1778,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     deck_box = _lines_bbox(deck_lines)
     reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
     axis = (np.arange(cfg.samples) - half)
-    for t in tiles:
+    conform_inputs = _conform_inputs(cfg, carriageway, sidewalks, elevated, paths, path_lift)
+    for ti, t in enumerate(tiles):
         s = t.spacing
         gx, gz = np.meshgrid(axis * s, axis * s)
         tsurf = Surface(t.frame, dem, geoid, h_ref)
@@ -1760,6 +1812,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 res.append((q[:, [0, 2]], q[:, 1], hw))
             return res
 
+        dem_h = t.terrain.h.copy() if t.id in cfg.ground_tiles else None
         road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
         before_water = t.terrain.h.copy()
         water.carve(t.terrain, t.to_w, t.from_w)
@@ -1772,11 +1825,18 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # level, then ground poking into a bridge deck cut below its underside.
         carve(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), ROAD_LIFT)
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
+        if dem_h is not None:
+            carved_h = t.terrain.h.copy()
+            stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
+                                    [_deck_in(t, decks[k]) for k in near(deck_box)])
+            say(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
         q, t.offset, t.step = heightfield.encode(t.terrain.h)
         t.terrain.h = heightfield.decode(q, t.offset, t.step)
         t.stats["terrain"] = heightfield.residual_bytes(q)
+        if dem_h is not None:
+            t.road_terrain = Terrain(heightfield.decode(*heightfield.encode(carved_h)), s, t.terrain.min_x, t.terrain.min_z)
 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
@@ -1831,7 +1891,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # that holds the piece starting there, so both pieces carry the identical vertex.
         placed = []
         for k, (o, pts, src) in enumerate(pieces):
-            p = tiles[o].ground(np.array(pts), ROAD_LIFT)
+            p = tiles[o].on_road(np.array(pts), ROAD_LIFT)
             # On a bridge or in a tunnel the route follows the way's decided level, not the ground.
             for m, i in enumerate(src):
                 sp = struct_profile.get(r.point_ways[i]) if i < len(r.point_ways) else None
@@ -1918,7 +1978,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                                               quads_w[ti])
             surfaces, *rest = ground_inputs
             surfaces = {k: (v, f, ~not_ground[k + "s"]) for k, (v, f, _) in surfaces.items()}
-            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest)
+            ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *rest, path_y=t.path_y)
             # Pilot limitation (docs/ground.md): owned road faces reaching past the quad.
             ground.stats["seam_faces"] = sum(
                 int(ground_tile.seam_faces(t, v, f[(own == ti) & ~not_ground.get(name, np.zeros(len(f), bool))]))
@@ -1938,7 +1998,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                     b = apply(t.from_w, pv[used ^ 1])
                     mid = (a + b) / 2
                     ys = np.maximum.reduce([t.terrain.sample(q[:, 0], q[:, 2]) for q in (a, b, mid)])
-                    a[:, 1] = ys + p_lift[used]
+                    a[:, 1] = ys + p_lift[used] if t.path_y is None else t.path_y[used]
                     used_s, nf_s, _ = _select(v, f, sel)
                     va = np.vstack([apply(t.from_w, v[used_s]), a])
                     fa = np.vstack([nf_s, nf + len(used_s)])
@@ -1975,7 +2035,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         recs = lamp_rec[lsel].copy()
         if len(recs):
             feet = apply(t.from_w, lamp_feet[lsel])
-            dy = t.terrain.sample(feet[:, 0], feet[:, 2]) + ROAD_LIFT - feet[:, 1]
+            dy = t.road_height(feet[:, 0], feet[:, 2]) + ROAD_LIFT - feet[:, 1]
             for k0 in (0, 5, 9):
                 recs[:, k0:k0 + 3] = apply(t.from_w, recs[:, k0:k0 + 3])
                 recs[:, k0 + 1] += dy
@@ -1985,7 +2045,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         stops = []
         for osm_id, (sname, p, o) in stop_w.items():
             if o == ti:
-                q = t.ground(p[None], ROAD_LIFT)[0]
+                q = t.on_road(p[None], ROAD_LIFT)[0]
                 stops.append({"osm_id": osm_id, "name": sname, "position": _r(q.tolist(), 2)})
 
         gc_x = groundcover_axis(t.terrain.min_x, t.terrain.min_x + (cfg.samples - 1) * t.spacing)
