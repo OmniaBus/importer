@@ -1,7 +1,8 @@
-"""Per-tile glue for the constrained ground pilot (ADR 0018 stage 2): gathers the decided surfaces,
-areas and holes of one tile in its frame and builds its `ground.bin` (see `ground_mesh`).
+"""Per-tile glue for the constrained ground (ADR 0018): gathers the decided surfaces, areas and
+holes of one tile in its frame and builds its `ground.bin` (see `ground_mesh`; the tile edges are
+decided with the neighbour tiles in `ground_seams`).
 
-Off by default (RegionConfig.ground_tiles); the regular tile output is unchanged.
+On by default for every tile (RegionConfig.ground; ground_tiles = only these).
 """
 
 from __future__ import annotations
@@ -11,9 +12,10 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 
 from . import ground_mesh as gm
+from . import ground_seams as seams
 from .grid import apply
 
 PREVIEW_DROP = 3.0  # m, the preview lowers the tile's heightfield by this, under the ground mesh
@@ -48,7 +50,7 @@ PREVIEW_COVER = {
 @dataclass
 class TileGround:
     part: gm.GroundPart
-    mesh: gm.GroundMesh
+    mesh: gm.GroundMesh | None  # the reference mesh (None when not asked for)
     stats: dict
 
 
@@ -101,8 +103,11 @@ def not_ground(tile, verts_w: np.ndarray, faces: np.ndarray, elevated: np.ndarra
     tile: the bridge/tunnel parts (`elevated`), and near the tile everything farther than LAYER0
     from the carved terrain (junction surfaces and caps at bridge and tunnel nodes are not marked
     as elevated; the carve keeps every ground road within a few decimetres of the terrain).
-    `terrain`: the carved terrain (default the tile's; on a conformed ground tile pass the one
-    from before the conform pass, so the pass and the output classify alike)."""
+    `terrain`: the terrain as carved by the roads (default the tile's). A ground tile passes the
+    one carved by the roads and under the decks only (not by water, rail, cuttings; nor the
+    conform pass), so the pass and
+    the output classify alike, and a road over a culvert or beside a portal (where the structures
+    carve deepens the terrain under it) stays ground: a hole never cuts it (docs/ground.md)."""
     terrain = tile.terrain if terrain is None else terrain
     out = np.asarray(elevated, bool).copy()
     near = _near(verts_w, faces, quad_w) & ~out
@@ -154,7 +159,8 @@ def _smoothstep(t: np.ndarray) -> np.ndarray:
     return t * t * (3 - 2 * t)
 
 
-def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Soup]) -> dict:
+def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Soup],
+            open_sides: tuple[bool, bool, bool, bool] = (False, False, False, False)) -> dict:
     """Shape `terrain.h` (in place) to meet the decided surfaces at their outlines.
 
     Outside the footprints, within REACH of an outline: the sample takes the edge height E (the
@@ -164,7 +170,9 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     sampling right at the outline (pinned vertices, grid crossings of terrain edges ending there)
     gives the edge height (also where a later carve changed it: the game draws the decided face
     there). Deeper inside the carve stays; so do `keep`ed samples outside (a later carve: water,
-    rail, structures) and the outermost rows and columns (shared with the neighbour tiles)."""
+    rail, structures) and the outermost rows and columns (shared with the neighbour tiles), except
+    on the `open_sides` (north, east, south, west: the tile edges decided with a neighbour ground
+    tile of the same build, which conforms too; stage 3)."""
     tris = [s.tri for s in soups.values() if len(s.tri)]
     if not tris:
         return {"conformed": 0, "edge_samples": 0}
@@ -179,10 +187,11 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     h = terrain.h
     sp = terrain.spacing
     x0, z0, x1, z1 = fp.bounds
-    c0 = max(int(np.floor((x0 - REACH - terrain.min_x) / sp)), 1)
-    c1 = min(int(np.ceil((x1 + REACH - terrain.min_x) / sp)), h.shape[1] - 2)
-    r0 = max(int(np.floor((z0 - REACH - terrain.min_z) / sp)), 1)
-    r1 = min(int(np.ceil((z1 + REACH - terrain.min_z) / sp)), h.shape[0] - 2)
+    n, e, s, w = (0 if o else 1 for o in open_sides)  # row 0 = min z = north (z points south)
+    c0 = max(int(np.floor((x0 - REACH - terrain.min_x) / sp)), w)
+    c1 = min(int(np.ceil((x1 + REACH - terrain.min_x) / sp)), h.shape[1] - 1 - e)
+    r0 = max(int(np.floor((z0 - REACH - terrain.min_z) / sp)), n)
+    r1 = min(int(np.ceil((z1 + REACH - terrain.min_z) / sp)), h.shape[0] - 1 - s)
     if c0 > c1 or r0 > r1:
         return {"conformed": 0, "edge_samples": 0}
     cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
@@ -214,24 +223,16 @@ def conform(terrain, base: np.ndarray, keep: np.ndarray, soups: dict[str, gm.Sou
     return {"conformed": int(out.sum()), "edge_samples": int(edge.sum())}
 
 
-def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
-                      surfaces: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
-                      paths: tuple[np.ndarray, np.ndarray, np.ndarray], areas_w: list[tuple[str, Polygon]],
-                      holes_w: list[np.ndarray], step: int = 3, path_y: np.ndarray | None = None) -> TileGround:
-    """The ground part and its reference mesh for `tile` (a tile_build._Tile with its final,
-    quantised terrain).
+@dataclass
+class Prepared:
+    """A tile's arrangement inputs in its frame (see build_tile_ground) and its ranked outlines."""
 
-    surfaces: class -> (vertices, faces, ground) in the working frame; `ground` selects the
-    layer-0 ground faces (see not_ground);
-    paths: (vertices, faces, lift) in the working frame, draped onto the tile's terrain the way
-    the regular path meshes are (drape_paths), or at `path_y` (tile-frame heights per vertex, as
-    decided before the conform pass);
-    areas_w: (class, polygon) in the working frame, later ones win; holes_w: (n, 3) rings
-    (x, y, z, with their ground heights; as for structures.bin)."""
-    t0 = time.perf_counter()
-    terrain = tile.terrain
-    soups = decided_soups(tile, quad_w, surfaces, paths, path_y)
-    quad_t = Polygon(tile.corners)
+    areas: list
+    holes: list
+    ranked: list
+
+
+def _areas_holes(tile, quad_w: Polygon, h_ref: float, areas_w, holes_w) -> tuple[list, list]:
     areas = []
     for cls, geom in areas_w:
         if not geom.intersects(quad_w):
@@ -247,15 +248,80 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
         if Polygon(ring[:, [0, 2]]).intersects(quad_w):
             # At their real heights, exactly as structures.bin maps its portal holes.
             holes += _valid(Polygon(apply(tile.from_w, ring)[:, [0, 2]]))
-    part = gm.build(np.asarray(tile.corners, float), soups, areas, holes)
+    return areas, holes
+
+
+def prepare(tile, quad_w: Polygon, h_ref: float, surfaces, paths, areas_w, holes_w,
+            path_y: np.ndarray | None = None) -> tuple[Prepared, seams.TileSide]:
+    """Stage 3, before the edges are decided: the tile's areas, holes and ranked outlines, and
+    what `ground_seams` needs from it (arguments as build_tile_ground)."""
+    soups = decided_soups(tile, quad_w, surfaces, paths, path_y)
+    areas, holes = _areas_holes(tile, quad_w, h_ref, areas_w, holes_w)
+    ranked = gm.ranked_outlines(soups, areas, holes)
+    edge = shapely.LinearRing(np.asarray(tile.corners, float))
+    zone = edge.buffer(seams.NEAR_EDGE)
+    lines = [g for _, geom in ranked for p in shapely.get_parts(geom) if shapely.get_type_id(p) == 3
+             for g in [p.exterior, *p.interiors]]
+    x0, z0, x1, z1 = zone.bounds
+    lines += [LineString([(x, z0), (x, z1)]) for x in gm._axis_lines(x0, x1, gm.CHUNK)]
+    lines += [LineString([(x0, z), (x1, z)]) for z in gm._axis_lines(z0, z1, gm.CHUNK)]
+    lines = [g for g in lines if g.intersects(zone)]
+    near_soups, footprints = {}, {}
+    for cls, geom in ranked:
+        if cls not in soups:
+            continue
+        tri = soups[cls].tri
+        sel = shapely.intersects(zone, soups[cls].polys)
+        if sel.any():
+            near_soups[cls] = gm.Soup(tri[sel].reshape(-1, 3), np.arange(int(sel.sum()) * 3).reshape(-1, 3))
+            footprints[cls] = geom
+            shapely.prepare(geom)
+    terrain = tile.terrain
+    side = seams.TileSide(tile.id, tile.frame, terrain.sample, terrain.spacing, lines, near_soups, footprints)
+    return Prepared(areas, holes, ranked), side
+
+
+def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
+                      surfaces: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
+                      paths: tuple[np.ndarray, np.ndarray, np.ndarray], areas_w: list[tuple[str, Polygon]],
+                      holes_w: list[np.ndarray], step: int = 3, path_y: np.ndarray | None = None,
+                      boundary: gm.TileBoundary | None = None, prepared: Prepared | None = None,
+                      reference: bool = True) -> TileGround:
+    """The ground part and its reference mesh for `tile` (a tile_build._Tile with its final,
+    quantised terrain).
+
+    surfaces: class -> (vertices, faces, ground) in the working frame; `ground` selects the
+    layer-0 ground faces (see not_ground);
+    paths: (vertices, faces, lift) in the working frame, draped onto the tile's terrain the way
+    the regular path meshes are (drape_paths), or at `path_y` (tile-frame heights per vertex, as
+    decided before the conform pass);
+    areas_w: (class, polygon) in the working frame, later ones win; holes_w: (n, 3) rings
+    (x, y, z, with their ground heights; as for structures.bin).
+    boundary: the tile's edges decided with its neighbours (stage 3, ground_seams); None = the
+    quad (pilot). prepared: `prepare`'s result for this tile, if already computed.
+    reference: also run the reference mesher (`mesh` is None otherwise)."""
+    t0 = time.perf_counter()
+    terrain = tile.terrain
+    soups = decided_soups(tile, quad_w, surfaces, paths, path_y)
+    if prepared is None:
+        areas, holes = _areas_holes(tile, quad_w, h_ref, areas_w, holes_w)
+        prepared = Prepared(areas, holes, gm.ranked_outlines(soups, areas, holes))
+    part = gm.build(np.asarray(tile.corners, float), soups, prepared.areas, prepared.holes, boundary=boundary,
+                    ranked=prepared.ranked)
     t1 = time.perf_counter()
-    axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]
-    axis_z = terrain.min_z + np.arange(0, terrain.h.shape[0], step) * terrain.spacing
-    m = gm.mesh(part, terrain.sample, axis, axis_z)
-    t2 = time.perf_counter()
-    stats = {**m.stats, "arrangement_s": round(t1 - t0, 2), "mesh_s": round(t2 - t1, 2),
-             "vertices": len(part.xz), "faces": len(part.faces), "triangles": len(m.tris),
-             "tile_area_m2": round(quad_t.area, 1)}
+    stats = {"arrangement_s": round(t1 - t0, 2), "vertices": len(part.xz), "faces": len(part.faces),
+             "tile_area_m2": round(Polygon(tile.corners).area, 1)}
+    if boundary is not None:
+        stats.update(boundary.stats)
+        if boundary.unmatched:
+            stats["unmatched_at_mm"] = boundary.unmatched  # x, z of the decided point, distance moved
+        stats["invalid_faces"] = int(sum(not part.polygon(f).is_valid for f in part.faces))
+    m = None
+    if reference:
+        axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]
+        axis_z = terrain.min_z + np.arange(0, terrain.h.shape[0], step) * terrain.spacing
+        m = gm.mesh(part, terrain.sample, axis, axis_z)
+        stats = {**m.stats, **stats, "mesh_s": round(time.perf_counter() - t1, 2), "triangles": len(m.tris)}
     return TileGround(part, m, stats)
 
 

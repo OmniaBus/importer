@@ -49,7 +49,9 @@ def built(tmp_path_factory):
     pbf = make_town(OsmBuilder()).write(d / "town.osm.pbf")
     dem = _dem(d / "dem.tif")
     routes = find_routes(pbf, "99")
-    cfg = RegionConfig("town", pbf, dem, region_tiles_for_routes(routes, ZOOM, 0), geoid=GEOID, name="Testville")
+    # The classic parts (ground.bin and what it changes: test_ground_mesh).
+    cfg = RegionConfig("town", pbf, dem, region_tiles_for_routes(routes, ZOOM, 0), geoid=GEOID, name="Testville",
+                       ground=False)
     out = d / "out"
     msgs = []
     stats = build_region(cfg, routes, str(out), progress=msgs.append)
