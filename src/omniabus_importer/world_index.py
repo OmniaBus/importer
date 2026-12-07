@@ -513,7 +513,8 @@ def check_catalogue_index(doc) -> dict:
     countries = doc.get("countries")
     _need(isinstance(countries, list), "catalogue index needs countries")
     for c in countries:
-        _need(isinstance(c, dict) and isinstance(c.get("file"), str) and isinstance(c.get("cc"), str), "bad catalogue country")
+        _need(isinstance(c, dict) and isinstance(c.get("file"), str) and isinstance(c.get("cc"), str)
+              and CC.fullmatch(c["cc"]) is not None, "bad catalogue country")
         check_ref(c, f"catalogue country {c.get('cc')}")
         _need(c["file"] == f"{c['sha256']}.{c['cc']}.json.zst", f"catalogue country {c['cc']}: file does not match")
     return doc
@@ -652,9 +653,14 @@ def walk(read: Reader, head: dict, head_name: str | None = None) -> Walk:
     return Walk(objects=objects, prefixes=prefixes, tiles=len(index["tiles"]), parts=parts)
 
 
-def verify(read: Reader, *, generation: int | None = None, progress: Callable[[str], None] | None = None) -> dict:
+def verify(read: Reader, *, generation: int | None = None, only: set[str] | None = None,
+           progress: Callable[[str], None] | None = None) -> dict:
     """Walk the live head the way the game does and check the size and sha256 of every object
-    (ADR 0019 §1, §4.2). Raises WorldError on the first problem; returns a summary."""
+    (ADR 0019 §1, §4.2). Raises WorldError on the first problem; returns a summary.
+
+    `only`: check the bytes of just these keys (plus the index, catalogue and overview files the
+    walk reads anyway) — after a publish, the objects it uploaded; the presence of the rest was
+    checked by the upload step. A full walk re-reads every part of the world."""
     say = progress or (lambda _m: None)
     head = read_head(read)
     if head is None:
@@ -664,7 +670,7 @@ def verify(read: Reader, *, generation: int | None = None, progress: Callable[[s
     w = walk(read, head)
     checked = 0
     for key, r in sorted(w.objects.items()):
-        if r is not None:
+        if r is not None and (only is None or key in only):
             get(read, key, r)
             checked += 1
     attribution = json_of(read(attribution_key(head["attribution"]["sha256"])), "attribution")

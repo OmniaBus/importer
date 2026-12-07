@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walk the published world data the way the game does and check every hash.
 
-    python3 ci/verify_world.py BASE [--generation N]               index-1 (ADR 0019)
+    python3 ci/verify_world.py BASE [--generation N] [--only-new DIR]   index-1 (ADR 0019)
     python3 ci/verify_world.py BASE --legacy [--major 1] [--release N]   frozen world-1 chain (ADR 0016)
 
 BASE is a local bucket directory (a dry run into a local rclone remote) or an https base URL
@@ -74,12 +74,19 @@ def main() -> int:
     ap.add_argument("--release", type=int, help="expected release number (implies --legacy)")
     ap.add_argument("--legacy", action="store_true", help="walk the frozen world-1 release chain")
     ap.add_argument("--generation", type=int, help="expected head generation (index-1)")
+    ap.add_argument("--only-new", metavar="DIR",
+                    help="index-1: check the bytes only of the objects staged in DIR (a publish's out/cdn) "
+                         "plus the index files; the upload step already checked that the rest exists")
     a = ap.parse_args()
     if not (a.legacy or a.release is not None):
         sys.path.insert(0, str(ROOT / "src"))
         from omniabus_importer import world_index as wi
         try:
-            s = wi.verify(wi.make_reader(a.base), generation=a.generation, progress=print)
+            only = None
+            if a.only_new:
+                root = Path(a.only_new)
+                only = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+            s = wi.verify(wi.make_reader(a.base), generation=a.generation, only=only, progress=print)
         except wi.WorldError as e:
             raise SystemExit(f"error: {e}") from None
         print(f"generation {s['generation']} OK")

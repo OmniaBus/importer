@@ -48,6 +48,11 @@ The release-2 chain (`latest/world-1.json` → release index → region manifest
 - Builds no tile references are dropped from `builds`. `head.min_game` never goes down.
 - Tile `cc` comes from the area (`cc` in `ci/build-areas.toml`); a border area lists every
   country it touches.
+- After the switch the publish job checks the bytes of the objects it uploaded plus the index
+  files (`ci/verify_world.py --only-new out/cdn`); `upload.sh check` already proved that every
+  other object the head names exists. A full walk (`ci/verify_world.py BASE`) re-reads all parts.
+- Everything under `sources/world/1/b/<build>/` depends only on the build, so re-staging the
+  same build after a partial publish yields identical immutable objects.
 - Every publish makes generation + 1 and switches `latest/index-1.json` only after the objects
   are uploaded and checked. A plan carries the live generation it was made against; the switch
   is refused if the live pointer moved meanwhile (run again).
@@ -98,6 +103,7 @@ omniabus-import world-verify file://$HOME/cdn-dev
 omniabus-import cdn-fixture /tmp/fixture       # g1, g2, g3 + fixture.json, ~15 s, deterministic
 ```
 
+`publish-local` starts a new tree only in a missing or empty directory (or with `--first`).
 A local tree is laid out exactly like the CDN; the game reads it through
 `OMNIABUS_WORLD_SOURCE=file:///abs/dir` (ADR 0019 §4.1). `cdn-fixture` builds a synthetic town
 near Linz with the real importer (line "99", route_master `r600`, variants 500 and 501, four
@@ -119,6 +125,8 @@ the last 90 days (the next generation's head is younger than that), the newest o
 pinned live one as roots. Each root keeps everything it names: run
 `omniabus-import world-objects https://cdn.omniabus.org/ --head heads/1/<sha>.json >
 <dir>/<sha>.objects` per head and pass `--world-objects <dir>`; lines ending in `/` are build
-source prefixes that keep everything under them. The frozen release-2 chain is kept by the
+source prefixes that keep everything under them. Pin the head `latest/index-1.json` names
+(`--pin heads/1/<sha>.json`): the planner refuses to run without it, since an orphan head left
+by a failed switch would otherwise count as the next generation. The frozen release-2 chain is kept by the
 release rule (newest release of a major); removing it 90 days after the freeze is a manual
 decision. There is no GC workflow yet; the planner never deletes, it prints keys.

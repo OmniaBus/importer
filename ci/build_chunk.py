@@ -15,6 +15,7 @@ import argparse
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import osmium
@@ -53,7 +54,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sources", required=True, help="the sources job's directory")
     ap.add_argument("--chunk", required=True)
     ap.add_argument("--out", required=True, help="region directory to write")
-    ap.add_argument("--work", default="")
+    ap.add_argument("--work", default="", help="scratch directory (default: a temporary one); never inside "
+                                              "the region's parent, which is uploaded as the artifact")
     a = ap.parse_args(argv)
     plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     chunk = next((c for c in plan["chunks"] if c["chunk"] == a.chunk), None)
@@ -62,7 +64,7 @@ def main(argv=None) -> int:
     src = Path(a.sources)
     files = json.loads((src / "extracts.json").read_text(encoding="utf-8"))
     inputs = json.loads((src / "inputs.json").read_text(encoding="utf-8"))[chunk["area"]]
-    work = Path(a.work or Path(a.out).parent / f"work-{a.chunk}")
+    work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix=f"omniabus-{a.chunk}-"))
     work.mkdir(parents=True, exist_ok=True)
     tiles = chunk["tiles"].split()
 

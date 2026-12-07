@@ -68,6 +68,9 @@ def _cmd_publish_local(a: argparse.Namespace) -> int:
         generated = a.generated or _now()
         if a.region:
             first = wi.read_head(read) is None
+            if first and root.is_dir() and any(root.iterdir()) and not a.first:
+                raise wp.PublishError(f"{root} has no {wi.HEAD_KEY} but is not empty: is it the right directory? "
+                                      "Pass --first to start a new tree there")
             regions = [wp.load_region(r, a.cc) for r in a.region]
             build = a.build_id or "b" + generated[:10].replace("-", "") + "-local"
             r = wp.apply_local(wp.prepare_build(read, regions, build_id=build, compat=compat, generated=generated,
@@ -170,6 +173,8 @@ def register(sub) -> None:
     p.add_argument("--overview", help="overview directory written by `omniabus-import overview`")
     p.add_argument("--retire", metavar="RANGE", help="retire the listed tiles of 14/x0-x1/y0-y1")
     p.add_argument("--force", action="store_true", help="publish the catalogue even if its snapshot is live")
+    p.add_argument("--first", action="store_true",
+                   help="start a new tree in a non-empty directory without a head (a missing or empty one needs no flag)")
     p.add_argument("--build-id")
     p.add_argument("--generated", help="timestamp for the head (default: now)")
     p.add_argument("--compat", help=f"compat table (default {DEFAULT_COMPAT})")

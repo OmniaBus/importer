@@ -445,6 +445,12 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
     def is_world(head: dict) -> bool:
         return head.get("format") == WORLD_HEAD
 
+    # A failed switch leaves a newer index head that no pointer names; counted as the next
+    # generation it would age the live one out. Only the pin says which one is live.
+    if any(is_world(h) for h in heads.values()) and not any(is_world(heads[k]) for k in pinned):
+        raise ValueError("index-1 heads exist but none is pinned: pin the head latest/index-1.json names "
+                         "(--pin heads/1/<sha>.json); refusing to plan")
+
     def superseded_at(head: dict) -> _dt.datetime | None:
         if is_world(head):
             later = [parse_ts(h["generated"]) for h in heads.values()

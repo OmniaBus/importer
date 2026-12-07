@@ -31,7 +31,10 @@ FORMAT = "omniabus-overview-index"
 LEVELS = (6, 10)
 TILE_PX = 256
 SUPERSAMPLE = 2
-MAX_LEVEL_PX = 40_000  # per axis and level (supersampled): ~ the size of Germany at z10
+# Per axis and level (supersampled). The masks hold 7 bytes per pixel for the whole level
+# (3 layers + RGBA roads; composed one tile row at a time): 24 000² ≈ 4 GB, about Austria +
+# Switzerland at z10 (Austria alone: 11 264 × 6 656).
+MAX_LEVEL_PX = 24_000
 WEBP_QUALITY = 80
 
 LAND = (242, 239, 233)
@@ -175,14 +178,16 @@ def render(pbf: str | os.PathLike | list, bbox: tuple[float, float, float, float
     return _write(lv, Path(out_dir), say)
 
 
-def _compose(l: _Level) -> Image.Image:
-    size = l.roads.size
+def _compose(l: _Level, ty: int) -> Image.Image:
+    """Tile row `ty` of a level, composed and downsampled (a band, so memory stays bounded)."""
+    band = (0, ty * TILE_PX * SUPERSAMPLE, l.roads.size[0], (ty + 1) * TILE_PX * SUPERSAMPLE)
+    size = (band[2], band[3] - band[1])
     img = np.empty((size[1], size[0], 3), np.float32)
     img[:] = LAND
     for cls in ("forest", "settlement", "water"):
-        a = np.asarray(l.layers[cls], np.float32)[..., None] / 255.0
+        a = np.asarray(l.layers[cls].crop(band), np.float32)[..., None] / 255.0
         img = img * (1 - a) + np.array(COLOURS[cls], np.float32) * a
-    r = np.asarray(l.roads, np.float32)
+    r = np.asarray(l.roads.crop(band), np.float32)
     a = r[..., 3:4] / 255.0
     img = img * (1 - a) + r[..., :3] * a
     out = Image.fromarray(np.clip(img + 0.5, 0, 255).astype(np.uint8), "RGB")
@@ -192,11 +197,11 @@ def _compose(l: _Level) -> Image.Image:
 def _write(levels: list[_Level], out: Path, say: Progress) -> dict:
     index: dict = {"format": FORMAT, "levels": {}}
     for l in levels:
-        img = _compose(l)
         tiles = {}
         for ty in range(l.ny):
+            img = _compose(l, ty)
             for tx in range(l.nx):
-                crop = img.crop((tx * TILE_PX, ty * TILE_PX, (tx + 1) * TILE_PX, (ty + 1) * TILE_PX))
+                crop = img.crop((tx * TILE_PX, 0, (tx + 1) * TILE_PX, TILE_PX))
                 buf = io.BytesIO()
                 crop.save(buf, "WEBP", quality=WEBP_QUALITY, method=6)
                 data = buf.getvalue()

@@ -169,3 +169,29 @@ def test_cli_overview(tmp_path, capsys):
     assert cli(["overview", "--pbf", pbf, "--bbox", *bbox, "--out", str(tmp_path / "ov")]) == 0
     assert "z6 1 tiles, z10 1 tiles" in capsys.readouterr().out
     assert cli(["overview", "--pbf", pbf, "--bbox", "1", "1", "0", "2", "--out", str(tmp_path / "x")]) == 2
+
+
+def test_fixture_is_deterministic(fixture_dir, tmp_path):
+    again = tmp_path / "again"
+    cdn_fixture.write_fixture(again)
+    a = {p.relative_to(fixture_dir): p.read_bytes() for p in fixture_dir.rglob("*") if p.is_file()}
+    b = {p.relative_to(again): p.read_bytes() for p in again.rglob("*") if p.is_file()}
+    assert a == b
+
+
+def test_publish_local_refuses_a_foreign_directory(tmp_path, capsys):
+    from test_world_index import make_region
+    region = make_region(tmp_path / "r", {"14/8842/5674": {"t.bin": b"1"}})
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "notes.txt").write_text("x")
+    assert cli(["publish-local", str(foreign), "--region", str(region), "--cc", "AT"]) == 2
+    assert "Pass --first" in capsys.readouterr().err
+    assert cli(["publish-local", str(foreign), "--region", str(region), "--cc", "AT", "--first"]) == 0
+
+
+def test_catalogue_country_codes_are_checked():
+    bad = {"format": wi.CATALOGUE_INDEX_FORMAT, "snapshot": "s", "countries": [
+        {"cc": "../x", "file": f"{'a' * 64}.../x.json.zst", "sha256": "a" * 64, "size": 1}]}
+    with pytest.raises(wi.WorldError, match="bad catalogue country"):
+        wi.check_catalogue_index(bad)

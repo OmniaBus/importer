@@ -158,6 +158,7 @@ def prepare_build(read: wi.Reader, regions: list[Region], *, build_id: str, comp
     files: dict[str, Path | bytes] = {}
     built: dict[str, dict] = {}
     texts = _live_attribution(read, live)
+    build_texts: list[str] = []  # the build's own (sources/ must not depend on the live state)
     prefix = wi.sources_prefix(build_id)
     chunks = []
     live_parts = {wi.part_key(k, p["sha256"], n) for k, e in (live.index or {"tiles": {}})["tiles"].items()
@@ -182,7 +183,7 @@ def prepare_build(read: wi.Reader, regions: list[Region], *, build_id: str, comp
             if min_game_overrides and key in min_game_overrides:
                 entry = {**entry, "min_game": min_game_overrides[key]}
             built[key] = entry
-        texts += [t for t in manifest.get("attribution") or [] if isinstance(t, str)]
+        build_texts += [t for t in manifest.get("attribution") or [] if isinstance(t, str)]
         for s in region.sources:
             _add(files, prefix + s.name, s)
         chunks.append({"chunk": region.chunk, "tiles": wi.sort_tiles(entries), "cc": sorted(region.cc),
@@ -193,14 +194,18 @@ def prepare_build(read: wi.Reader, regions: list[Region], *, build_id: str, comp
     index, counts = wi.merge_index(live.index, built, {build_id: build_info}, generation)
     blob, raw = wi.encode_index(index)
     _add(files, wi.index_key(wi.sha256(blob)), blob)
-    att = wi.attribution_doc(texts)
+    att = wi.attribution_doc(texts + build_texts)
     _add(files, wi.attribution_key(wi.sha256(att)), att)
-    _add(files, prefix + "attribution.json", att)
+    # Everything under sources/…/b/<build>/ depends only on the build (regions, inputs,
+    # importer), so staging the same build again — a re-run after a partial publish — yields
+    # the same immutable bytes.
+    own = wi.attribution_doc(build_texts)
+    _add(files, prefix + "attribution.json", own)
     _add(files, prefix + "ATTRIBUTION.md",
-         ("# Attribution\n\n" + "".join(f"- {t}\n" for t in json.loads(att)["texts"])).encode("utf-8"))
+         ("# Attribution\n\n" + "".join(f"- {t}\n" for t in json.loads(own)["texts"])).encode("utf-8"))
     _add(files, prefix + "release-note.json", _canonical_pretty({
-        "format": RELEASE_NOTE_FORMAT, "major": wi.MAJOR, "build": build_id, "generated": generated,
-        "generation": generation, "importer": importer, "inputs": inputs or {}, "chunks": chunks,
+        "format": RELEASE_NOTE_FORMAT, "major": wi.MAJOR, "build": build_id, "importer": importer,
+        "inputs": inputs or {}, "chunks": sorted(chunks, key=lambda c: (c["chunk"], c["tiles"])),
         "files": sorted(s.name for r in regions for s in r.sources)}))
     keep = {k: live.head[k] for k in ("catalogue", "overview") if k in live.head} if live.head else {}
     head = wi.make_head(generation=generation, generated=generated,

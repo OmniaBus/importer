@@ -259,3 +259,86 @@ def test_catalogue_build_script(tmp_path):
     cfg.write_text("format = 1\n")
     with pytest.raises(SystemExit, match="country"):
         cb.main(["--config", str(cfg), "--out", str(tmp_path / "p")])
+
+
+def test_build_chunk_main_keeps_scratch_out_of_the_artifact(tmp_path, monkeypatch):
+    """The region's parent is uploaded as the artifact and globbed by the publish job: only
+    chunk dirs may land there."""
+    bc = _load("build_chunk")
+    calls = []
+
+    def fake_importer(argv):
+        calls.append(argv)
+        out = Path(argv[argv.index("--out") + 1])
+        if argv[0] == "build-tiles":
+            make_region(out, {"14/8838/5670": {"t.bin": b"1"}})
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(argv[0].encode())
+        return 0
+    monkeypatch.setattr(bc, "importer", fake_importer)
+    src = tmp_path / "sources"
+    (src / "osm").mkdir(parents=True)
+    (src / "osm/0.osm.pbf").write_bytes(b"x")
+    (src / "extracts.json").write_text(json.dumps({"https://x/o.pbf": "osm/0.osm.pbf", "g": "geoid/g.tif"}))
+    (src / "inputs.json").write_text(json.dumps({"linz": {"osm": [{"url": "https://x/o.pbf", "snapshot": "20261207T000000Z"}]}}))
+    plan = {"area_names": {"linz": "Linz"}, "chunks": [{"chunk": "c000", "area": "linz", "tiles": "14/8838/5670",
+                                                         "count": 1, "bbox": "1 2 3 4", "osm": "https://x/o.pbf",
+                                                         "dem": "/vsicurl/https://x/d.tif", "geoid": "g", "cc": "AT"}]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    assert bc.main(["--plan", str(tmp_path / "plan.json"), "--sources", str(src), "--chunk", "c000",
+                    "--out", str(tmp_path / "region/c000")]) == 0
+    assert sorted(p.name for p in (tmp_path / "region").iterdir()) == ["c000"]
+    meta = json.loads((tmp_path / "region/c000/chunk.json").read_text())
+    assert meta == {"area": "linz", "cc": ["AT"], "chunk": "c000", "sources": ["linz-c000-20261207T000000Z.osm.pbf"]}
+    assert [c[0] for c in calls] == ["extract", "dem-window", "build-tiles"]
+    assert calls[2][calls[2].index("--name") + 1] == "Linz"
+    from omniabus_importer import world_publish as wp
+    assert wp.load_region(tmp_path / "region/c000").cc == ["AT"]
+
+
+def test_restaging_the_same_build_is_idempotent(tmp_path):
+    """A re-run after a partial publish stages the same build again (live generation may have
+    moved): every object under sources/…/b/<build>/ must have the same bytes, or
+    `rclone copy --immutable` refuses it."""
+    from omniabus_importer import world_publish as wp
+    live = tmp_path / "live"
+    region = _region(tmp_path, "r1", {"14/8842/5674": {"t.bin": b"1"}})
+    compat = wi.load_compat(ROOT / "ci/compat.toml")
+
+    def stage(generated, first=False):
+        return wp.prepare_build(wi.make_reader(str(live)), [wp.load_region(region)], build_id="b1", compat=compat,
+                                generated=generated, first=first, importer="0+t", inputs={"linz": {}})
+    p1 = stage("2026-12-08T03:00:00Z", first=True)
+    wp.apply_local(p1, live)
+    # Something else is published in between (another build with other attribution).
+    other = make_region(tmp_path / "r2", {"14/8843/5674": {"t.bin": b"2"}}, attribution=("DEM: BEV",))
+    wp.apply_local(wp.prepare_build(wi.make_reader(str(live)), [wp.load_region(other, ["AT"])], build_id="b2",
+                                    compat=compat, generated="2026-12-08T04:00:00Z"), live)
+    p2 = stage("2026-12-08T05:00:00Z")
+    prefix = "sources/world/1/b/b1/"
+    for key in (k for k in p1.files if k.startswith(prefix)):
+        data = p2.files[key] if isinstance(p2.files[key], bytes) else Path(p2.files[key]).read_bytes()
+        assert data == (live / key).read_bytes(), key
+    wp.apply_local(p2, live)  # would raise "different bytes" otherwise
+    assert wi.verify(wi.make_reader(str(live)))["generation"] == 3
+
+
+def test_verify_only_new(tmp_path, capsys):
+    from omniabus_importer import world_publish as wp
+    live = tmp_path / "live"
+    region = _region(tmp_path, "r1", {"14/8842/5674": {"t.bin": b"1"}, "14/8843/5674": {"t.bin": b"2"}})
+    plan = wp.prepare_build(wi.make_reader(str(live)), [wp.load_region(region)], build_id="b1",
+                            compat=wi.load_compat(ROOT / "ci/compat.toml"), generated=GEN, first=True)
+    wp.write_plan(plan, tmp_path / "out")
+    wp.apply_local(plan, live)
+    one = next((tmp_path / "out/cdn/tiles").rglob("*.zst"))
+    other = next(p for p in (live / "tiles").rglob("*.zst") if p.name != one.name)
+    other.write_bytes(b"damaged, but not new in this publish")
+    v = subprocess.run([sys.executable, "-I", str(ROOT / "ci/verify_world.py"), str(live), "--generation", "1",
+                        "--only-new", str(tmp_path / "out/cdn")], capture_output=True, text=True)
+    assert v.returncode != 0  # both parts were new here: the damage is found
+    shutil.rmtree(tmp_path / "out/cdn/tiles/1/14/8843")
+    v = subprocess.run([sys.executable, "-I", str(ROOT / "ci/verify_world.py"), str(live), "--generation", "1",
+                        "--only-new", str(tmp_path / "out/cdn")], capture_output=True, text=True)
+    assert (v.returncode == 0) == ("8843" in str(other)), v.stderr

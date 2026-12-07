@@ -591,11 +591,21 @@ class WorldGcTests(unittest.TestCase):
         self.assertEqual(plan, ["heads/1/g1.json", "index/1/i1.tiles.json.zst", "sources/world/1/b/b1/x.osm.pbf",
                                 "tiles/1/14/1/1/a.terrain.bin.zst"])
 
+    def test_index_heads_need_the_live_one_pinned(self):
+        with self.assertRaisesRegex(ValueError, "none is pinned"):
+            oc.gc_plan(self.listing(), self.heads, self.objects, NOW, 90, 7, max_fraction=1)
+        # An orphan g4 (head uploaded, pointer switch failed) must not age the pinned g3 out.
+        heads = dict(self.heads, **{"heads/1/g4.json": {"format": "omniabus-world-head", "major": 1,
+                                                         "generation": 4, "generated": oc.ts(NOW - dt.timedelta(days=100))}})
+        objects = dict(self.objects, **{"heads/1/g4.json": ["heads/1/g4.json"]})
+        plan = oc.gc_plan(self.listing(), heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+
     def test_world_heads_need_their_objects_lists(self):
         objects = dict(self.objects)
         del objects["heads/1/g2.json"]
         with self.assertRaisesRegex(ValueError, "index head heads/1/g2.json"):
-            oc.gc_plan(self.listing(), self.heads, objects, NOW, 90, 7)
+            oc.gc_plan(self.listing(), self.heads, objects, NOW, 90, 7, pinned={"heads/1/g3.json"})
 
     def test_cli_reads_world_objects(self):
         with tempfile.TemporaryDirectory() as d:
@@ -617,7 +627,7 @@ class WorldGcTests(unittest.TestCase):
             self.assertEqual(out.split(), ["heads/1/g1.json", "index/1/i1.tiles.json.zst",
                                            "sources/world/1/b/b1/x.osm.pbf", "tiles/1/14/1/1/a.terrain.bin.zst"])
             rc, out, err = run_cli("gc-plan", "--listing", d / "ls.json", "--heads", d / "heads",
-                                   "--objects", d / "releases", "--now", oc.ts(NOW))
+                                   "--objects", d / "releases", "--now", oc.ts(NOW), "--pin", "heads/1/g3.json")
             self.assertEqual(rc, 1)
             self.assertIn("index head", err)
 

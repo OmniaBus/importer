@@ -112,7 +112,8 @@ def test_parse_line_and_matrix():
         bp.parse_line("linz:32260")
     cfg = areas(area())
     p = bp.plan(cfg, tile_range="14/8838-8839/5670")
-    m = bp.matrix(p, cfg)
+    assert bp.matrix(p) == [{"chunk": "c000", "area": "linz", "count": 2}]
+    m = bp.chunk_entries(p, cfg)
     assert m == [{"chunk": "c000", "area": "linz", "tiles": "14/8838/5670 14/8839/5670", "count": 2,
                   "bbox": m[0]["bbox"], "osm": "https://x/ooe.osm.pbf", "dem": "/vsicurl/https://x/d.tif",
                   "geoid": "g", "cc": "AT"}]
@@ -168,3 +169,32 @@ def test_line_38_ids_resolve_to_the_same_22_tiles():
     lines = json.loads(wi.zstd_decompress(cat.read_bytes()))["lines"]
     got = [bp.line_tiles(scan, rel, lines) for rel in (1148642, 32260, 1148636)]
     assert len(got[0]) == 22 and got[0] == got[1] == got[2]
+
+
+def test_plan_script_fetches_inputs_of_owner_areas(tmp_path, monkeypatch):
+    """A requested area's tile owned by an earlier area takes that area's sources; the plan must
+    carry that area's inputs and extracts."""
+    import importlib.util
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    cfg = tmp_path / "areas.toml"
+    cfg.write_text("format = 1\n" + GEOID + area(aid="first", bbox="[14.20, 48.24, 14.25, 48.30]",
+                                                 osm='["https://x/a.osm.pbf"]') + area(osm='["https://x/b.osm.pbf"]'))
+    sys.path.insert(0, str(root / "ci"))
+    try:
+        spec = importlib.util.spec_from_file_location("plan_build", root / "ci/plan_build.py")
+        pb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pb)
+    finally:
+        sys.path.remove(str(root / "ci"))
+
+    def fake_fetch(url, dst, *a, **k):
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        Path(dst).write_text("m-" + url.rsplit("/", 1)[1] + "\n")
+        return url, "", None
+    monkeypatch.setattr(pb, "fetch", fake_fetch)
+    assert pb.main(["--config", str(cfg), "--out", str(tmp_path / "p"), "--areas", "linz", "--live", ""]) == 0
+    plan = json.loads((tmp_path / "p/plan.json").read_text())
+    assert sorted(plan["inputs"]) == ["first", "linz"]
+    assert plan["extracts"] == ["https://x/a.osm.pbf", "https://x/b.osm.pbf"]
+    assert {c["area"] for c in plan["chunks"]} == {"first", "linz"}

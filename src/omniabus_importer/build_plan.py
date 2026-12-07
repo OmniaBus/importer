@@ -261,8 +261,8 @@ def area_inputs(area: Area, md5s: dict[str, str], geoids: dict[str, dict]) -> di
             "geoid": {"name": area.geoid, "sha256": geoids[area.geoid]["sha256"]}}
 
 
-def matrix(p: Plan, cfg: AreaConfig) -> list[dict]:
-    """The build matrix: one entry per chunk with everything its job needs."""
+def chunk_entries(p: Plan, cfg: AreaConfig) -> list[dict]:
+    """One entry per chunk with everything its build job needs (written to plan.json)."""
     out = []
     for c in p.chunks:
         a = cfg.area(c.area)
@@ -270,3 +270,9 @@ def matrix(p: Plan, cfg: AreaConfig) -> list[dict]:
                     "bbox": " ".join(f"{v:.6f}" for v in c.bbox()), "osm": " ".join(a.osm),
                     "dem": " ".join(a.dem), "geoid": a.geoid, "cc": " ".join(a.cc)})
     return out
+
+
+def matrix(p: Plan) -> list[dict]:
+    """The build matrix (a job output, limited to 1 MB): only the chunk id, area and size; the
+    job reads the rest from plan.json."""
+    return [{"chunk": c.id, "area": c.area, "count": len(c.tiles)} for c in p.chunks]

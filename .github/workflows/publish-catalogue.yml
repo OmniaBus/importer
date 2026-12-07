@@ -213,7 +213,7 @@ jobs:
         if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
         run: |
           gen=$(python -I -c 'import json; print(json.load(open("out/plan.json"))["generation"])')
-          python -I ci/verify_world.py "$CDN_BASE" --generation "$gen"
+          python -I ci/verify_world.py "$CDN_BASE" --generation "$gen" --only-new out/cdn
           {
             echo "### Published generation $gen"
             echo

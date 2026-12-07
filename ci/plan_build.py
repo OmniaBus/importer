@@ -80,21 +80,21 @@ def main(argv=None) -> int:
                 scans.append(scan_extract(str(dst)))
             line = (aid, bp.line_tiles(union_scans(scans), rel, _catalogue_lines(read, head) if read else None))
             print(f"line {a.line}: {len(line[1])} tiles (route + 1 ring of every variant)", file=sys.stderr)
-        involved = set(ids) | ({line[0]} if line else set())
-        if a.range:
-            owners = {t: x.id for x in reversed(cfg.areas) for t in x.tiles()}
-            involved |= {owners[t] for t in wi.parse_range(a.range, bp.MAX_RANGE_TILES) if t in owners}
-        md5s = {u: _md5(u, out) for aid in sorted(involved) for u in cfg.area(aid).osm}
-        inputs = {aid: bp.area_inputs(cfg.area(aid), md5s, cfg.geoids) for aid in sorted(involved)}
+        # Tiles take the sources of the first area containing them, which may be an area that
+        # was not requested: know the inputs of every area (only .md5 files are fetched).
+        md5s = {u: _md5(u, out) for x in cfg.areas for u in x.osm}
+        inputs = {x.id: bp.area_inputs(x, md5s, cfg.geoids) for x in cfg.areas}
         plan = bp.plan(cfg, areas=ids, tile_range=a.range, line=line, live_index=live_index,
                        importer=a.importer, inputs=inputs, force=a.force)
+        involved = sorted({c.area for c in plan.chunks})
+        inputs = {aid: inputs[aid] for aid in involved}
     except (bp.PlanError, wi.WorldError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    matrix = bp.matrix(plan, cfg)
-    doc = {"build_id": a.build_id, "area_names": {x.id: x.name for x in cfg.areas}, "importer": a.importer, "first": head is None,
-           "live_generation": head["generation"] if head else None, "inputs": inputs,
-           "skipped": plan.skipped, "chunks": matrix,
+    matrix = bp.matrix(plan)
+    doc = {"build_id": a.build_id, "area_names": {x.id: x.name for x in cfg.areas}, "importer": a.importer,
+           "first": head is None, "live_generation": head["generation"] if head else None, "inputs": inputs,
+           "skipped": plan.skipped, "chunks": bp.chunk_entries(plan, cfg),
            "extracts": sorted({u for aid in involved for u in cfg.area(aid).osm}),
            "geoids": {name: cfg.geoids[name] for name in sorted({cfg.area(aid).geoid for aid in involved})}}
     (out / "plan.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
