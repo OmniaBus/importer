@@ -3,7 +3,7 @@
 Generates OmniaBus world tiles from open data: OpenStreetMap, elevation models
 (Copernicus DEM, national 1 m models), orthophotos and GTFS timetables.
 
-> **Status: early development.** Builds a region of z14 tiles (format 0.8: terrain + ground cover +
+> **Status: early development.** Builds a region of z14 tiles (format 0.9: terrain + ground cover +
 > roads + buildings + trees + street lights + stops + water) around one or more transit lines.
 
 ## Design
@@ -42,10 +42,13 @@ and 3.13 for every push to `main` and every pull request.
 omniabus-import extract --pbf austria-latest.osm.pbf --out linz.osm.pbf --bbox 14.20 48.24 14.40 48.37
 # Inspect a line (length, stops, optional height profile from a DEM)
 omniabus-import route-info --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" --stops --dem dtm.tif
-# Build a region (format 0.8: omniabus/docs/formats/tile-v0.md); --water-polygons only near a coast
+# Build a region (format 0.9: omniabus/docs/formats/tile-v0.md + docs/routes.md); --water-polygons only near a coast
 omniabus-import build-region --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif --ref 38 \
     --operator "Linz Linien" --id linz38 --name Linz --out tiles/linz38 \
     [--water-polygons water-polygons-split-4326/water_polygons.shp]
+# Build given tiles without a line list (ADR 0019 area builds; one chunk per call, docs/routes.md)
+omniabus-import build-tiles --pbf linz.osm.pbf --dem dtm.tif --geoid geoid.tif --name Linz \
+    --range 14/8840-8847/5672-5679 --out tiles/chunk
 # Cut the DEM window a region needs out of a remote cloud-optimised GeoTIFF (range requests)
 omniabus-import dem-window --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" --out dtm.tif \
     --src /vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif
@@ -68,6 +71,11 @@ into memory as a whole, so cut a local window out of large remote rasters first 
 `gdal_translate -projwin … /vsicurl/https://… dem.tif`) instead of passing the remote file.
 An interrupted build leaves a hidden `.<name>.partial-*` work directory next to `--out`; it
 can be deleted once no build is running.
+
+`build-tiles` writes exactly the given tiles (`--tile`, `--range`, default limit 120) into the
+same kind of directory, with no `lines`. Each tile's parts are byte-identical however the tiles
+are split into calls. Decisions are taken over a margin of at least one tile ring around them,
+in a working frame fixed per z11 cell (`docs/routes.md`).
 
 **Railways** (`rail.py`, part `rail.bin`). OSM `railway=rail|light_rail|tram|narrow_gauge|subway|funicular`
 (not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel
@@ -96,7 +104,9 @@ terrain cells then take the height of the nearest covered cell, a warning names 
 percentage, and the stats report `dem_uncovered_fraction`. A tile with no coverage at all
 always fails.
 
-**Tile format 0.8** = 0.7 (ADR 0012, migration steps 0.5 + 0.7) + the optional part `water.bin`
+**Tile format 0.9** = 0.8 + per-tile route pieces of every bus/trolleybus/tram relation and their
+stops and platforms in `tile.json` (ADR 0019 §4.8, `docs/routes.md`). **0.8** = 0.7 (ADR 0012,
+migration steps 0.5 + 0.7) + the optional part `water.bin`
 (spec: `omniabus/docs/formats/tile-v0.md`; the placed objects of ADR 0012/0014 move on to 0.9).
 A region directory holds `manifest.json` (region id, grid, sources, attribution, spawn point, the
 lines with their stops and the tile of each route piece, and per tile the `sha256`, stored size

@@ -153,6 +153,13 @@ def chain_ways(way_ids: list[int], ways: dict[str, list]) -> tuple[list[list[tup
     A gap is a place where consecutive ways do not share an end node (or a way is missing);
     the polyline is split there. Handles a reversed first way and roundabouts (closed ways
     entered and left at any node)."""
+    chains, gaps, missing = chain_nodes(way_ids, ways)
+    return [[(n[1], n[2]) for n in c] for c in chains], gaps, missing
+
+
+def chain_nodes(way_ids: list[int], ways: dict[str, list]) -> tuple[list[list[list]], int, int]:
+    """`chain_ways` on the raw node entries: `ways[str(id)]` lists `[node id, ...]` entries
+    (anything after the id is carried along unchanged); returns chains of those entries."""
     chains: list[list[list[int]]] = []
     cur: list[list[int]] | None = None
     ring: list[list[int]] | None = None  # roundabout entered, exit not known yet
@@ -216,7 +223,7 @@ def chain_ways(way_ids: list[int], ways: dict[str, list]) -> tuple[list[list[tup
     if cur is not None:
         close_ring()
         chains.append(cur)
-    return [[(n[1], n[2]) for n in c] for c in chains], gaps, missing
+    return chains, gaps, missing
 
 
 # --------------------------------------------------------------------------- lines

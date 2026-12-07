@@ -1,0 +1,131 @@
+"""route_pieces.split_lonlat: route polylines split at tile edges in WGS84 (ADR 0019 §4.8)."""
+
+import numpy as np
+import pytest
+
+from omniabus_importer.geo import EnuFrame
+from omniabus_importer.grid import TileId, tile_lon
+from omniabus_importer.route_pieces import MIN_PIECE_LENGTH, _length, split_lonlat, stitch
+
+# A 2 x 2 block of z17 tiles; the helper frame sits on their common corner.
+Z = 17
+TILES = [TileId(Z, x, y) for x in (70741, 70742) for y in (45398, 45399)]
+CORNER_LON, CORNER_LAT = TILES[3].corners()[0]  # NW corner of (70742, 45399) = the shared corner
+WORK = EnuFrame(CORNER_LON, CORNER_LAT, 0.0)
+
+
+def _route(*xz):
+    """lon/lat of points given as Godot x (east), z (south) metres from the corner."""
+    lon, lat, _ = WORK.godot_to_geodetic(np.array([[x, 0.0, z] for x, z in xz], float))
+    return list(zip(lon, lat))
+
+
+def _ids(pieces):
+    return [(p.tile.x, p.tile.y) for p in pieces]
+
+
+def _check(pieces, pts):
+    """Pieces chain up (identical split points), keep every source vertex and lie in their tile."""
+    for a, b in zip(pieces, pieces[1:]):
+        assert a.lonlat[-1] == b.lonlat[0] and a.edge_end and b.edge_start
+    assert not pieces[0].edge_start and not pieces[-1].edge_end
+    srcs = [s for k, p in enumerate(pieces) for s in (p.src if k == 0 else p.src[1:])]
+    assert srcs == sorted(srcs) and set(range(len(pts))) <= set(srcs)
+    for p in pieces:
+        w, s, e, n = p.tile.bounds()
+        for lon, lat in p.lonlat[1:-1]:
+            assert w <= lon <= e and s <= lat <= n
+        assert _length(p.lonlat) >= MIN_PIECE_LENGTH
+
+
+def test_split_straight_east_west():
+    pts = _route((-100, -50), (100, -50))  # north of the corner: west tile -> east tile
+    pieces = split_lonlat(pts, Z)
+    assert _ids(pieces) == [(70741, 45398), (70742, 45398)]
+    assert pieces[0].lonlat[-1][0] == tile_lon(70742, Z)  # exactly on the meridian
+    assert pieces[0].src == [0, 0] and pieces[1].src == [0, 1]
+    _check(pieces, pts)
+
+
+def test_split_north_south_with_reentry():
+    pts = _route((50, -100), (50, 100), (50, -80))  # south, then back north
+    pieces = split_lonlat(pts, Z)
+    assert _ids(pieces) == [(70742, 45398), (70742, 45399), (70742, 45398)]
+    assert pieces[1].src == [0, 1, 1]  # turn vertex 1 lives in the middle piece
+    _check(pieces, pts)
+
+
+def test_split_vertex_exactly_on_edge_makes_no_tiny_piece():
+    edge = WORK.to_godot(CORNER_LON, CORNER_LAT + 0.0005)[0]
+    pts = _route((-100, -60), (edge, -60), (100, -60))
+    pts[1] = (CORNER_LON, pts[1][1])
+    pieces = split_lonlat(pts, Z)
+    assert len(pieces) == 2 and pieces[0].lonlat[-1] == pts[1]
+    _check(pieces, pts)
+
+
+def test_split_through_corner_merges_the_clipped_piece():
+    """A diagonal through (almost) the shared corner clips a third tile for a few mm only."""
+    pts = _route((-100 + 0.002, -100), (100 + 0.002, 100))
+    pieces = split_lonlat(pts, Z)
+    assert 2 <= len(pieces) <= 3
+    assert pieces[0].lonlat[0] == pts[0] and pieces[-1].lonlat[-1] == pts[-1]
+    for a, b in zip(pieces, pieces[1:]):
+        assert a.lonlat[-1] == b.lonlat[0]
+    assert all(_length(p.lonlat) >= MIN_PIECE_LENGTH for p in pieces)
+
+
+def test_split_tiny_first_and_last_pieces():
+    pieces = split_lonlat(_route((-0.01, -50), (100, -50)), Z)  # starts 1 cm west of the edge
+    assert _ids(pieces) == [(70742, 45398)] and pieces[0].src[0] == 0 and not pieces[0].edge_start
+    pieces = split_lonlat(_route((-100, -50), (0.01, -50)), Z)  # ends 1 cm east of the edge
+    assert _ids(pieces) == [(70741, 45398)] and pieces[0].src[-1] == 1 and not pieces[0].edge_end
+    # Starts 1 cm NW of the shared corner: clips two tiles for ~1 cm each before the third.
+    pts = _route((-0.007, -0.007), (0.007, 0.007), (80, 80))
+    pieces = split_lonlat(pts, Z)
+    assert _ids(pieces) == [(70742, 45399)]
+    assert pieces[0].lonlat[0] == pts[0] and pieces[0].lonlat[-1] == pts[-1]
+
+
+def test_split_is_independent_of_neighbouring_points():
+    """The split point depends only on the segment: a longer route gives the same point."""
+    a = split_lonlat(_route((-100, -50), (100, -50)), Z)
+    b = split_lonlat(_route((-300, -50), (-100, -50), (100, -50), (100, 300)), Z)
+    assert a[0].lonlat[-1] in [p.lonlat[-1] for p in b]
+
+
+def test_short_or_empty_routes():
+    assert split_lonlat([], Z) == [] and split_lonlat(_route((1, 1)), Z) == []
+    (p,) = split_lonlat(_route((10, 10), (20, 20)), Z)
+    assert (p.tile.x, p.tile.y) == (70742, 45399) and not p.edge_start and not p.edge_end
+
+
+def _tile_json(pieces_by_tile):
+    return {k: {"routes": v} for k, v in pieces_by_tile.items()}
+
+
+def test_stitch_follows_matching_end_points_across_frames():
+    pts = _route((-100, -50), (100, -50), (100, 60))
+    pieces = split_lonlat(pts, Z)
+    tiles, seqs = {}, {}
+    for p in pieces:
+        f = p.tile.frame()
+        xyz = f.to_godot(*np.array(p.lonlat).T)
+        seq = seqs.get(str(p.tile), 0)
+        seqs[str(p.tile)] = seq + 1
+        tiles.setdefault(str(p.tile), []).append({"osm_relation": 7, "seq": seq, "points": xyz.tolist(),
+                                                  "lane_offsets": [0.0] * len(xyz)})
+    chain = stitch(_tile_json(tiles), 7, str(pieces[0].tile))
+    assert [c["tile"] for c in chain] == [str(p.tile) for p in pieces]
+    assert max(c["gap"] for c in chain) < 1e-6
+    whole = np.vstack([c["points"] for c in chain])
+    anchor = pieces[0].tile.frame().to_godot(*np.array(pts).T)
+    assert np.linalg.norm(whole[-1] - anchor[-1]) < 1e-6
+    # A missing middle tile ends the chain there.
+    del tiles[str(pieces[1].tile)]
+    assert len(stitch(_tile_json(tiles), 7, str(pieces[0].tile))) == 1
+
+
+def test_stitch_needs_the_start_piece():
+    with pytest.raises(StopIteration):
+        stitch({"17/1/1": {"routes": []}}, 7, "17/1/1")

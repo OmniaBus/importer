@@ -11,8 +11,11 @@ from .extract import extract_bbox
 from .grid import TileId
 from .heightfield import HeightRangeError
 from .tile_build import (MAX_TILES, MAX_ZOOM, MIN_ZOOM, DemCoverageError, RegionConfig, RegionError, build_region,
-                         region_tiles_for_routes)
+                         build_tiles, region_tiles_for_routes)
 from .osm_routes import RouteNotFound, find_routes
+
+
+BUILD_TILES_MAX = 120  # tiles per build-tiles call: one chunk of build-tiles.yml (ADR 0019 §3.2)
 
 
 def _cmd_route_info(args: argparse.Namespace) -> int:
@@ -74,10 +77,55 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")
+    _report(stats)
+    return 0
+
+
+def _report(stats: dict) -> None:
     if stats.get("ground_unmatched") or stats.get("ground_missing") or stats.get("ground_invalid_faces"):
         print(f"warning: ground.bin: {stats.get('ground_unmatched', 0)} tile-edge vertices moved to a far edge point, "
               f"{stats.get('ground_missing', 0)} edge points used by no face, "
               f"{stats.get('ground_invalid_faces', 0)} invalid faces (see the tile log lines)", file=sys.stderr)
+
+
+def _tile_range(text: str) -> list[TileId]:
+    """`z/x0-x1/y0-y1` (or single numbers) -> every tile of the rectangle."""
+    try:
+        z, xs, ys = text.split("/")
+        x0, _, x1 = xs.partition("-")
+        y0, _, y1 = ys.partition("-")
+        z, x0, y0 = int(z), int(x0), int(y0)
+        x1, y1 = int(x1 or x0), int(y1 or y0)
+        if x1 < x0 or y1 < y0:
+            raise ValueError
+        return [TileId(z, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"tile range must be z/x0-x1/y0-y1 inside the grid, got {text!r}") from None
+
+
+def _cmd_build_tiles(args: argparse.Namespace) -> int:
+    if not 0.0 <= args.min_dem_coverage <= 1.0:
+        print("error: --min-dem-coverage must be within 0..1", file=sys.stderr)
+        return 2
+    tiles = sorted(set(args.tile) | {t for r in args.range for t in r})
+    if not tiles:
+        print("error: give --tile or --range", file=sys.stderr)
+        return 2
+    try:
+        geoid = args.geoid if args.geoid is not None else args.geoid_constant
+        keys = [k.strip() for k in args.region_keys.split(",") if k.strip()] if args.region_keys is not None else None
+        cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
+                           tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
+                           region_keys=keys, water_polygons=args.water_polygons, ground=not args.no_ground)
+        stats = build_tiles(cfg, args.out, progress=lambda m: print(m, file=sys.stderr))
+    except DemCoverageError as e:
+        print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
+        return 2
+    except (HeightRangeError, RegionError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"{len(tiles)} tiles -> {args.out}: {stats}")
+    _report(stats)
     return 0
 
 
@@ -120,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"))
     p.set_defaults(func=_cmd_extract)
 
-    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.8) around one or more transit lines")
+    p = sub.add_parser("build-region", help="build the z14 tiles (format 0.9) around one or more transit lines")
     p.add_argument("--pbf", required=True)
     p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the region")
     g = p.add_mutually_exclusive_group(required=True)
@@ -157,6 +205,29 @@ def main(argv: list[str] | None = None) -> int:
                    help="debug: draw the ground tiles' reference ground mesh instead of their road meshes and "
                         "sink their heightfield under it, so a game without ground.bin support shows it")
     p.set_defaults(func=_cmd_build_region)
+
+    p = sub.add_parser("build-tiles", help="build given z14 tiles (format 0.9) with the route pieces of every transit "
+                                           "line in them, no line list (ADR 0019 area builds, one chunk per call)")
+    p.add_argument("--pbf", required=True, help="OpenStreetMap extract covering the tiles plus a margin (2 km)")
+    p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the tiles")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--geoid", help="geoid undulation raster N (ellipsoidal = DEM height + N)")
+    g.add_argument("--geoid-constant", type=float, metavar="METRES", help="constant geoid undulation instead")
+    p.add_argument("--tile", type=_tile_id, action="append", default=[], metavar="Z/X/Y",
+                   help="a tile to build (repeatable)")
+    p.add_argument("--range", type=_tile_range, action="append", default=[], metavar="Z/X0-X1/Y0-Y1",
+                   help="a rectangle of tiles to build, e.g. 14/8838-8847/5670-5678 (repeatable)")
+    p.add_argument("--out", required=True, help="output directory (manifest.json + <z>/<x>/<y>/<part>.zst)")
+    p.add_argument("--id", default="tiles", help="id written into the manifest (default: tiles)")
+    p.add_argument("--name", help="name written into the tiles, e.g. 'Linz'")
+    p.add_argument("--max-tiles", type=_int_range(1, 4096), default=BUILD_TILES_MAX, metavar="N",
+                   help=f"fail if more tiles are given (default {BUILD_TILES_MAX}; ~10 MB of memory per tile)")
+    p.add_argument("--min-dem-coverage", type=float, default=1.0, metavar="FRACTION",
+                   help="required fraction (0-1) of every tile covered by real DEM data (see build-region)")
+    p.add_argument("--region-keys", metavar="KEYS", help="comma-separated region keys (see build-region)")
+    p.add_argument("--water-polygons", metavar="SHP", help="sea polygons (see build-region)")
+    p.add_argument("--no-ground", action="store_true", help="leave out ground.bin")
+    p.set_defaults(func=_cmd_build_tiles)
 
     cli_catalogue.register(sub)
     cli_cdn.register(sub, _int_range)

@@ -1,0 +1,122 @@
+"""build_tiles / `omniabus-import build-tiles`: region-free builds whose tiles do not depend on the
+chunk they are built in, with the route pieces and stops of every transit relation (ADR 0019)."""
+
+import json
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from conftest import LAT0, LON0, make_town, read_meta
+from omniabus_importer.cli import main
+from omniabus_importer.grid import TileId, tiles_covering
+from omniabus_importer.osm_routes import routes_in_bbox
+from omniabus_importer.route_pieces import stitch
+from omniabus_importer.tile_build import RegionConfig, build_tiles, decision_plan, frame_cell, margin_rings
+
+Z = 16
+BOX = (LON0 - 0.0045, LAT0 - 0.0005, LON0 + 0.0045, LAT0 + 0.0005)
+
+
+def _transit_town(osm):
+    """The fixture town plus a tram line (east -> west, its first way stored the other way round)
+    with a platform way and a stop that is a platform in it, and a trolleybus line with a gap."""
+    make_town(osm)
+    osm.node(60, -150, -8, name="Alpha", public_transport="platform")
+    osm.node(61, -150, -10)
+    osm.node(62, -140, -10)
+    osm.node(63, -140, -8)
+    osm.way(120, [60, 61, 62, 63, 60], public_transport="platform", name="Alpha Steig")
+    osm.relation(600, [("n", 20, "platform"), ("w", 120, "platform"), ("w", 101, ""), ("w", 100, "")],
+                 type="route", route="tram", ref="T", name="Tram T")
+    osm.relation(601, [("w", 100, ""), ("w", 101, ""), ("w", 103, "")], type="route", route="trolleybus", ref="O")
+    osm.relation(602, [("w", 100, "")], type="route", route="hiking", ref="H")
+    return osm
+
+
+@pytest.fixture
+def transit_town(osm, tmp_path):
+    return _transit_town(osm).write(tmp_path / "transit.osm.pbf")
+
+
+def _build(pbf, dem, tiles, out):
+    build_tiles(RegionConfig("x", pbf, dem, tiles, geoid=48.0, samples=33), str(out))
+    return json.loads((out / "manifest.json").read_text())
+
+
+def test_routes_in_bbox_reads_every_transit_relation(transit_town):
+    routes = {r.relation_id: r for r in routes_in_bbox(transit_town, BOX)}
+    assert sorted(routes) == [500, 600, 601]  # bus, tram, trolleybus; not the hiking route
+    tram = routes[600]
+    assert tram.gaps == 0 and tram.breaks == [] and tram.point_ways[0] == 101  # 101 first, reversed to meet 100
+    assert [(s.osm_type, s.osm_id, s.role) for s in tram.stops] == [("n", 20, "platform"), ("w", 120, "platform")]
+    assert tram.stops[1].key == -120 and tram.stops[1].lat == pytest.approx(LAT0 - 9 / 111_200, abs=1e-6)
+    assert routes[601].gaps == 1 and len(routes[601].chains()) == 2  # way 103 does not continue 101
+    assert routes_in_bbox(transit_town, (LON0 + 1, LAT0 + 1, LON0 + 2, LAT0 + 2)) == []
+
+
+def test_decision_plan_groups_by_frame_cell_with_a_margin():
+    a, b = TileId(14, 8847, 5671), TileId(14, 8848, 5671)  # either side of a z11 cell edge
+    assert frame_cell(a) == TileId(11, 1105, 708) and frame_cell(b) == TileId(11, 1106, 708)
+    assert margin_rings(14, 48.3) == 1 and margin_rings(17, 48.3) == 5
+    (d1, c1, w1), (d2, c2, w2) = decision_plan([b, a])
+    assert (c1, w1, c2, w2) == (frame_cell(a), {a}, frame_cell(b), {b})
+    assert len(d1) == 9 and a in d1 and b in d1
+
+
+def test_tiles_do_not_depend_on_the_chunk(transit_town, flat_dem, tmp_path):
+    """Every part of every tile is byte-identical whether the tile is built alone, in a chunk with
+    some neighbours or with all of them (decision margin + fixed frame per cell)."""
+    tiles = tiles_covering(BOX, Z)
+    assert len(tiles) >= 3
+    west = [t for t in tiles if t.x == tiles[0].x]
+    builds = {"all": tiles, "west": west, "east": [t for t in tiles if t not in west]}
+    builds.update({f"one{i}": [t] for i, t in enumerate(tiles)})
+    manifests = {k: _build(transit_town, flat_dem, v, tmp_path / k) for k, v in builds.items()}
+    ref = manifests["all"]["tiles"]
+    for name, m in manifests.items():
+        for key, entry in m["tiles"].items():
+            assert entry == ref[key], (name, key)
+    # A tile built alone still shares all four ground edges with its (unwritten) neighbours.
+    assert read_meta(tmp_path / "one0", str(tiles[0]))["ground"]["shared_edges"] == [True] * 4
+
+
+def test_route_pieces_and_stops_of_every_relation(transit_town, flat_dem, tmp_path):
+    tiles = tiles_covering(BOX, Z)
+    m = _build(transit_town, flat_dem, tiles, tmp_path / "t")
+    assert m["lines"] == [] and "spawn" in m and m["format_version"] == "0.9"
+    metas = {k: read_meta(tmp_path / "t", k) for k in m["tiles"]}
+    pieces = [r for meta in metas.values() for r in meta["routes"]]
+    assert {r["osm_relation"] for r in pieces} == {500, 600, 601}
+    for r in pieces:
+        assert set(r) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
+        assert len(r["points"]) == len(r["lane_offsets"]) >= 2
+    for meta in metas.values():  # seq numbers the passes of a relation through the tile
+        for rel in {r["osm_relation"] for r in meta["routes"]}:
+            assert sorted(r["seq"] for r in meta["routes"] if r["osm_relation"] == rel) == \
+                list(range(sum(r["osm_relation"] == rel for r in meta["routes"])))
+    # The tram runs east -> west; stitched from its first piece it covers the whole line.
+    first = max((k for k, meta in metas.items() if any(r["osm_relation"] == 600 for r in meta["routes"])),
+                key=lambda k: TileId.parse(k).x)
+    chain = stitch(metas, 600, first)
+    pts = np.vstack([c["points"] for c in chain])
+    assert max(c["gap"] for c in chain) < 0.05 and len(chain) == sum(r["osm_relation"] == 600 for r in pieces)
+    assert np.hypot(*(pts[0] - pts[-1])[[0, 2]]) == pytest.approx(600, abs=5)
+    stops = {s["osm_id"]: s for meta in metas.values() for s in meta["stops"]}
+    assert stops[20]["role"] == "stop" and stops[21]["role"] == "stop"  # a stop in line 99 wins
+    assert stops[-120]["role"] == "platform" and stops[-120]["name"] == "Alpha Steig"
+
+
+def test_cli_build_tiles(transit_town, flat_dem, tmp_path, capsys, monkeypatch):
+    from omniabus_importer import cli
+    monkeypatch.setattr(cli, "build_tiles", lambda cfg, out, progress: build_tiles(replace(cfg, samples=33), out))
+    t = tiles_covering(BOX, Z)[0]
+    out = tmp_path / "cli"
+    argv = ["build-tiles", "--pbf", transit_town, "--dem", flat_dem, "--geoid-constant", "48", "--out", str(out)]
+    assert main(argv) == 2 and "give --tile or --range" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(argv + ["--range", "16/5-4/1"])
+    rng = f"{t.z}/{t.x}-{t.x}/{t.y}"
+    assert main(argv + ["--range", rng, "--tile", str(t), "--name", "Town"]) == 0
+    m = json.loads((out / "manifest.json").read_text())
+    assert list(m["tiles"]) == [str(t)] and read_meta(out, str(t))["name"] == "Town"
