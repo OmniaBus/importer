@@ -1,0 +1,129 @@
+# Retire tiles from the world index (ADR 0019 §1.3): a manual dispatch with a tile range.
+# The entries move into `retired` (tile id -> last v) and stay there forever; a tile built
+# again later continues at last v + 1. Objects are not deleted (GC does that after 90 days).
+#
+#   publish  environment `publish`, concurrency cdn-publish-omniabus-cdn. Standard library only:
+#            stages the new index + head against the live CDN, uploads, checks, switches
+#            latest/index-1.json LAST and verifies. `dry-run` stages and prints only.
+name: retire-tiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      range:
+        description: Tile range 14/x0-x1/y0-y1 to retire
+        required: true
+        type: string
+      dry-run:
+        description: Stage only and show what would be retired; upload nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CDN_BASE: https://cdn.omniabus.org/
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: publish
+    concurrency:
+      group: cdn-publish-omniabus-cdn
+      cancel-in-progress: false
+    # The credentials are set only on the steps that run rclone; this job installs no Python
+    # packages (ci/world_stage.py and ci/verify_world.py use the standard library only).
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_NO_CHECK_BUCKET: "true"
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+    steps:
+      # Only names are printed, never values.
+      - name: CDN configuration
+        id: cdn
+        env:
+          HAS_PROVIDER: ${{ vars.CDN_PROVIDER != '' }}
+          HAS_ENDPOINT: ${{ vars.CDN_ENDPOINT != '' }}
+          HAS_BUCKET: ${{ vars.CDN_BUCKET != '' }}
+          HAS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.CDN_SECRET_ACCESS_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_PROVIDER" = true ] || missing+=("variable CDN_PROVIDER")
+          [ "$HAS_ENDPOINT" = true ] || missing+=("variable CDN_ENDPOINT")
+          [ "$HAS_BUCKET" = true ] || missing+=("variable CDN_BUCKET")
+          [ "$HAS_KEY_ID" = true ] || missing+=("secret CDN_ACCESS_KEY_ID")
+          [ "$HAS_SECRET" = true ] || missing+=("secret CDN_SECRET_ACCESS_KEY")
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice title=CDN not configured, dry run::Environment 'publish' has none of the CDN variables and secrets; nothing is uploaded. Setup: tools/cdn/README.md."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            printf -v list '%s, ' "${missing[@]}"
+            echo "::error title=CDN partly configured::Environment 'publish' lacks ${list%, }. Set all five or none (tools/cdn/README.md)."
+            exit 1
+          else
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          python-version: "3.14"  # compression.zstd in the standard library
+      - name: Install rclone
+        if: steps.cdn.outputs.live == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - name: Stage the retirement against the live CDN
+        id: stage
+        if: steps.cdn.outputs.live == 'true'
+        env:
+          RANGE: ${{ inputs.range }}
+          DRY: ${{ inputs.dry-run }}
+        run: |
+          python -I ci/world_stage.py retire --live "$CDN_BASE" --range "$RANGE" --out out
+          if [ ! -d out ]; then
+            echo "### Nothing retired: no tile of $RANGE is in the index" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$DRY" = true ]; then
+            { echo "### Dry run: would publish"; echo; echo '```'; cat out/plan.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "staged=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload the objects (immutable, idempotent)
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object the new head names is present
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh check out/head.objects "$BUCKET"
+      - name: Upload the head, then switch latest/index-1.json (last)
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: |
+          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json
+          tools/cdn/switch_head.sh out/head "$BUCKET" index
+      - name: Verify https://cdn.omniabus.org/ like the game
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        run: |
+          gen=$(python -I -c 'import json; print(json.load(open("out/plan.json"))["generation"])')
+          python -I ci/verify_world.py "$CDN_BASE" --generation "$gen"
+          {
+            echo "### Published generation $gen"
+            echo
+            echo '```'
+            cat out/plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -56,6 +56,12 @@ omniabus-import dem-window --pbf linz.osm.pbf --ref 38 --operator "Linz Linien" 
 omniabus-import cdn-release --region tiles/linz38 --release 1 --out release/ --sources inputs/
 # Build the line catalogue (ADR 0017; format: docs/line-catalogue.md)
 omniabus-import catalogue --pbf austria.osm.pbf --out catalogue/
+# World index (ADR 0019, docs/world-index.md): a local CDN-shaped tree (developer source),
+# the overview rasters, a check like the game's, and the mini CDN fixture for game tests
+omniabus-import publish-local ~/cdn-dev --region tiles/linz38 --cc AT
+omniabus-import overview --pbf austria.osm.pbf --bbox 9.5 46.35 17.2 49.05 --out overview/
+omniabus-import world-verify https://cdn.omniabus.org/
+omniabus-import cdn-fixture /tmp/fixture
 ```
 
 `build-region` covers every z14 Web-Mercator tile the lines touch plus `--buffer-tiles` rings
@@ -165,9 +171,18 @@ data over the sea (nodata there counts as uncovered, see `--min-dem-coverage`).
 
 Source data is never committed. OpenStreetMap data © OpenStreetMap contributors, ODbL.
 
-## World releases (CDN, ADR 0016/0017)
+## World index (CDN, ADR 0019)
 
-The curated regions (ADR 0017: built eagerly; today only `linz38`) are published to
+Since ADR 0019 the game reads one global tile index, the line catalogue and the overview from
+`https://cdn.omniabus.org/latest/index-1.json`. `build-tiles.yml` (build areas in
+`ci/build-areas.toml`, tile ranges, lines), `publish-catalogue.yml` (weekly) and
+`retire-tiles.yml` publish it; formats, rules, rollout and the developer source are in
+[docs/world-index.md](docs/world-index.md).
+
+## World releases (CDN, ADR 0016/0017) — frozen
+
+The release-2 chain below stays live, unchanged, until the game's ADR 0019 data layer is
+merged; after that it gets no new releases. The curated regions (ADR 0017: built eagerly; today only `linz38`) are published to
 `https://cdn.omniabus.org/` by `.github/workflows/publish-world.yml`, phase 1 of ADR 0016
 (sha256 + HTTPS, no signing):
 

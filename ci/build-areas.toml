@@ -1,0 +1,26 @@
+# Build areas (ADR 0019 §3.1; replaces curated.toml). build-tiles.yml builds every z14 tile
+# that intersects an area's bbox. A tile in two areas is built once, with the sources of the
+# first area in file order. Everything is fetched at build time; nothing here is a local path.
+format = 1
+
+# Geoid undulation rasters by name (PROJ CDN, CC BY 4.0), pinned by sha256.
+[geoid.at_bev_GEOID_GRS80_Oesterreich]
+url = "https://cdn.proj.org/at_bev_GEOID_GRS80_Oesterreich.tif"
+sha256 = "68682d850399d8d21a606a1b56b9d7372c06aa71c0de55379a48dff57f810377"
+
+# id: [a-z0-9-]{1,32}, unique. bbox = [west, south, east, north], WGS84 degrees.
+# osm: extract URLs, each checked against the .md5 published next to it (URL + ".md5"); a chunk
+# whose areas use several extracts is cut from each and merged. openstreetmap.fr, not Geofabrik:
+# download.geofabrik.de refuses connections from GitHub-hosted runners (checked 2026-12-04).
+# dem: rasters of one grid, first wins (BEV ALS DTM 1 m COGs in EPSG:3035, read by range
+# requests). geoid: a name from [geoid.*]. cc: countries of the area's tiles (ISO 3166-1).
+# weekly: include in the weekly rebuild.
+[[area]]
+id = "linz"
+name = "Linz"
+bbox = [14.20, 48.24, 14.40, 48.37]
+osm = ["https://download.openstreetmap.fr/extracts/europe/austria/oberosterreich.osm.pbf"]
+dem = ["/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif"]
+geoid = "at_bev_GEOID_GRS80_Oesterreich"
+cc = ["AT"]
+weekly = true

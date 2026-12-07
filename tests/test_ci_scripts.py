@@ -61,7 +61,7 @@ def test_verify_world_accepts_a_published_release(tmp_path):
 def test_verify_world_refuses_damage(tmp_path, damage):
     bucket = _publish_locally(tmp_path)
     part = next((bucket / "tiles/1/14/8842/5674").iterdir())
-    args = [str(bucket)]
+    args = [str(bucket), "--legacy"]
     if damage == "part":
         part.write_bytes(b"tampered")
     elif damage == "missing":

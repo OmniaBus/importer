@@ -1,0 +1,35 @@
+# Lowest game version (SemVer, ADR 0015) that loads each tile format and each optional part
+# version (ADR 0019 §1.2). The publish job derives every index entry's `min_game` from this
+# table: the maximum over the tile's `fmt` and the `part_version` of each of its parts. A build
+# that writes a format or part version missing here fails to publish, so every new version is
+# reviewed in a pull request. Raise `head_min_game` only when the head, the tile index or the
+# catalogue change incompatibly (a game below it keeps its local data and asks for an update).
+format = 1
+head_min_game = "0.1.0"
+
+[fmt]
+"0.7" = "0.1.0"
+"0.8" = "0.1.0"
+# 0.9: per-tile routes (ADR 0019 §4.8). Only games with the WP2 data layer read index-1 at all;
+# raise this to the version that ships it if it is above 0.1.0 (contract/cdn-client).
+"0.9" = "0.1.0"
+
+# [parts."<name>"]  part_version = lowest game version that reads it. A game that does not know
+# a part version skips the part (contract tile-parts); list the version that renders it right.
+[parts."surface.bin"]
+1 = "0.1.0"
+
+[parts."objects.bin"]
+1 = "0.1.0"
+
+[parts."water.bin"]
+1 = "0.1.0"
+
+[parts."ground.bin"]
+1 = "0.1.0"
+
+[parts."structures.bin"]
+1 = "0.1.0"
+
+[parts."rail.bin"]
+1 = "0.1.0"

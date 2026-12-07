@@ -1,0 +1,384 @@
+# Tile builds and the world index (ADR 0019 §1.3, §3; replaces publish-world.yml for index-1).
+#
+#   plan      no secrets. Tiles = areas ∪ range ∪ line of ci/build-areas.toml, minus tiles whose
+#             live entry has the same importer and inputs (weekly; unless force); chunks of
+#             ≤ 120 tiles. Reads the live head/index over HTTPS.
+#   sources   no secrets. Downloads every distinct OSM extract once (md5 as planned) and the
+#             geoids (sha256-pinned); records sha256 + snapshot of each extract.
+#   build     no secrets. Matrix over the chunks: cut, DEM window, `omniabus-import build-tiles`.
+#             Artifact tiles-<chunk> = region dir + cut extract + chunk.json.
+#   simulate  no secrets. The publish steps (ci/world_stage.py, tools/cdn) into a LOCAL rclone
+#             remote as a first publish, then ci/verify_world.py walks head -> index -> parts.
+#   publish   environment `publish`, concurrency cdn-publish-omniabus-cdn (one writer of
+#             latest/index-1.json at a time, shared with publish-catalogue.yml, retire-tiles.yml
+#             and publish-world.yml). Standard library only next to the credentials: stages the
+#             merge against the live CDN, checks the live generation did not move, uploads the
+#             objects (immutable), checks completeness, writes heads/1/<sha>.json and switches
+#             latest/index-1.json LAST, then verifies https://cdn.omniabus.org/ like the game.
+#
+# The first publish ever needs `first` (nothing is live yet; a missing head is never assumed).
+# Rollout (ADR 0019 §8): line "linz:r1148642" with first, then publish-catalogue.yml once, then
+# areas "linz". Chunks that fail are listed in the summary; their tiles stay as they are live.
+# A dropped publish is re-run with "Re-run failed jobs" (artifacts live 7 days; publishing is
+# idempotent). The release-2 chain (latest/world-1.json) is never touched here.
+name: build-tiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      areas:
+        description: Build areas (comma-separated ids of ci/build-areas.toml, or "all")
+        type: string
+        default: ""
+      range:
+        description: Tile range 14/x0-x1/y0-y1 (inside build areas; at most 5000 tiles)
+        type: string
+        default: ""
+      line:
+        description: Line <area>:r<relation> - route + 1 ring tiles of every variant (e.g. linz:r1148642)
+        type: string
+        default: ""
+      publish:
+        description: Publish to the CDN (off = build and simulate only)
+        type: boolean
+        default: true
+      force:
+        description: Rebuild tiles whose sources are unchanged
+        type: boolean
+        default: false
+      first:
+        description: Nothing is live at latest/index-1.json yet (only for the very first publish)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 1 * * 0"  # Sunday 01:00 UTC: areas with weekly = true, low priority
+  pull_request:
+    paths:
+      - .github/workflows/build-tiles.yml
+      - ci/build-areas.toml
+      - ci/compat.toml
+      - ci/plan_build.py
+      - ci/sources_build.py
+      - ci/build_chunk.py
+      - ci/world_stage.py
+      - ci/verify_world.py
+      - tools/cdn/upload.sh
+      - tools/cdn/switch_head.sh
+      - src/omniabus_importer/world_index.py
+      - src/omniabus_importer/world_publish.py
+      - src/omniabus_importer/build_plan.py
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pull-request dry runs cancel older ones; dispatched and weekly builds run side by side (only
+  # their publish jobs queue, in cdn-publish-omniabus-cdn).
+  group: ${{ github.event_name == 'pull_request' && format('build-tiles-pr-{0}', github.ref) || format('build-tiles-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GDAL_HTTP_USERAGENT: omniabus-importer-ci (+https://github.com/OmniaBus/importer)
+  CDN_BASE: https://cdn.omniabus.org/
+
+jobs:
+  plan:
+    # Dispatches only from main; pull requests plan one tile and never reach publish.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      chunks: ${{ steps.plan.outputs.chunks }}
+      tiles: ${{ steps.plan.outputs.tiles }}
+      first: ${{ steps.plan.outputs.first }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          AREAS: ${{ inputs.areas }}
+          RANGE: ${{ inputs.range }}
+          LINE: ${{ inputs.line }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set --
+          case "$EVENT" in
+          schedule) set -- --weekly ;;
+          # One tile of Linz, planned as a first publish into an empty bucket.
+          pull_request) set -- --range 14/8842/5674 --live "" ;;
+          *)
+            [ -z "$AREAS" ] || set -- "$@" --areas "$AREAS"
+            [ -z "$RANGE" ] || set -- "$@" --range "$RANGE"
+            [ -z "$LINE" ] || set -- "$@" --line "$LINE"
+            [ "$FORCE" != true ] || set -- "$@" --force
+            ;;
+          esac
+          version=$(python -c 'import omniabus_importer as m; print(m.__version__)')
+          python ci/plan_build.py --out plan "$@" --importer "$version+${GITHUB_SHA::7}" \
+            --build-id "b$(date -u +%Y%m%d)-$(printf %04d "$GITHUB_RUN_NUMBER")" --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: plan
+          path: plan/plan.json
+          retention-days: 7
+
+  sources:
+    needs: plan
+    if: needs.plan.outputs.chunks != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: plan
+          path: plan
+      - name: Download the extracts and geoids once
+        run: python ci/sources_build.py --plan plan/plan.json --out sources
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: sources
+          path: sources/
+          retention-days: 7
+      # Small separate artifact: the publish job needs only the inputs record.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: inputs
+          path: sources/inputs.json
+          retention-days: 7
+
+  build:
+    needs: [plan, sources]
+    runs-on: ubuntu-24.04
+    # 60 s per tile budgeted on 4 vCPUs, ≤ 120 tiles per chunk (~2 h), a factor of 3 below the 6 h limit.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      # Weekly runs leave most of the organisation's job slots to CI and dispatches.
+      max-parallel: ${{ github.event_name == 'schedule' && 5 || 14 }}
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: plan
+          path: plan
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: sources
+          path: sources
+      - name: Build chunk ${{ matrix.chunk }} (${{ matrix.count }} tiles, area ${{ matrix.area }})
+        env:
+          CHUNK: ${{ matrix.chunk }}
+        run: python ci/build_chunk.py --plan plan/plan.json --sources sources --chunk "$CHUNK" --out "region/$CHUNK"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: tiles-${{ matrix.chunk }}
+          path: region/
+          retention-days: 7
+
+  simulate:
+    needs: [plan, sources, build]
+    # Also after failed chunks: the successful ones are published.
+    if: always() && needs.plan.outputs.chunks != '0' && needs.sources.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # A local directory as the "bucket": the same scripts, no credentials, nothing leaves the runner.
+      RCLONE_CONFIG_CDN_TYPE: local
+      BUCKET: cdn:${{ github.workspace }}/bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install rclone
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          pattern: tiles-*
+          path: regions
+          merge-multiple: true
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: inputs
+          path: inputs
+      - name: Publish into the local bucket (same steps as publish, as a first publish)
+        run: |
+          mkdir -p bucket
+          python -I ci/world_stage.py build --live bucket --region regions/* --build-id b00000000-sim \
+            --importer "sim+${GITHUB_SHA::7}" --inputs inputs/inputs.json --first --out out
+          python -I ci/world_stage.py check-live --live bucket --plan out/plan.json
+          tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+          tools/cdn/upload.sh check out/head.objects "$BUCKET"
+          tools/cdn/switch_head.sh out/head "$BUCKET" index
+          # Re-running resumes: a second content upload must change nothing.
+          tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Walk head -> index -> parts like the game and check every hash
+        run: python -I ci/verify_world.py bucket --generation 1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: plan
+          path: plan
+      - name: Summary
+        env:
+          TILES: ${{ needs.plan.outputs.tiles }}
+          CHUNKS: ${{ needs.plan.outputs.chunks }}
+        run: |
+          {
+            echo "### Tile build (simulated): $TILES tiles in $CHUNKS chunks"
+            echo
+            python3 -I ci/failed_chunks.py plan/plan.json regions
+            echo
+            echo '```'
+            cat out/plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [plan, sources, build, simulate]
+    if: >-
+      always() && needs.simulate.result == 'success' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: publish
+    concurrency:
+      group: cdn-publish-omniabus-cdn
+      cancel-in-progress: false
+    # The credentials are set only on the steps that run rclone; this job installs no Python
+    # packages (ci/world_stage.py and ci/verify_world.py use the standard library only).
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      # The bucket exists already; a bucket-scoped token may not create it (mod-index#4).
+      RCLONE_CONFIG_CDN_NO_CHECK_BUCKET: "true"
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+      FIRST: ${{ inputs.first }}
+    steps:
+      # Only names are printed, never values.
+      - name: CDN configuration
+        id: cdn
+        env:
+          HAS_PROVIDER: ${{ vars.CDN_PROVIDER != '' }}
+          HAS_ENDPOINT: ${{ vars.CDN_ENDPOINT != '' }}
+          HAS_BUCKET: ${{ vars.CDN_BUCKET != '' }}
+          HAS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.CDN_SECRET_ACCESS_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_PROVIDER" = true ] || missing+=("variable CDN_PROVIDER")
+          [ "$HAS_ENDPOINT" = true ] || missing+=("variable CDN_ENDPOINT")
+          [ "$HAS_BUCKET" = true ] || missing+=("variable CDN_BUCKET")
+          [ "$HAS_KEY_ID" = true ] || missing+=("secret CDN_ACCESS_KEY_ID")
+          [ "$HAS_SECRET" = true ] || missing+=("secret CDN_SECRET_ACCESS_KEY")
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice title=CDN not configured, dry run::Environment 'publish' has none of the CDN variables and secrets; nothing is uploaded (simulate already checked the build). Setup: tools/cdn/README.md."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            printf -v list '%s, ' "${missing[@]}"
+            echo "::error title=CDN partly configured::Environment 'publish' lacks ${list%, }. Set all five or none (tools/cdn/README.md)."
+            exit 1
+          else
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          python-version: "3.14"  # compression.zstd in the standard library
+      - name: Install rclone
+        if: steps.cdn.outputs.live == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          pattern: tiles-*
+          path: regions
+          merge-multiple: true
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          name: inputs
+          path: inputs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          name: plan
+          path: plan
+      - name: Stage the merge against the live index
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          build=$(python -I -c 'import json; print(json.load(open("plan/plan.json"))["build_id"])')
+          importer=$(python -I -c 'import json; print(json.load(open("plan/plan.json"))["importer"])')
+          set --
+          [ "$FIRST" != true ] || set -- --first
+          python -I ci/world_stage.py build --live "$CDN_BASE" --region regions/* --build-id "$build" \
+            --importer "$importer" --inputs inputs/inputs.json "$@" --out out
+      - name: Upload the objects (immutable, idempotent)
+        if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object the new head names is present
+        if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh check out/head.objects "$BUCKET"
+      - name: Upload the head, then switch latest/index-1.json (last)
+        if: steps.cdn.outputs.live == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: |
+          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json
+          tools/cdn/switch_head.sh out/head "$BUCKET" index
+      - name: Verify https://cdn.omniabus.org/ like the game
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          gen=$(python -I -c 'import json; print(json.load(open("out/plan.json"))["generation"])')
+          python -I ci/verify_world.py "$CDN_BASE" --generation "$gen"
+      - name: Summary
+        if: steps.cdn.outputs.live == 'true'
+        run: |
+          {
+            echo "### Tile build published"
+            echo
+            python3 -I ci/failed_chunks.py plan/plan.json regions
+            echo
+            echo '```'
+            cat out/plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

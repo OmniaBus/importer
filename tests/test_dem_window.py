@@ -136,3 +136,15 @@ def test_cli_dem_window_errors(town, flat_dem, tmp_path, capsys):
     assert main(["dem-window", "--pbf", town, "--ref", "99", "--max-tiles", "1", "--src", flat_dem,
                  "--out", str(tmp_path / "c.tif")]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_cli_dem_window_for_tiles(flat_dem, tmp_path, capsys):
+    from omniabus_importer.grid import tiles_covering
+    from conftest import LAT0, LON0
+    tiles = [str(t) for t in tiles_covering((LON0 - 0.001, LAT0 - 0.001, LON0 + 0.001, LAT0 + 0.001), 17)]
+    out = tmp_path / "t.tif"
+    assert main(["dem-window", "--tile", *tiles, "--src", flat_dem, "--out", str(out)]) == 0 and out.is_file()
+    assert f"for {len(tiles)} tiles" in capsys.readouterr().out
+    assert main(["dem-window", "--src", flat_dem, "--out", str(out)]) == 2
+    assert main(["dem-window", "--tile", "14/1", "--src", flat_dem, "--out", str(out)]) == 2
+    assert "error:" in capsys.readouterr().err

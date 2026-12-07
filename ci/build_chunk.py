@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Build job of build-tiles.yml (ADR 0019 §3.2): build one chunk of tiles.
+
+    python3 ci/build_chunk.py --plan PLAN.json --sources DIR --chunk c000 --out REGION
+
+For the chunk: cut its bbox (+ 2 km) out of every extract its area uses and merge the cuts,
+cut the DEM window of its tiles, build them (`omniabus-import build-tiles`) into a region dir,
+and put the cut extract (published as the build's ODbL source) and `chunk.json` (chunk id,
+countries, source files) beside the manifest.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import osmium
+
+from omniabus_importer.cli import main as importer
+
+
+def run(*argv: str) -> None:
+    print("+ omniabus-import " + " ".join(argv[:12]) + (" …" if len(argv) > 12 else ""), file=sys.stderr)
+    rc = importer(list(argv))
+    if rc != 0:
+        raise SystemExit(f"error: omniabus-import {argv[0]} failed ({rc})")
+
+
+def merge_pbfs(inputs: list[Path], out: Path) -> None:
+    """Merge extracts of the same snapshot (sorted by type and id; duplicates are written once)."""
+    reader = osmium.MergeInputReader()
+    for p in inputs:
+        reader.add_file(str(p))
+    with osmium.SimpleWriter(str(out), overwrite=True) as w:
+        class _Write:
+            def node(self, n):
+                w.add_node(n)
+
+            def way(self, x):
+                w.add_way(x)
+
+            def relation(self, r):
+                w.add_relation(r)
+        reader.apply(_Write(), simplify=True)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--sources", required=True, help="the sources job's directory")
+    ap.add_argument("--chunk", required=True)
+    ap.add_argument("--out", required=True, help="region directory to write")
+    ap.add_argument("--work", default="")
+    a = ap.parse_args(argv)
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    chunk = next((c for c in plan["chunks"] if c["chunk"] == a.chunk), None)
+    if chunk is None:
+        raise SystemExit(f"error: no chunk {a.chunk} in the plan")
+    src = Path(a.sources)
+    files = json.loads((src / "extracts.json").read_text(encoding="utf-8"))
+    inputs = json.loads((src / "inputs.json").read_text(encoding="utf-8"))[chunk["area"]]
+    work = Path(a.work or Path(a.out).parent / f"work-{a.chunk}")
+    work.mkdir(parents=True, exist_ok=True)
+    tiles = chunk["tiles"].split()
+
+    cuts = []
+    for n, url in enumerate(chunk["osm"].split()):
+        cut = work / f"cut-{n}.osm.pbf"
+        run("extract", "--pbf", str(src / files[url]), "--out", str(cut), "--bbox", *chunk["bbox"].split())
+        cuts.append(cut)
+    snapshots = sorted({o["snapshot"] for o in inputs["osm"]})
+    name = f"{chunk['area']}-{a.chunk}-{snapshots[-1]}.osm.pbf"
+    pbf = work / name
+    if len(cuts) == 1:
+        cuts[0].replace(pbf)
+    else:
+        merge_pbfs(cuts, pbf)
+    dem = work / "dem.tif"
+    run("dem-window", "--tile", *tiles, "--src", *chunk["dem"].split(), "--out", str(dem))
+    out = Path(a.out)
+    run("build-tiles", "--pbf", str(pbf), "--dem", str(dem), "--geoid", str(src / files[chunk["geoid"]]),
+        "--id", chunk["area"], "--name", plan.get("area_names", {}).get(chunk["area"], chunk["area"]),
+        "--out", str(out), "--tile", *tiles)
+    shutil.copyfile(pbf, out / name)
+    (out / "chunk.json").write_text(json.dumps({"chunk": a.chunk, "area": chunk["area"], "cc": chunk["cc"].split(),
+                                                "sources": [name]}, indent=1, sort_keys=True) + "\n")
+    print(f"chunk {a.chunk}: {len(tiles)} tiles -> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
