@@ -77,7 +77,8 @@ in their publish job, which uses the standard library only (`ci/world_stage.py`,
   until the importer's code changes. Each run attempt publishes under its own build id
   (`…-a<attempt>`), so "Re-run failed jobs" with a different set of chunks never collides with
   the immutable sources of the first attempt. Retired tiles stay retired in area and weekly
-  runs; a range or line (or `force`) builds them again.
+  runs; a range or line (or `force`) builds them again. A first publish (`first`) that already
+switched cannot be re-run: dispatch a new run without `first` for the chunks that failed.
 - **`publish-catalogue.yml`** — Mondays 03:00 UTC and on dispatch (`force`, `publish`): builds
   the catalogue and the overview from `ci/catalogue.toml`, simulates on the fixture's bootstrap
   head, publishes a head with the new `catalogue` + `overview` and the live `tiles`. Nothing is
@@ -125,9 +126,10 @@ publish code:
 
 ## Garbage collection (ADR 0016 §3, ADR 0019 §1.3)
 
-`tools/cdn/omnia_cdn.py gc-plan` treats every `heads/1/*.json` index head that was live within
-the last 90 days (the next generation's head is younger than that), the newest one and the
-pinned live one as roots. Each root keeps everything it names: run
+`tools/cdn/omnia_cdn.py gc-plan` treats the pinned live index head and every older one that was
+live within the last 90 days (the next generation's newest head is younger than that) as roots.
+Unpinned heads at or above the live generation never went live (a failed switch); they are no
+roots, and only the 7-day grace period protects a publish in progress. Each root keeps everything it names: run
 `omniabus-import world-objects https://cdn.omniabus.org/ --head heads/1/<sha>.json >
 <dir>/<sha>.objects` per head and pass `--world-objects <dir>`; lines ending in `/` are build
 source prefixes that keep everything under them. Pin the head `latest/index-1.json` names

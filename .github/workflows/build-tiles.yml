@@ -122,10 +122,13 @@ jobs:
             [ "$FORCE" != true ] || set -- "$@" --force
             ;;
           esac
-          # The importer id changes with the importer's code only (the tree hash of src/), not with
-          # every commit to main, so the weekly run skips tiles whose sources did not change.
+          # The importer id changes only with what builds the tiles (src/, the chunk script and the
+          # declared dependencies), not with every commit to main, so the weekly run skips tiles
+          # whose sources did not change. Dependency versions are not pinned: a new release of one
+          # does not change the id (rebuild with force after a known-relevant upgrade).
           version=$(python -c 'import omniabus_importer as m; print(m.__version__)')
-          python ci/plan_build.py --out plan "$@" --importer "$version+src.$(git rev-parse --short=10 HEAD:src)" \
+          code=$(git ls-tree HEAD src ci/build_chunk.py pyproject.toml | sha256sum | cut -c1-10)
+          python ci/plan_build.py --out plan "$@" --importer "$version+code.$code" \
             --build-id "b$(date -u +%Y%m%d)-$(printf %04d "$GITHUB_RUN_NUMBER")" --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
@@ -137,7 +140,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.chunks != '0'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180  # verify reads every new object (16 parallel requests)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -271,7 +274,7 @@ jobs:
       !cancelled() && needs.simulate.result == 'success' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180  # upload + verify of every new object (16 parallel requests)
     environment: publish
     concurrency:
       group: cdn-publish-omniabus-cdn

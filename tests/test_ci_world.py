@@ -343,3 +343,11 @@ def test_verify_only_new(tmp_path, capsys):
     v = check()  # not staged by this publish: only its presence counts (upload.sh check)
     assert v.returncode == 0, v.stderr
 
+
+
+def test_workflow_timeouts():
+    """The long timeout belongs to the publish job (upload + verify), not to sources."""
+    import re
+    text = (ROOT / ".github/workflows/build-tiles.yml").read_text()
+    jobs = dict(re.findall(r"\n  ([a-z]+):\n(?:    .*\n)*?    timeout-minutes: (\d+)", text))
+    assert jobs == {"plan": "30", "sources": "60", "build": "300", "simulate": "30", "publish": "180"}

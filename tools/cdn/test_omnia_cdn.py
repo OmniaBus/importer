@@ -621,6 +621,12 @@ class WorldGcTests(unittest.TestCase):
         plan = oc.gc_plan(listing, heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
         self.assertNotIn("index/1/i3.tiles.json.zst", plan)
 
+    def test_several_pins_take_the_highest_generation(self):
+        plan = oc.gc_plan(self.listing(), self.heads, self.objects, NOW, 90, 7, max_fraction=1,
+                          pinned={"heads/1/g2.json", "heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+        self.assertNotIn("index/1/i2.tiles.json.zst", plan)
+
     def test_world_heads_need_their_objects_lists(self):
         objects = dict(self.objects)
         del objects["heads/1/g2.json"]

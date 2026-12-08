@@ -425,9 +425,11 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
       first head of a higher release generated — inside the retention window; it keeps itself,
       its release index and everything in its objects list (`objects[<release index sha>]`,
       from `releases/<major>/<sha>.objects`);
-    - an index-1 head (omniabus-world-head) is retained if it is pinned (latest/index-1.json),
-      is the newest generation, or was live within the retention window (the next generation's
-      head was generated inside it); it keeps itself and everything it names transitively
+    - an index-1 head (omniabus-world-head) is retained if it is pinned (latest/index-1.json,
+      required), or is below the live generation and was live within the retention window (the
+      next generation's newest head was generated inside it). Unpinned heads at or above the
+      live generation never went live (a failed switch) and are not roots; only the grace
+      period protects a publish in progress. A retained head keeps itself and everything it names transitively
       (`objects[<head key>]`, from `omniabus-import world-objects`): keys, and prefixes ending
       in "/" (build sources) that keep everything under them.
     Objects younger than the grace period are kept (an upload in progress has no
@@ -455,7 +457,10 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
     # below it was replaced when the next generation went live; an orphan of that generation was
     # staged before the publish that succeeded (check-live forbids staging on a stale pointer),
     # so the next generation's newest head marks the switch.
-    live_gen = {heads[k]["major"]: heads[k]["generation"] for k in pinned if is_world(heads[k])}
+    live_gen: dict[int, int] = {}
+    for k in pinned:  # several pins of one major (e.g. a pointer read twice): the highest is live
+        if is_world(heads[k]):
+            live_gen[heads[k]["major"]] = max(live_gen.get(heads[k]["major"], 0), heads[k]["generation"])
 
     def superseded_at(head: dict) -> _dt.datetime | None:
         if is_world(head):

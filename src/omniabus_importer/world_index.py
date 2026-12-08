@@ -672,8 +672,11 @@ def verify(read: Reader, *, generation: int | None = None, only: set[str] | None
     w = walk(read, head)
     todo = [(key, r) for key, r in sorted(w.objects.items()) if r is not None and (only is None or key in only)]
     # Parallel GETs: a publish may name tens of thousands of new parts.
+    def check(kr) -> None:
+        get(read, *kr)  # returns nothing: map() holds results in order, the bytes must not pile up
+
     with ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as pool:
-        for _ in pool.map(lambda kr: get(read, *kr), todo):
+        for _ in pool.map(check, todo):
             pass
     checked = len(todo)
     attribution = json_of(read(attribution_key(head["attribution"]["sha256"])), "attribution")

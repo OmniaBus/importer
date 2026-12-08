@@ -154,7 +154,8 @@ def prepare_build(read: wi.Reader, regions: list[Region], *, build_id: str, comp
     if live.head is None and not first:
         raise PublishError(f"no live head at {wi.HEAD_KEY}; pass first only for the very first publish")
     if live.head is not None and first:
-        raise PublishError(f"a head is live (generation {live.generation}); first is only for the very first publish")
+        raise PublishError(f"a head is live (generation {live.generation}); first is only for the very first publish "
+                           "(re-running a first publish that already switched: dispatch a new run without first)")
     files: dict[str, Path | bytes] = {}
     built: dict[str, dict] = {}
     texts = _live_attribution(read, live)
