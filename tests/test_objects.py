@@ -438,6 +438,14 @@ def test_tagged_direction_is_the_entering_traffic():
                                             "sign.prohibition.speed_limit"]
     speed, = [s for s in signs if s.cls == "sign.prohibition.speed_limit"]
     assert facing(speed.heading) @ np.array([-1.0, 0.0]) > 0.99  # faces the entering (eastbound) traffic
+    # Untagged: the buildings tell which way leaves; that side, too, sees the end sign only.
+    signs = place_signs(lines, build_junctions(lines, set(), set()), [""],
+                        [(5, np.array([0.0, 0.0]), {"traffic_sign": "city_limit;AT:52.10a[30]", "name": "Reutte"})],
+                        None, town_east())
+    assert sorted(s.cls for s in signs) == ["sign.info.city_limit", "sign.info.city_limit_end",
+                                            "sign.prohibition.speed_limit"]
+    speed, = [s for s in signs if s.cls == "sign.prohibition.speed_limit"]
+    assert facing(speed.heading) @ np.array([-1.0, 0.0]) > 0.99  # with the town sign, for the entering traffic
     # The end sign's own code is an end sign whatever the buildings say.
     assert {s.cls for s in _city({"traffic_sign": "AT:53.17b", "name": "Linz"})} == {"sign.info.city_limit_end"}
 
@@ -613,6 +621,23 @@ def test_stop_position_joins_its_unnamed_platform():
     pole, = [p for p in placed if p.cls == "bus_stop.pole"]
     assert (pole.x, pole.z) == (12.0, 7.0) and pole.params["stop"] == I64(5) and pole.params["name"] == "Langfeldstraße"
     assert len([p for p in placed if p.cls == "bus_stop.shelter"]) == 1
+
+
+def test_a_far_platform_from_a_mis_paired_relation_does_not_take_the_stop():
+    # The route relation pairs stop 5 with the previous stop's platform 400 m away: stop 5 keeps a
+    # pole of its own; the platform serves only its own stop 1.
+    lines = [line([10, 11], [[-600, 0], [600, 0]], "secondary")]
+    osm = OsmFurniture()
+    osm.stops = [_stop("n", 6, -400, 7, 2, name="Alpha", public_transport="platform"),
+                 _stop("n", 1, -400, 1.5, 4, name="Alpha", public_transport="stop_position"),
+                 _stop("n", 5, 0, 1.5, 4, name="Beta", public_transport="stop_position")]
+    osm.platform_of = {1: ("n", 6), 5: ("n", 6)}
+    east = np.array([1.0, 0.0])
+    placed = place_furniture(lines, osm, {1: ("Alpha", np.array([-400.0, 1.5]), east),
+                                          5: ("Beta", np.array([0.0, 1.5]), east)}, lambda tags: "bus_stop.pole")
+    poles = sorted((p for p in placed if p.cls == "bus_stop.pole"), key=lambda p: p.x)
+    assert [p.params["stop"].value for p in poles] == [1, 5]
+    assert "stops" not in poles[0].params and abs(poles[1].x) < 5
 
 
 def test_route_stops_without_a_platform_share_a_pole_per_side():

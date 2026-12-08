@@ -308,10 +308,11 @@ def merge_stops(elements: list[StopElement], side_of=None, same_side=None,
             if any(x[1] != es[1] for x in known):
                 continue  # across the road
             plats = [o for o in s.elements if o.rank != POSITION_RANK]
-            if same_side is not None and e.rank != POSITION_RANK and plats:
+            # Only the same-named merge beyond MERGE_NEAR asks which side (it is the costly test).
+            if same_side is not None and e.rank != POSITION_RANK and plats and same and MERGE_NEAR < d <= MERGE_DIST:
                 o = min(plats, key=lambda o: (float(np.linalg.norm(o.xz - e.xz)), o.osm_id))
                 side = same_side(e.xz, o.xz)
-                if side is False and d > MERGE_NEAR:  # very close at a corner: still one stop
+                if side is False:  # (very close at a corner it is one stop whatever the roads)
                     continue
                 if side:
                     known = known or [side]
@@ -434,7 +435,9 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
         s = None
         for key in (osm.platform_of.get(sid), ("n", sid)):
             c = by_element.get(key) if key else None
-            if c is not None and c.best.rank != POSITION_RANK:
+            # A relation's platform far away is a mis-pairing (e.g. the previous stop's platform).
+            if c is not None and c.best.rank != POSITION_RANK and \
+                    float(np.linalg.norm(c.best.xz - xz)) <= LINK_DIST:
                 s = c
                 break
         if s is None:

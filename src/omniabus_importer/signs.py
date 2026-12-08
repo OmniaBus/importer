@@ -298,6 +298,7 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
         for p, facing, surface, entering, city_only in spots:
             if city and entering is None:
                 entering = _entering(p, -facing, _town(places, tags.get("name"), p), buildings)
+            city_only = city_only or city and entering is False  # leaving: the end sign alone
             for stack, (cls, code, val) in enumerate(signs):
                 if city_only and cls != CITY_LIMIT:
                     continue

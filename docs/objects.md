@@ -80,9 +80,8 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   the traffic leaving it `sign.info.city_limit_end` (`AT:53.17b`, the name crossed out; params as
   `city_limit`). Entering is the tagged `direction` (`city_limit=end`: the tagged direction leaves;
   on a lone spot `begin|end` is the sign itself); untagged, the traffic that comes closer to the OSM
-  `place` of the sign's `name` (within 20 km) enters, else the traffic towards more buildings. With a
-  tagged direction the other way of a two-way road gets the end sign only (not the post's other
-  signs).
+  `place` of the sign's `name` (within 20 km) enters, else the traffic towards more buildings. The leaving
+  side gets the end sign only (not the post's other signs).
 - Generated: give way at the minor arms of unsignalised junctions with a priority road (unless a
   priority sign is mapped on the approach), speed limits where the tagged `maxspeed` changes between
   connected roads, one-way / no-entry at the junction ends of one-way streets (not roundabouts,
