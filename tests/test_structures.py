@@ -462,6 +462,18 @@ def test_the_pylon_stands_on_the_deck_over_the_river_not_on_a_longer_ramp_of_the
     assert all(d.structure == st.BEAM for d in decks if d.pts[:, 0].max() <= 200.0 + 1e-6)
 
 
+def test_a_ditch_under_a_side_road_does_not_take_the_pylon_from_the_main_deck():
+    c = st.Clearance()
+    c.add(np.array([[-60.0, 50.0], [-60.0, -50.0]]), np.zeros(2), 0.5, 0.5, 0, water=True)  # 1 m ditch
+    main = _way(1, [1, 2], [[0, 0], [300, 0]], 20.0)
+    side = _way(2, [3, 1], [[-60, -5], [0, 0]], 20.0, half=2.0)  # joins at node 1, over the ditch
+    stub = _way(3, [1, 4], [[0, 0], [-20, 5]], 20.0, half=2.0)  # a third way at node 1: three chains
+    outline = st.Outline(908, Polygon([(-65, -8), (305, -8), (305, 8), (-65, 8)]), {"bridge:structure": "cable-stayed"})
+    decks = st.build_decks([main, side, stub], [outline], c, _flat(0.0))
+    pylons = [(d, u) for d in decks for u in d.supports if u.kind == st.PYLON]
+    assert len(pylons) == 1 and pylons[0][1].x > 50.0, "the pylon stays on the 300 m main deck"
+
+
 def _pylon_legs(u):
     """Footprints of the two legs the game draws for a wide pylon (an H across the deck)."""
     along = np.array([-np.sin(u.heading), -np.cos(u.heading)])  # long axis, as in st._footprint

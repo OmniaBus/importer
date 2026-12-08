@@ -593,10 +593,12 @@ class Clearance:
         return req
 
     def water_crossed(self, pts: np.ndarray, half: float, layer: int) -> float:
-        """Widest waterway (m) below `layer` that a structure along `pts` crosses (0: none)."""
+        """Widest river or canal (m) below `layer` that a structure along `pts` crosses (0: none;
+        streams and ditches, which need less clearance, do not count)."""
         bridge = LineString(np.asarray(pts, float))
         return max((2.0 * u.half for k in self._query(bridge) for u in [self.items[int(k)]]
-                    if u.water and u.layer < layer and _crosses(u.line, bridge, apart=u.half + half)), default=0.0)
+                    if u.water and u.clearance >= CLEARANCE["river"] and u.layer < layer
+                    and _crosses(u.line, bridge, apart=u.half + half)), default=0.0)
 
     def _course(self, k: int) -> LineString:
         """Item k continued through the items at its layer joining its ends (cached)."""
@@ -879,7 +881,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         # Without a road, the longest chain carries the rest (parallel tracks, a footbridge).
         spines = roads or [int(np.argmax(inside_len))]
         # The main deck (pylons, the others' piers) carries the main span: the one over the
-        # widest water, else the longest (an on-ramp on the outline may be longer).
+        # widest river or canal, else the longest (an on-ramp on the outline may be longer).
         water = {k: clearance.water_crossed(cs[k][1], max(w.half for w, _ in cs[k][0]),
                                             max(w.layer for w, _ in cs[k][0])) for k in spines}
         primary = max(spines, key=lambda k: (water[k], inside_len[k]))
