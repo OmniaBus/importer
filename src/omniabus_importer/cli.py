@@ -207,8 +207,8 @@ def main(argv: list[str] | None = None) -> int:
                         "without it the region has no sea (lakes and rivers come from --pbf)")
     p.add_argument("--no-ground", action="store_true",
                    help="leave out the constrained ground part ground.bin (ADR 0018; written for every tile by default)")
-    p.add_argument("--ground-tile", type=_tile_id, action="append", default=[], metavar="Z/X/Y",
-                   help="write ground.bin only for this tile (repeatable; default: every tile)")
+    p.add_argument("--ground-tile", type=_tile_id, nargs="+", action="extend", default=[], metavar="Z/X/Y",
+                   help="write ground.bin only for these tiles (repeatable; default: every tile)")
     p.add_argument("--ground-preview", action="store_true",
                    help="debug: draw the ground tiles' reference ground mesh instead of their road meshes and "
                         "sink their heightfield under it, so a game without ground.bin support shows it")
@@ -224,10 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--geoid", help="geoid undulation raster N (ellipsoidal = DEM height + N)")
     g.add_argument("--geoid-constant", type=float, metavar="METRES", help="constant geoid undulation instead")
-    p.add_argument("--tile", type=_tile_id, action="append", default=[], metavar="Z/X/Y",
-                   help="a tile to build (repeatable)")
-    p.add_argument("--range", type=_tile_range, action="append", default=[], metavar="Z/X0-X1/Y0-Y1",
-                   help="a rectangle of tiles to build, e.g. 14/8838-8847/5670-5678 (repeatable)")
+    p.add_argument("--tile", type=_tile_id, nargs="+", action="extend", default=[], metavar="Z/X/Y",
+                   help="tiles to build (repeatable)")
+    p.add_argument("--range", type=_tile_range, nargs="+", action="extend", default=[], metavar="Z/X0-X1/Y0-Y1",
+                   help="rectangles of tiles to build, e.g. 14/8838-8847/5670-5678 (repeatable)")
     p.add_argument("--out", required=True, help="output directory (manifest.json + <z>/<x>/<y>/<part>.zst)")
     p.add_argument("--id", default="tiles", help="id written into the manifest (default: tiles)")
     p.add_argument("--name", help="name written into the tiles, e.g. 'Linz'")
