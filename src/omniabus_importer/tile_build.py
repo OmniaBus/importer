@@ -1472,7 +1472,7 @@ def _clearance(extras: structures.OsmExtras, path_ways, surf: Surface, over) -> 
             kind = w.tags.get("waterway") if w.tags.get("waterway") in structures.CLEARANCE else "ditch"
             p = structures.densify(w.xz, 10.0)
             clear = structures.NAVIGABLE_CLEARANCE if structures.navigable(w.tags) else structures.CLEARANCE[kind]
-            c.add(p, over(p[:, 0], p[:, 1]), w.half, clear, w.layer, w.nodes)
+            c.add(p, over(p[:, 0], p[:, 1]), w.half, clear, w.layer, w.nodes, water=True)
     for xz, pw, _, _ in path_ways:
         add(xz, pw / 2, "path", 0)
     return c
