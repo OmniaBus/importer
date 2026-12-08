@@ -89,8 +89,8 @@ def _report(stats: dict) -> None:
               f"{stats.get('ground_invalid_faces', 0)} invalid faces (see the tile log lines)", file=sys.stderr)
 
 
-def _tile_range(text: str) -> list[TileId]:
-    """`z/x0-x1/y0-y1` (or single numbers) -> every tile of the rectangle."""
+def _tile_range(text: str) -> tuple[int, int, int, int, int]:
+    """`z/x0-x1/y0-y1` (or single numbers) -> (z, x0, x1, y0, y1), checked against the grid."""
     try:
         z, xs, ys = text.split("/")
         x0, _, x1 = xs.partition("-")
@@ -99,7 +99,8 @@ def _tile_range(text: str) -> list[TileId]:
         x1, y1 = int(x1 or x0), int(y1 or y0)
         if x1 < x0 or y1 < y0 or (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_RANGE_TILES:
             raise ValueError
-        return [TileId(z, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+        TileId(z, x0, y0), TileId(z, x1, y1)  # inside the grid
+        return z, x0, x1, y0, y1
     except ValueError:
         raise argparse.ArgumentTypeError(f"tile range must be z/x0-x1/y0-y1 inside the grid with at most "
                                          f"{MAX_RANGE_TILES} tiles, got {text!r}") from None
@@ -109,7 +110,12 @@ def _cmd_build_tiles(args: argparse.Namespace) -> int:
     if not 0.0 <= args.min_dem_coverage <= 1.0:
         print("error: --min-dem-coverage must be within 0..1", file=sys.stderr)
         return 2
-    tiles = sorted(set(args.tile) | {t for r in args.range for t in r})
+    area = len(args.tile) + sum((x1 - x0 + 1) * (y1 - y0 + 1) for _, x0, x1, y0, y1 in args.range)
+    if area > args.max_tiles:  # before any range is expanded
+        print(f"error: {area} tiles given, more than --max-tiles {args.max_tiles}", file=sys.stderr)
+        return 2
+    tiles = sorted(set(args.tile) | {TileId(z, x, y) for z, x0, x1, y0, y1 in args.range
+                                     for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)})
     if not tiles:
         print("error: give --tile or --range", file=sys.stderr)
         return 2

@@ -35,6 +35,10 @@ def _transit_town(osm):
     osm.relation(601, [("w", 100, ""), ("w", 101, ""), ("w", 104, ""), ("w", 103, "")], type="route",
                  route="trolleybus", ref="O")
     osm.relation(602, [("w", 100, "")], type="route", route="hiking", ref="H")
+    for i, dx in enumerate((-300, -100, 100, 300)):  # a tram on its own track 60 m south of the road
+        osm.node(70 + i, dx, -60)
+    osm.way(130, [70, 71, 72, 73], railway="tram")
+    osm.relation(603, [("w", 130, "")], type="route", route="tram", ref="S")
     return osm
 
 
@@ -50,7 +54,7 @@ def _build(pbf, dem, tiles, out):
 
 def test_routes_in_bbox_reads_every_transit_relation(transit_town):
     routes = {r.relation_id: r for r in routes_in_bbox(transit_town, BOX)}
-    assert sorted(routes) == [500, 600, 601]  # bus, tram, trolleybus; not the hiking route
+    assert sorted(routes) == [500, 600, 601]  # not the hiking route, not tram S (60 m south of BOX)
     tram = routes[600]
     assert tram.gaps == 0 and tram.breaks == [] and tram.point_ways[0] == 101  # 101 first, reversed to meet 100
     assert [(s.osm_type, s.osm_id, s.role) for s in tram.stops] == [("n", 20, "platform"), ("w", 120, "platform")]
@@ -92,7 +96,7 @@ def test_route_pieces_and_stops_of_every_relation(transit_town, flat_dem, tmp_pa
     assert m["lines"] == [] and "spawn" in m and m["format_version"] == "0.9"
     metas = {k: read_meta(tmp_path / "t", k) for k in m["tiles"]}
     pieces = [r for meta in metas.values() for r in meta["routes"]]
-    assert {r["osm_relation"] for r in pieces} == {500, 600, 601}
+    assert {r["osm_relation"] for r in pieces} == {500, 600, 601, 603}
     for r in pieces:
         assert set(r) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
         assert len(r["points"]) == len(r["lane_offsets"]) >= 2
@@ -151,3 +155,22 @@ def test_a_frame_cell_edge_is_not_shared_but_the_route_continues(transit_town, f
     for rel, e in east:
         d = starts[rel] - e
         assert np.hypot(d[0], d[2]) < 2e-3 and abs(d[1]) < 0.05, (rel, d)
+
+
+
+@pytest.mark.parametrize("rel", [500, 603])  # a road line, and a tram on its own track (rail bed)
+def test_split_points_lie_in_line_with_the_route(transit_town, flat_dem, tmp_path, rel):
+    """A split point takes the decided line's height on the same reference as the other points:
+    no bump at a tile edge, and the two pieces meet."""
+    tiles = tiles_covering(BOX, Z)
+    m = _build(transit_town, flat_dem, tiles, tmp_path / "t")
+    metas = {k: read_meta(tmp_path / "t", k) for k in m["tiles"]}
+    keys = sorted((k for k, meta in metas.items() if any(r["osm_relation"] == rel for r in meta["routes"])),
+                  key=lambda k: TileId.parse(k).x)
+    west, east = (keys[0], keys[-1]) if rel == 500 else (keys[-1], keys[0])  # 603 runs west -> east too
+    chain = stitch(metas, rel, keys[0])
+    assert len(chain) == len(keys) >= 2 and max(c["gap"] for c in chain) < 2e-3
+    for a, b in zip(chain, chain[1:]):
+        p, q, r = a["points"][-2], a["points"][-1], b["points"][1]
+        t = np.hypot(*(q - p)[[0, 2]]) / np.hypot(*(r - p)[[0, 2]])
+        assert abs(q[1] - (p[1] + t * (r[1] - p[1]))) < 0.03, (a["tile"], b["tile"], q, p, r)

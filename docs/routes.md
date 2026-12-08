@@ -22,17 +22,18 @@ tile:
 
 - `points`: the relation's ways chained end to end (as the line catalogue chains them: a reversed
   first way and roundabouts are handled), in the tile frame (`enu-v1`, Godot axes), metres,
-  rounded to 1 mm. Each point lies on the road surface (the carved terrain under the road plus
-  `ROAD_LIFT`). On a bridge or in a tunnel it lies at the way's decided level.
+  rounded to 1 mm. Heights as in 0.8: the terrain carved under the road plus `ROAD_LIFT`, that is
+  `GROUND_BELOW_ROAD` (0.15 m) below the decided road surface. On a bridge or in a tunnel the
+  points lie at the way's decided level; on a tram's own track, at the rail top.
 - `lane_offsets` (one per point): the centre of the rightmost lane, metres right of the line,
   for the segment starting at that point. The bus drives `points` shifted right by it.
 - `seq`: the relation's separate passes through this tile, numbered from 0 in the relation's way
   order. It is local to the tile. 0.8 had `piece`, a region-wide index; 0.9 drops it.
 - **Edges.** A piece that leaves the tile ends exactly on the tile edge: a meridian or parallel
   of the Web-Mercator grid. The crossing is found in WGS84 by linear interpolation between the two
-  OSM nodes, so it depends only on those nodes. Its height is the decided centre-line height of
-  the way there: the road network profile (`PROFILE_SNAP`), else for a tram on its own track
-  the rail top of its tracks (`RAIL_SNAP`). Both tiles place that geodetic point in their own
+  OSM nodes, so it depends only on those nodes. Its height comes from the decided line of the
+  way there, on the same reference as the other points: the road network profile
+  (`PROFILE_SNAP`), or the rail top of a tram's tracks (`RAIL_SNAP`). Both tiles place that geodetic point in their own
   frame, so the two ends are the same point to 1 mm (output rounding). A way that is neither a
   road nor a track falls back to each tile's own road surface: horizontally the same, vertically
   only as close as the two heightfields (a few cm). A piece shorter than 0.05 m that only clips a

@@ -73,7 +73,7 @@ from .osm_routes import Route, routes_in_bbox
 from . import route_pieces as route_pieces_mod
 from .path_clip import clip_path, drivable_surface, overlap_area
 from .profile_solve import apply_planes, fade_along, junction_specs, planar_cap
-from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve
+from .road_network import FLAT_MARGIN, GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
@@ -1217,8 +1217,8 @@ def _profile_height(q: np.ndarray, ways: list[int], centre_profiles) -> float | 
     return None if best is None else best[1]
 
 
-def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre_profiles, struct_ways, to_w,
-                  surf: Surface, h_ref: float) -> np.ndarray:
+def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre_profiles, struct_ways, rail_ways,
+                  to_w, surf: Surface, h_ref: float) -> np.ndarray:
     """Tile-frame points of one route piece on the road surface (on a bridge or in a tunnel at the
     way's decided level). Inner points go through the working frame like the roads. A split point
     on a tile edge is placed from its lon/lat along the ellipsoid normal of this tile, at the height
@@ -1234,6 +1234,10 @@ def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre
             sp = centre_profiles[point_ways[i]][0]
             y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
             p[m] = apply(t.from_w, np.array([[q[0], y, q[2]]]))[0]
+        elif i < len(point_ways) and point_ways[i] in rail_ways:
+            y = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
+            if y is not None:
+                p[m] = apply(t.from_w, np.array([[pw[m, 0], y, pw[m, 2]]]))[0]
     for m in [k for k, edge in ((0, piece.edge_start), (len(p) - 1, piece.edge_end)) if edge]:
         i = src[m]
         y_w = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
@@ -1294,7 +1298,14 @@ def build_tiles(cfg: RegionConfig, out_dir: str, progress: Progress | None = Non
     same directory as `build_region`, with no `lines` and the spawn point (if any) on the first
     transit relation with a stop in the tiles. A tile's route pieces and stops do not depend on
     which other tiles are built with it (route_pieces.py)."""
-    return _build_dir(cfg, [], out_dir, progress, plan=decision_plan(cfg.tiles))
+    plan = decision_plan(cfg.tiles)
+    decided = sum(len(d) for d, _, _ in plan)
+    limit = max(4 * cfg.max_tiles, max(len(d) for d, _, _ in plan))  # one cell is always allowed
+    if decided > limit:
+        raise RegionError(f"the tiles lie in {len(plan)} frame cells, which means deciding {decided} tiles "
+                          f"(more than {limit}: 4 x max_tiles, at least one cell); build them in chunks "
+                          f"along the z{plan[0][1].z} cells")
+    return _build_dir(cfg, [], out_dir, progress, plan=plan)
 
 
 def frame_cell(tile: TileId) -> TileId:
@@ -1372,12 +1383,6 @@ def _build_dir(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: P
         if plan is None:
             manifest, stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
         else:
-            decided = sum(len(d) for d, _, _ in plan)
-            limit = max(4 * cfg.max_tiles, max(len(d) for d, _, _ in plan))  # one cell is always allowed
-            if decided > limit:
-                raise RegionError(f"the tiles lie in {len(plan)} frame cells, which means deciding {decided} tiles "
-                                  f"(more than {limit}: 4 x max_tiles, at least one cell); build them in chunks "
-                                  f"along the z{plan[0][1].z} cells")
             manifest, stats = None, {}
             for decide, cell, write in plan:
                 say(f"cell {cell}: {len(write)} tiles to write, {len(decide) - len(write)} margin tiles")
@@ -2015,13 +2020,17 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     stop_w = {k: (name, p, o) for k, (name, p, o, role) in stop_all.items() if role == "stop" and k > 0}
     route_pieces: dict[int, list[dict]] = {i: [] for i in range(len(tiles))}
     tile_index = {t.id: i for i, t in enumerate(tiles)}
-    # Decided heights for the split points: road centre lines; ways off the road network (a tram
-    # on its own track) take their tracks' rail top.
+    # Decided heights for the split points, on the same reference as the inner points: road centre
+    # lines less GROUND_BELOW_ROAD (= the carved ground + ROAD_LIFT of `_Tile.on_road`); bridges and
+    # tunnels at their decided level. A way off the road network (a tram on its own track) takes
+    # the rail top of its tracks at every point (`rail_ways`).
     centre_profiles: dict[int, list] = {}
     for tr in rail_plan.tracks:
         if tr.y is not None:
             centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, tr.y, RAIL_SNAP))
-    centre_profiles.update({nw.way_id: [(pts, ys, PROFILE_SNAP)] for nw, _, pts, ys in profiles})
+    rail_ways = set(centre_profiles) - {nw.way_id for nw, _, _, _ in profiles}
+    centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if nw.bridge or nw.tunnel else GROUND_BELOW_ROAD),
+                                         PROFILE_SNAP)] for nw, _, pts, ys in profiles})
     struct_ways = {nw.way_id for nw, _, _, _ in profiles if nw.bridge or nw.tunnel}
     pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
     for r in transit:
@@ -2034,7 +2043,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 if o is None or tiles[o].terrain is None:
                     continue  # not written by this build
                 src = [chain.start + i for i in piece.src]
-                pt = _route_points(tiles[o], piece, src, r.point_ways, centre_profiles, struct_ways, to_w, surf, h_ref)
+                pt = _route_points(tiles[o], piece, src, r.point_ways, centre_profiles, struct_ways, rail_ways, to_w,
+                                   surf, h_ref)
                 seq = seqs.get(o, 0)
                 seqs[o] = seq + 1
                 route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "seq": seq,
