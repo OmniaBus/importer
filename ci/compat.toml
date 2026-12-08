@@ -5,14 +5,15 @@
 # reviewed in a pull request. Raise `head_min_game` only when the head, the tile index or the
 # catalogue change incompatibly (a game below it keeps its local data and asks for an update).
 format = 1
-head_min_game = "0.1.0"
+# 0.2.0: the first game with the ADR 0019 data layer (omniabus#48/#51), the oldest one that
+# parses the head, the tile index and the catalogue.
+head_min_game = "0.2.0"
 
 [fmt]
 "0.7" = "0.1.0"
 "0.8" = "0.1.0"
-# 0.9: per-tile routes (ADR 0019 §4.8). Only games with the WP2 data layer read index-1 at all;
-# raise this to the version that ships it if it is above 0.1.0 (contract/cdn-client).
-"0.9" = "0.1.0"
+# 0.9: per-tile routes (ADR 0019 §4.8), first read by game 0.2.0.
+"0.9" = "0.2.0"
 
 # [parts."<name>"]  part_version = lowest game version that reads it. A game that does not know
 # a part version skips the part (contract tile-parts); list the version that renders it right.
