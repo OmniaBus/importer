@@ -61,11 +61,17 @@ def main(argv=None) -> int:
     chunk = next((c for c in plan["chunks"] if c["chunk"] == a.chunk), None)
     if chunk is None:
         raise SystemExit(f"error: no chunk {a.chunk} in the plan")
+    if not a.work:
+        with tempfile.TemporaryDirectory(prefix=f"omniabus-{a.chunk}-") as tmp:
+            return _build(a, plan, chunk, Path(tmp))
+    Path(a.work).mkdir(parents=True, exist_ok=True)
+    return _build(a, plan, chunk, Path(a.work))
+
+
+def _build(a: argparse.Namespace, plan: dict, chunk: dict, work: Path) -> int:
     src = Path(a.sources)
     files = json.loads((src / "extracts.json").read_text(encoding="utf-8"))
     inputs = json.loads((src / "inputs.json").read_text(encoding="utf-8"))[chunk["area"]]
-    work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix=f"omniabus-{a.chunk}-"))
-    work.mkdir(parents=True, exist_ok=True)
     tiles = chunk["tiles"].split()
 
     cuts = []

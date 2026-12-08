@@ -601,6 +601,26 @@ class WorldGcTests(unittest.TestCase):
         plan = oc.gc_plan(self.listing(), heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
         self.assertNotIn("index/1/i3.tiles.json.zst", plan)
 
+    def test_orphan_then_later_real_publish(self):
+        # g4 orphan (switch failed) 200 days ago; the real g4 went live 10 days ago: g3 was live
+        # until then and must stay, the orphan neither supersedes nor is kept by being newest.
+        def head(gen, days):
+            return {"format": "omniabus-world-head", "major": 1, "generation": gen,
+                    "generated": oc.ts(NOW - dt.timedelta(days=days))}
+        heads = {"heads/1/g3.json": head(3, 300), "heads/1/g4x.json": head(4, 200), "heads/1/g4.json": head(4, 10)}
+        objects = {"heads/1/g3.json": ["heads/1/g3.json", "index/1/i3.tiles.json.zst"],
+                   "heads/1/g4x.json": ["heads/1/g4x.json", "index/1/i4x.tiles.json.zst"],
+                   "heads/1/g4.json": ["heads/1/g4.json", "index/1/i4.tiles.json.zst"]}
+        paths = [p for keys in objects.values() for p in keys]
+        listing = [{"Path": p, "ModTime": oc.ts(NOW - dt.timedelta(days=300)), "IsDir": False} for p in paths]
+        plan = oc.gc_plan(listing, heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g4.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+        self.assertIn("index/1/i4x.tiles.json.zst", plan)  # the orphan's own objects go
+        # Before the real g4: the orphan above the live generation does not age g3 out either.
+        del heads["heads/1/g4.json"]
+        plan = oc.gc_plan(listing, heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+
     def test_world_heads_need_their_objects_lists(self):
         objects = dict(self.objects)
         del objects["heads/1/g2.json"]

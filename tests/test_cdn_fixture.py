@@ -139,7 +139,7 @@ def test_cli_publish_local_regions_and_catalogue(tmp_path, capsys):
     assert cli(["publish-local", str(cdn), "--region", str(region), "--cc", "AT", "--generated",
                 "2026-12-08T00:00:00Z"]) == 0
     out = capsys.readouterr().out
-    assert "generation 1 (build b20261208-local)" in out and "verified generation 1" in out
+    assert "generation 1 (build b20261208-000000-local)" in out and "verified generation 1" in out
     cat = _catalogue_dir(tmp_path / "cat", "20261201T000000Z")
     assert cli(["publish-local", str(cdn), "--catalogue", str(cat)]) == 0
     assert cli(["publish-local", str(cdn), "--catalogue", str(cat)]) == 0
@@ -195,3 +195,13 @@ def test_catalogue_country_codes_are_checked():
         {"cc": "../x", "file": f"{'a' * 64}.../x.json.zst", "sha256": "a" * 64, "size": 1}]}
     with pytest.raises(wi.WorldError, match="bad catalogue country"):
         wi.check_catalogue_index(bad)
+
+
+def test_publish_local_twice_a_day(tmp_path, capsys):
+    from test_world_index import make_region
+    cdn = tmp_path / "cdn"
+    for n, t in enumerate(("2026-12-08T10:00:00Z", "2026-12-08T11:30:00Z")):
+        region = make_region(tmp_path / f"r{n}", {"14/8842/5674": {"t.bin": str(n).encode()}})
+        assert cli(["publish-local", str(cdn), "--region", str(region), "--cc", "AT", "--generated", t]) == 0
+    out = capsys.readouterr().out
+    assert "b20261208-100000-local" in out and "b20261208-113000-local" in out

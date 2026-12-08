@@ -332,13 +332,14 @@ def test_verify_only_new(tmp_path, capsys):
                             compat=wi.load_compat(ROOT / "ci/compat.toml"), generated=GEN, first=True)
     wp.write_plan(plan, tmp_path / "out")
     wp.apply_local(plan, live)
-    one = next((tmp_path / "out/cdn/tiles").rglob("*.zst"))
-    other = next(p for p in (live / "tiles").rglob("*.zst") if p.name != one.name)
-    other.write_bytes(b"damaged, but not new in this publish")
-    v = subprocess.run([sys.executable, "-I", str(ROOT / "ci/verify_world.py"), str(live), "--generation", "1",
-                        "--only-new", str(tmp_path / "out/cdn")], capture_output=True, text=True)
-    assert v.returncode != 0  # both parts were new here: the damage is found
+    other = next((live / "tiles/1/14/8843/5674").glob("*.zst"))
+    other.write_bytes(b"damaged")
+
+    def check():
+        return subprocess.run([sys.executable, "-I", str(ROOT / "ci/verify_world.py"), str(live), "--generation", "1",
+                               "--only-new", str(tmp_path / "out/cdn")], capture_output=True, text=True)
+    assert check().returncode != 0  # the damaged part was new in this publish: found
     shutil.rmtree(tmp_path / "out/cdn/tiles/1/14/8843")
-    v = subprocess.run([sys.executable, "-I", str(ROOT / "ci/verify_world.py"), str(live), "--generation", "1",
-                        "--only-new", str(tmp_path / "out/cdn")], capture_output=True, text=True)
-    assert (v.returncode == 0) == ("8843" in str(other)), v.stderr
+    v = check()  # not staged by this publish: only its presence counts (upload.sh check)
+    assert v.returncode == 0, v.stderr
+

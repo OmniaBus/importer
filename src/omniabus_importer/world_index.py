@@ -31,6 +31,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +47,7 @@ HEAD_KEY = f"latest/index-{MAJOR}.json"
 CATALOGUE_PREFIX = "catalogue/0/"
 OVERVIEW_PREFIX = f"overview/{MAJOR}/"
 ZSTD_LEVEL = 19
+VERIFY_WORKERS = 16
 USER_AGENT = "omniabus-importer-ci (+https://github.com/OmniaBus/importer)"
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -668,11 +670,12 @@ def verify(read: Reader, *, generation: int | None = None, only: set[str] | None
     if generation is not None and head["generation"] != generation:
         raise WorldError(f"live generation is {head['generation']}, expected {generation}")
     w = walk(read, head)
-    checked = 0
-    for key, r in sorted(w.objects.items()):
-        if r is not None and (only is None or key in only):
-            get(read, key, r)
-            checked += 1
+    todo = [(key, r) for key, r in sorted(w.objects.items()) if r is not None and (only is None or key in only)]
+    # Parallel GETs: a publish may name tens of thousands of new parts.
+    with ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as pool:
+        for _ in pool.map(lambda kr: get(read, *kr), todo):
+            pass
+    checked = len(todo)
     attribution = json_of(read(attribution_key(head["attribution"]["sha256"])), "attribution")
     _need(isinstance(attribution, dict) and attribution.get("format") == ATTRIBUTION_FORMAT, "bad attribution")
     for prefix in w.prefixes:

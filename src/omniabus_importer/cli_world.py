@@ -72,7 +72,7 @@ def _cmd_publish_local(a: argparse.Namespace) -> int:
                 raise wp.PublishError(f"{root} has no {wi.HEAD_KEY} but is not empty: is it the right directory? "
                                       "Pass --first to start a new tree there")
             regions = [wp.load_region(r, a.cc) for r in a.region]
-            build = a.build_id or "b" + generated[:10].replace("-", "") + "-local"
+            build = a.build_id or "b" + generated.replace("-", "").replace(":", "").replace("T", "-")[:15] + "-local"
             r = wp.apply_local(wp.prepare_build(read, regions, build_id=build, compat=compat, generated=generated,
                                                 first=first, importer=f"{__version__}+local", progress=_progress),
                                root)

@@ -71,8 +71,13 @@ in their publish job, which uses the standard library only (`ci/world_stage.py`,
   Jobs: plan → sources (each extract downloaded once) → build (matrix, ≤ 14 / 5 parallel,
   `omniabus-import build-tiles` per chunk) → simulate (first publish into a local remote +
   verify) → publish. Failed chunks are listed in the summary and simply not published.
-  Known limit: simulate and publish download every chunk's artifact at once (fine for Linz,
-  ~200 MB); Austria-scale runs need a per-chunk upload loop first.
+  Known limit: simulate and publish download every chunk's artifact at once, so a run holds at
+  most 2 000 tiles (`MAX_RUN_TILES`, runner disk); Austria-scale runs need a per-chunk upload
+  loop first. The importer id is `<version>+src.<tree hash of src/>`, so the weekly skip holds
+  until the importer's code changes. Each run attempt publishes under its own build id
+  (`…-a<attempt>`), so "Re-run failed jobs" with a different set of chunks never collides with
+  the immutable sources of the first attempt. Retired tiles stay retired in area and weekly
+  runs; a range or line (or `force`) builds them again.
 - **`publish-catalogue.yml`** — Mondays 03:00 UTC and on dispatch (`force`, `publish`): builds
   the catalogue and the overview from `ci/catalogue.toml`, simulates on the fixture's bootstrap
   head, publishes a head with the new `catalogue` + `overview` and the live `tiles`. Nothing is

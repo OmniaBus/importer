@@ -198,3 +198,16 @@ def test_plan_script_fetches_inputs_of_owner_areas(tmp_path, monkeypatch):
     assert sorted(plan["inputs"]) == ["first", "linz"]
     assert plan["extracts"] == ["https://x/a.osm.pbf", "https://x/b.osm.pbf"]
     assert {c["area"] for c in plan["chunks"]} == {"first", "linz"}
+
+
+def test_areas_do_not_revive_retired_tiles_and_runs_are_capped():
+    cfg = areas(area())
+    live = {"tiles": {}, "builds": {}, "retired": {"14/8838/5670": 3}}
+    p = bp.plan(cfg, areas=["linz"], live_index=live)
+    assert "14/8838/5670" in p.skipped and "14/8838/5670" not in p.tiles
+    # An explicit range or line (or force) builds it again.
+    assert "14/8838/5670" in bp.plan(cfg, areas=["linz"], tile_range="14/8838/5670", live_index=live).tiles
+    assert "14/8838/5670" in bp.plan(cfg, line=("linz", ["14/8838/5670"]), live_index=live).tiles
+    assert "14/8838/5670" in bp.plan(cfg, areas=["linz"], live_index=live, force=True).tiles
+    with pytest.raises(bp.PlanError, match="per run"):
+        bp.plan(cfg, areas=["linz"], max_tiles=10)

@@ -23,6 +23,9 @@ AREA_ID = re.compile(r"[a-z0-9-]{1,32}")
 CHUNK_TILES = 120
 MAX_CHUNKS = 256
 MAX_RANGE_TILES = 5000
+# Tiles per run while simulate/publish download every chunk artifact at once (~2.1 MB per
+# urban tile, artifacts + staged copy on a ~14 GB runner disk). Lifted by per-chunk publishing.
+MAX_RUN_TILES = 2000
 BLOCK = (12, 10)  # chunk blocks in tiles (x, y): 120 tiles, about 20 x 16 km at 48° N
 CHUNK_BUFFER_M = 2000.0  # extract cut around a chunk (ADR 0017 §6: influence radius < buffer)
 CELL_ZOOM = 8
@@ -184,34 +187,45 @@ def _inputs_key(inputs: dict | None) -> tuple | None:
 
 def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", line: tuple[str, list[str]] | None = None,
          live_index: dict | None = None, importer: str = "", inputs: dict[str, dict] | None = None,
-         force: bool = False, chunk_tiles: int = CHUNK_TILES, max_chunks: int = MAX_CHUNKS) -> Plan:
+         force: bool = False, chunk_tiles: int = CHUNK_TILES, max_chunks: int = MAX_CHUNKS,
+         max_tiles: int = MAX_RUN_TILES) -> Plan:
     """Tiles = ∪ areas ∪ range ∪ line (line = (area id, its tiles)); each assigned to the first
     area containing it (a line's tiles outside every area take the line's area; a range tile
     outside every area is an error). Unless `force`, tiles whose live entry has the same
-    importer and the same inputs (`inputs`: area id -> current inputs) are skipped."""
+    importer and the same inputs (`inputs`: area id -> current inputs) are skipped, and so are
+    retired tiles that only an area names (retire-tiles.yml removed them on purpose; a range or a
+    line builds them again)."""
     owner: dict[str, str] = {}
     for a in cfg.areas:
         for t in a.tiles():
             owner.setdefault(t, a.id)
     wanted: dict[str, str] = {}
+    from_areas: set[str] = set()
     for aid in areas:
         for t in cfg.area(aid).tiles():
             wanted[t] = owner[t]
+            from_areas.add(t)
     if tile_range:
         for t in wi.parse_range(tile_range, MAX_RANGE_TILES):
             if t not in owner:
                 raise PlanError(f"range tile {t} lies in no build area: add an area first (sources come from it)")
             wanted[t] = owner[t]
+            from_areas.discard(t)
     if line is not None:
         aid, ltiles = line
         cfg.area(aid)
         for t in ltiles:
             wanted[t] = owner.get(t, aid)
+            from_areas.discard(t)
     if not wanted:
         raise PlanError("nothing to build: name areas, a range or a line")
     skipped = []
     if not force and live_index is not None:
         for t in list(wanted):
+            if t in from_areas and t in live_index.get("retired", {}):
+                skipped.append(t)
+                del wanted[t]
+                continue
             e = live_index["tiles"].get(t)
             if e is None:
                 continue
@@ -221,6 +235,9 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
             if importer and b.get("importer") == importer and now is not None and was == now:
                 skipped.append(t)
                 del wanted[t]
+    if len(wanted) > max_tiles:
+        raise PlanError(f"{len(wanted)} tiles, more than {max_tiles} per run (runner disk while chunks are "
+                        "published together): split the request into ranges")
     chunks = _chunk(wanted, chunk_tiles)
     if len(chunks) > max_chunks:
         raise PlanError(f"{len(chunks)} chunks, more than {max_chunks} (GitHub's matrix limit): split the request")

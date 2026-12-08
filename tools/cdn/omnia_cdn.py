@@ -451,10 +451,21 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
         raise ValueError("index-1 heads exist but none is pinned: pin the head latest/index-1.json names "
                          "(--pin heads/1/<sha>.json); refusing to plan")
 
+    # Index heads above the pinned (live) generation never went live (a failed switch). A head
+    # below it was replaced when the next generation went live; an orphan of that generation was
+    # staged before the publish that succeeded (check-live forbids staging on a stale pointer),
+    # so the next generation's newest head marks the switch.
+    live_gen = {heads[k]["major"]: heads[k]["generation"] for k in pinned if is_world(heads[k])}
+
     def superseded_at(head: dict) -> _dt.datetime | None:
         if is_world(head):
-            later = [parse_ts(h["generated"]) for h in heads.values()
-                     if is_world(h) and h["major"] == head["major"] and h["generation"] > head["generation"]]
+            top = live_gen.get(head["major"])
+            nxt = [h for h in heads.values() if is_world(h) and h["major"] == head["major"]
+                   and head["generation"] < h["generation"] and (top is None or h["generation"] <= top)]
+            if not nxt:
+                return None
+            gen = min(h["generation"] for h in nxt)
+            return max(parse_ts(h["generated"]) for h in nxt if h["generation"] == gen)
         else:
             later = [parse_ts(h["generated"]) for h in heads.values()
                      if not is_world(h) and h["major"] == head["major"] and h["release"] > head["release"]]
@@ -466,6 +477,8 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
         until = superseded_at(head)
         if key not in pinned and until is not None and until < cutoff:
             continue
+        if is_world(head) and key not in pinned and head["generation"] >= live_gen.get(head["major"], 1 << 62):
+            continue  # never went live (failed switch); the grace period protects a publish in progress
         keep.add(key)
         if is_world(head):
             if key not in objects:
