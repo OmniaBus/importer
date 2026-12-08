@@ -11,8 +11,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-import shapely.ops
 from shapely.geometry import Polygon
+
+from .nearest import NearestEdge
 
 BROADLEAF, CONIFER = 0, 1
 WOOD_SPACING = 7.0  # m, mean distance between trees in woods
@@ -106,14 +107,14 @@ def clear_of(trees: list[Tree], blocked, max_shift: float = 4.5, margin: float =
     xs = np.array([t.x for t in trees])
     zs = np.array([t.z for t in trees])
     inside = shapely.contains_xy(blocked, xs, zs)
-    edge = blocked.boundary
+    edge = NearestEdge(blocked.boundary) if inside.any() else None
     kept = []
     for t, hit in zip(trees, inside):
         if not hit:
             kept.append(t)
             continue
         p = shapely.Point(t.x, t.z)
-        q = shapely.ops.nearest_points(edge, p)[0]
+        q = edge.nearest(p)
         d = p.distance(q)
         if d + margin > max_shift or d < 1e-6:
             continue

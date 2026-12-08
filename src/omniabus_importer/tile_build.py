@@ -52,7 +52,6 @@ import numpy as np
 import osmium
 import rasterio.errors
 import shapely
-import shapely.ops
 import trimesh
 import zstandard
 from scipy.ndimage import distance_transform_edt
@@ -70,6 +69,7 @@ from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import (RoadLine, Surfaces, build_junctions, crossing_marking, is_vehicle_signal, offset_normals,
                         signal_direction, split_line)
 from .lighting import bake as bake_light
+from .nearest import NearestEdge
 from .osm_routes import Route, routes_in_bbox
 from . import route_pieces as route_pieces_mod
 from .path_clip import clip_path, drivable_surface, overlap_area
@@ -79,7 +79,7 @@ from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfil
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
 from .signs import place_signs
-from .street_lights import MAST, Lamp, drop_near_mapped, is_lit, lamps_along, suspended_along
+from .street_lights import MAST, Lamp, Walls, drop_near_mapped, is_lit, lamps_along, suspended_along
 from .styles import DEFAULT as STYLE, pole_class, region_keys
 from .surface import PART_VERSION as SURFACE_PART_VERSION, SURFACE_PALETTE, SURFACE_SPACING
 from .surface import SurfacePaints, cell_centres, rasterize_surface, surface_paint
@@ -977,6 +977,7 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
     mapped: list[Lamp] = []
     road_lines = [LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge and not nw.tunnel]
     roads_union = shapely.union_all(road_lines) if road_lines else None
+    road_edge = NearestEdge(roads_union) if roads_union is not None else None
     for n in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE):
         if n.tags.get("highway") != "street_lamp" or not n.location.valid():
             continue
@@ -986,7 +987,7 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
             continue
         heading = 0.0
         if roads_union is not None:
-            q = shapely.ops.nearest_points(p, roads_union)[1]
+            q = road_edge.nearest(p)
             d = np.array([q.x - p.x, q.y - p.y])
             if np.linalg.norm(d) > 0.1:
                 heading = float(np.arctan2(-d[0], -d[1]))  # arm towards the road
@@ -1015,7 +1016,7 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
                     continue
                 if roads_union is not None and np.hypot(p[0] - l.x, p[1] - l.z) > 1e-3:
                     # Moved off a road: point the arm at the nearest road again from the new spot.
-                    q = shapely.ops.nearest_points(shapely.Point(float(p[0]), float(p[1])), roads_union)[1]
+                    q = road_edge.nearest(shapely.Point(float(p[0]), float(p[1])))
                     dv = np.array([q.x - p[0], q.y - p[1]])
                     if np.linalg.norm(dv) > 0.1:
                         l.heading = float(np.arctan2(-dv[0], -dv[1]))
@@ -2004,7 +2005,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
                                     if not nw.bridge and not nw.tunnel]) if profiles else None
-    buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union,
+    road_edge = NearestEdge(road_union) if road_union is not None and not road_union.is_empty else road_union
+    buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_edge,
                                                             frozenset(w for r in [*routes, *transit] for w in r.way_ids))
 
     say("rail: overhead lines")
@@ -2027,7 +2029,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("street lights")
     carriageways = Carriageways(lines, layout.junctions)
     lamp_rec, lamp_feet = _street_lights(cfg, to_w, region_box, surf, profiles, lit_by_way,
-                                         shapely.union_all(building_polys) if building_polys else None,
+                                         Walls(shapely.union_all(building_polys)) if building_polys else None,
                                          carriageways)
     lamp_owner = owners(lamp_feet)
     heads = lamp_rec[:, 0:3]
@@ -2177,22 +2179,25 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     manifest_tiles = {}
     totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "objects": 0, "bytes": 0,
               "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
-    for ti, t in enumerate(tiles):
-        if write is not None and t.id not in write:
-            continue  # a margin tile: decided with the others, written by another build
+    def write_tile(ti: int) -> tuple[list[str], dict, dict]:
+        """Mesh tile `ti` and write its parts: its progress notes, manifest entry and totals (a
+        forked worker sends them back to the parent; see parallel.py)."""
+        t = tiles[ti]
+        notes: list[str] = []
+        tt = dict.fromkeys(totals, 0)
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         ground, not_ground = None, {}
         if t.id in edge_tiles:
             not_ground, surfaces = tile_surfaces(ti, t)
             ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *ground_inputs[1:], path_y=t.path_y,
-                                                   boundary=boundaries[t.id], prepared=prepared.pop(t.id),
+                                                   boundary=boundaries[t.id], prepared=prepared[t.id],
                                                    reference=cfg.ground_preview)
             if not grounded >= set(tile_ids):
                 # Pilot limitation (docs/ground.md): owned road faces reaching past the quad.
                 ground.stats["seam_faces"] = sum(
                     int(ground_tile.seam_faces(t, v, f[(own == ti) & ~not_ground.get(name, np.zeros(len(f), bool))]))
                     for name, _, v, f, _, own in buckets if name in ("roads", "sidewalks"))
-            say(f"tile {t.id}: ground {ground.stats}")
+            notes.append(f"tile {t.id}: ground {ground.stats}")
         for name, rgba, v, f, alpha, own in buckets:
             sel = own == ti
             if name in not_ground:
@@ -2324,10 +2329,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                               # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
                               "shared_edges": ground_seams.shared_edges(t.id, edge_tiles)}
             for k in ("unmatched", "missing", "invalid_faces"):
-                totals[f"ground_{k}"] = totals.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
+                tt[f"ground_{k}"] = tt.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),
-            "terrain.bin": _part(out, t.id, "terrain.bin", t.stats.pop("terrain")),
+            "terrain.bin": _part(out, t.id, "terrain.bin", t.stats["terrain"]),
             "groundcover.bin": _part(out, t.id, "groundcover.bin", cover.astype(np.uint8).tobytes()),
             "meshes.glb": _part(out, t.id, "meshes.glb", glb),
             "lamps.bin": _part(out, t.id, "lamps.bin", lamp_bin.tobytes()),
@@ -2339,15 +2344,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             parts["objects.bin"] = {**_part(out, t.id, "objects.bin", objects_bin), "part_version": objects.PART_VERSION}
         if tile_water is not None:
             parts["water.bin"] = {**_part(out, t.id, "water.bin", tile_water.data), "part_version": water_mod.VERSION}
-            totals["water_areas"] += tile_water.areas
-            totals["water_lines"] += tile_water.lines
+            tt["water_areas"] += tile_water.areas
+            tt["water_lines"] += tile_water.lines
         if ground is not None:
             parts["ground.bin"] = {**_part(out, t.id, "ground.bin", ground_raw), "part_version": ground_mesh.PART_VERSION}
         if structures_bin is not None:
             parts["structures.bin"] = {**_part(out, t.id, "structures.bin", structures_bin),
                                        "part_version": structures.PART_VERSION}
-            totals["decks"] += structures_meta["decks"]
-            totals["tunnels"] += structures_meta["tunnels"]
+            tt["decks"] += structures_meta["decks"]
+            tt["tunnels"] += structures_meta["tunnels"]
         rail_raw = rail_tiles.pack(ti, t.from_w, lambda q: t.terrain.sample(q[:, 0], q[:, 2]))
         if rail_raw is not None:
             if len(rail_raw) > rail.MAX_RAW_SIZE:
@@ -2355,20 +2360,32 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                   f"{rail.MAX_RAW_SIZE} the game accepts")
             parts["rail.bin"] = {**_part(out, t.id, "rail.bin", rail_raw), "part_version": rail.PART_VERSION}
             for k, v in rail_tiles.counts(ti).items():
-                totals[f"rail_{k}"] = totals.get(f"rail_{k}", 0) + v
+                tt[f"rail_{k}"] = tt.get(f"rail_{k}", 0) + v
         w_, s_, e_, n_ = t.id.bounds()
-        manifest_tiles[str(t.id)] = {"format_version": FORMAT_VERSION, "min_mesher": MIN_MESHER,
+        entry = {"format_version": FORMAT_VERSION, "min_mesher": MIN_MESHER,
                                      "origin": {"lon": o_lon, "lat": o_lat}, "bounds_lonlat": [w_, s_, e_, n_],
                                      "dem_covered_fraction": round(t.covered_fraction, 6), "parts": parts}
         tri = sum(len(m.faces) for m, _ in nodes.values())
-        totals["triangles"] += tri
-        totals["buildings"] += n_buildings
-        totals["trees"] += len(tree_bin)
-        totals["lamps"] += len(lamp_bin)
-        totals["stops"] += len(stops)
-        totals["objects"] += n_objects
-        totals["bytes"] += sum(p["size"] for p in parts.values())
-        say(f"tile {t.id}: {tri} triangles, {n_buildings} buildings, {len(tree_bin)} trees, {len(lamp_bin)} lamps")
+        tt["triangles"] += tri
+        tt["buildings"] += n_buildings
+        tt["trees"] += len(tree_bin)
+        tt["lamps"] += len(lamp_bin)
+        tt["stops"] += len(stops)
+        tt["objects"] += n_objects
+        tt["bytes"] += sum(p["size"] for p in parts.values())
+        notes.append(f"tile {t.id}: {tri} triangles, {n_buildings} buildings, {len(tree_bin)} trees, {len(lamp_bin)} lamps")
+        return notes, entry, tt
+
+    todo = [ti for ti, t in enumerate(tiles) if write is None or t.id in write]  # the others: margin tiles
+    for ti, (notes, entry, tt) in zip(todo, parallel.fork_map(write_tile, todo, cfg.jobs)):
+        for m in notes:
+            say(m)
+        t = tiles[ti]
+        manifest_tiles[str(t.id)] = entry
+        for k, v in tt.items():
+            totals[k] = totals.get(k, 0) + v
+        prepared.pop(t.id, None)
+        t.stats.pop("terrain")
         t.terrain = None  # written; frees ~10 MB per tile
 
     manifest = {
