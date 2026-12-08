@@ -69,10 +69,11 @@ from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
 from .lighting import bake as bake_light
-from .osm_routes import Route
+from .osm_routes import Route, routes_in_bbox
+from . import route_pieces as route_pieces_mod
 from .path_clip import clip_path, drivable_surface, overlap_area
 from .profile_solve import apply_planes, fade_along, junction_specs, planar_cap
-from .road_network import FLAT_MARGIN, NetWay, RoadNetwork, carve
+from .road_network import FLAT_MARGIN, GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
@@ -86,7 +87,7 @@ from .vegetation import (GROUND_PALETTE, Tree, clear_of, fill_wood, ground_class
 from . import water as water_mod
 from . import ground_mesh, ground_seams, ground_tile
 
-FORMAT_VERSION = "0.8"
+FORMAT_VERSION = "0.9"
 MIN_MESHER = 1  # game mesher version the tiles need
 ROAD_LIFT = 0.10  # m, road surface above the terrain under it
 GROUNDCOVER_SPACING = 4.0  # m between ground-cover samples
@@ -94,8 +95,14 @@ HEIGHTFIELD_SAMPLES = 1025  # per tile edge (ADR 0012)
 ZSTD_LEVEL = 19
 SURFACE_ITERATIONS = 3  # fixed-point steps to meet the ground along a frame's vertical
 LAMP_RECORD = 13  # floats per lamp in lamps.bin
-OWNER_TOLERANCE = 1e-3  # m, precision of route split points
-MIN_PIECE_LENGTH = 0.05  # m, shorter route pieces (a line clipping a tile corner) merge into the previous one
+OWNER_TOLERANCE = 1e-3  # m, two route points this close are one
+TRANSIT_MARGIN = 0.02  # degrees around the region in which transit relations are looked for
+# build_tiles: decisions for a tile are taken over it plus this much around it (whole tile rings,
+# at least one), in the frame of its z(z-FRAME_CELL_LEVELS) cell; see decision_plan.
+DECISION_MARGIN = 1000.0  # m
+PROFILE_SNAP = 0.5  # m, a route split point this close to a way's decided centre line takes its height
+RAIL_SNAP = 3.0  # m, the same for a track of a rail way (parallel tracks lie beside the OSM line)
+FRAME_CELL_LEVELS = 3  # z14 tiles -> z11 cells (8 x 8 tiles, ~13 km at Linz)
 MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
 MAX_PART_RAW_SIZE = 512 * 1024 * 1024  # bytes; the game refuses bigger parts (contract tile-0.7)
 MAX_SAMPLES = 4097  # heightfield samples per tile edge
@@ -1043,12 +1050,12 @@ def _route_travel(routes: list[Route], to_w, stop_w) -> dict[int, np.ndarray]:
         a, ab = pts[:-1], np.diff(pts, axis=0)
         ll = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
         for st in r.stops:
-            if st.osm_id in out or st.osm_id not in stop_w:
+            if st.key in out or st.key not in stop_w:
                 continue
-            p = stop_w[st.osm_id][1][[0, 2]]
+            p = stop_w[st.key][1][[0, 2]]
             t = np.clip(np.einsum("ij,ij->i", p - a, ab) / ll, 0.0, 1.0)
             k = int(np.argmin(np.linalg.norm(a + ab * t[:, None] - p, axis=1)))
-            out[st.osm_id] = ab[k] / np.sqrt(ll[k])
+            out[st.key] = ab[k] / np.sqrt(ll[k])
     return out
 
 
@@ -1082,6 +1089,8 @@ def _ground_objects(placed, controllers, tiles: list[_Tile], owners: _Owners, h_
         under = np.where(under >= 0, under, fallback)
         out = p.copy()
         for ti in np.unique(under[under >= 0]):
+            if tiles[ti].terrain is None:
+                continue  # a tile this build does not write (and not next to one)
             sel = under == ti
             # Objects on a road or sidewalk (a lift) stand on the carved terrain + their lift, as
             # their surface was decided; on the ground, on the (conformed) terrain.
@@ -1190,61 +1199,66 @@ def _heading_in(m: np.ndarray, heading: np.ndarray) -> np.ndarray:
     return np.arctan2(-d[:, 0], -d[:, 2])
 
 
-def _split_route(pts: np.ndarray, owners: _Owners) -> list[tuple[int, list[np.ndarray], list[int]]]:
-    """Split a route polyline (working frame, (n, 3)) where it crosses a tile edge.
-
-    Returns pieces (owner, points, source index per point for attributes such as the lane
-    offset); the split point (found by bisection to OWNER_TOLERANCE) ends one piece and starts
-    the next. A piece shorter than MIN_PIECE_LENGTH (the line clips a tile corner) is merged
-    into the previous one. Raises RegionError if the route leaves the region."""
-    if len(pts) < 2:
-        raise RegionError("a route needs at least two points")
-    own = owners(pts)
-    if (own < 0).any():
-        raise RegionError("the route leaves the region; build a region that covers the whole line")
-    pieces = [(int(own[0]), [pts[0]], [0])]
-    for i in range(len(pts) - 1):
-        a, b = pts[i], pts[i + 1]
-        while True:
-            cur = pieces[-1][0]
-            if int(own[i + 1]) == cur:
-                break
-            lo, hi = a, b  # owner(lo) == cur != owner(hi)
-            while np.linalg.norm(hi - lo) > OWNER_TOLERANCE:
-                mid = (lo + hi) / 2
-                if int(owners(mid[None])[0]) == cur:
-                    lo = mid
-                else:
-                    hi = mid
-            p = (lo + hi) / 2
-            nxt = int(owners(hi[None])[0])
-            if nxt < 0:
-                raise RegionError("the route leaves the region; build a region that covers the whole line")
-            pieces[-1][1].append(p)
-            pieces[-1][2].append(i)
-            pieces.append((nxt, [p], [i]))
-            a = hi
-        pieces[-1][1].append(b)
-        pieces[-1][2].append(i + 1)
-    merged: list[tuple[int, list[np.ndarray], list[int]]] = []
-    for o, p, src in pieces:
-        if len(p) < 2:
+def _profile_height(q: np.ndarray, ways: list[int], centre_profiles) -> float | None:
+    """Height of the decided line (working frame) at the point q (x, z): the nearest of the
+    candidate ways' lines (road centre-line profiles, else rail tracks: `centre_profiles` maps a
+    way id to [(points, heights, snap distance)]), if one passes within its snap distance."""
+    best = None
+    for pts, ys, snap in (line for w in dict.fromkeys(ways) for line in centre_profiles.get(w, [])):
+        if len(pts) < 2:
             continue
-        length = float(sum(np.linalg.norm(p[k + 1] - p[k]) for k in range(len(p) - 1)))
-        if merged and (length < MIN_PIECE_LENGTH or o == merged[-1][0]):
-            # Drop the shared split point and continue the previous piece.
-            merged[-1][1].extend(p[1:])
-            merged[-1][2].extend(src[1:])
-        else:
-            merged.append((o, list(p), list(src)))
-    # A tiny first piece: let the second piece start at the route's first point instead.
-    if len(merged) > 1:
-        o, p, src = merged[0]
-        if float(sum(np.linalg.norm(p[k + 1] - p[k]) for k in range(len(p) - 1))) < MIN_PIECE_LENGTH:
-            o2, p2, s2 = merged[1]
-            merged[1] = (o2, [p[0], *p2[1:]], [src[0], *s2[1:]])
-            merged.pop(0)
-    return merged
+        a, ab = pts[:-1], np.diff(pts, axis=0)
+        ll = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
+        t = np.clip(np.einsum("ij,ij->i", q - a, ab) / ll, 0.0, 1.0)
+        d = np.linalg.norm(a + ab * t[:, None] - q, axis=1)
+        k = int(np.argmin(d))
+        if d[k] <= snap and (best is None or d[k] < best[0]):
+            best = (float(d[k]), float(ys[k] + (ys[k + 1] - ys[k]) * t[k]))
+    return None if best is None else best[1]
+
+
+def _run_direction(pts: np.ndarray, run: np.ndarray, i: int, ahead: int = 5) -> np.ndarray:
+    """Direction of travel at point i: towards the point `ahead` further on, never past the end of
+    its run (pieces that continue each other); at a run's end, from the points before it."""
+    same = np.nonzero(run == run[i])[0]
+    j = min(i + ahead, int(same[-1]))
+    return pts[j] - pts[i] if j > i else pts[i] - pts[max(i - ahead, int(same[0]))]
+
+
+def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre_profiles, struct_ways, rail_ways,
+                  to_w, surf: Surface, h_ref: float) -> np.ndarray:
+    """Tile-frame points of one route piece on the road surface (on a bridge or in a tunnel at the
+    way's decided level). Inner points go through the working frame like the roads. A split point
+    on a tile edge is placed from its lon/lat along the ellipsoid normal of this tile, at the height
+    of the decided road centre line there: the neighbour tile (also one built in another run)
+    computes the same point. Off the road network it stands on this tile's road surface."""
+    lo, la = np.array(piece.lonlat).T
+    x, z = to_w(lo, la)
+    pw = np.column_stack([x, surf.sample(x, z), z])
+    p = t.on_road(pw, ROAD_LIFT)
+    for m, i in enumerate(src):
+        if i < len(point_ways) and point_ways[i] in struct_ways:
+            q = pw[m]
+            sp = centre_profiles[point_ways[i]][0]
+            y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
+            p[m] = apply(t.from_w, np.array([[q[0], y, q[2]]]))[0]
+        elif i < len(point_ways) and point_ways[i] in rail_ways:
+            y = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
+            if y is not None:
+                p[m] = apply(t.from_w, np.array([[pw[m, 0], y, pw[m, 2]]]))[0]
+    for m in [k for k, edge in ((0, piece.edge_start), (len(p) - 1, piece.edge_end)) if edge]:
+        i = src[m]
+        y_w = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
+        if y_w is not None:
+            _, _, h = surf.frame.godot_to_geodetic(np.array([[pw[m, 0], y_w, pw[m, 2]]]))
+            p[m] = t.frame.to_godot(lo[m], la[m], float(h[0]))
+            continue
+        h = h_ref
+        for _ in range(SURFACE_ITERATIONS):
+            q = t.frame.to_godot(lo[m], la[m], h)
+            h += float(t.road_height(q[0], q[2])) + ROAD_LIFT - float(q[1])
+        p[m] = t.frame.to_godot(lo[m], la[m], h)
+    return p
 
 
 def _part(out_dir: Path, tile: TileId, name: str, raw: bytes) -> dict:
@@ -1279,10 +1293,65 @@ def region_tiles_for_routes(routes: list[Route], zoom: int = 14, buffer: int = 1
 
 
 def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: Progress | None = None) -> dict:
-    """Build every tile of the region into `out_dir` (`manifest.json` + `<z>/<x>/<y>/<part>.zst`)."""
-    say = progress or (lambda _m: None)
+    """Build every tile of the region into `out_dir` (`manifest.json` + `<z>/<x>/<y>/<part>.zst`).
+    `routes` are the named lines: the manifest lists them (`lines`) and the spawn point is on the
+    first of them. Every tile carries the pieces of every transit relation either way."""
     if not routes:
         raise RegionError("a region needs at least one route (for the spawn point)")
+    return _build_dir(cfg, routes, out_dir, progress)
+
+
+def build_tiles(cfg: RegionConfig, out_dir: str, progress: Progress | None = None) -> dict:
+    """Build the tiles `cfg.tiles` without named lines (ADR 0019 §3 area builds, in chunks): the
+    same directory as `build_region`, with no `lines` and the spawn point (if any) on the first
+    transit relation with a stop in the tiles. A tile's route pieces and stops do not depend on
+    which other tiles are built with it (route_pieces.py)."""
+    plan = decision_plan(cfg.tiles)
+    decided = sum(len(d) for d, _, _ in plan)
+    limit = max(4 * cfg.max_tiles, max(len(d) for d, _, _ in plan))  # one cell is always allowed
+    if decided > limit:
+        raise RegionError(f"the tiles lie in {len(plan)} frame cells, which means deciding {decided} tiles "
+                          f"(more than {limit}: 4 x max_tiles, at least one cell); build them in chunks "
+                          f"along the z{plan[0][1].z} cells")
+    return _build_dir(cfg, [], out_dir, progress, plan=plan)
+
+
+def frame_cell(tile: TileId) -> TileId:
+    """The cell whose frame a tile's decisions are taken in (FRAME_CELL_LEVELS coarser)."""
+    k = min(FRAME_CELL_LEVELS, tile.z)
+    return TileId(tile.z - k, tile.x >> k, tile.y >> k)
+
+
+def margin_rings(z: int, lat: float) -> int:
+    """Rings of margin tiles around the written ones: at least 1, enough for DECISION_MARGIN."""
+    edge = 2 * math.pi * 6_378_137.0 * math.cos(math.radians(lat)) / (1 << z)
+    return max(1, math.ceil(DECISION_MARGIN / edge))
+
+
+def cell_tiles(cell: TileId, z: int, rings: int = 0) -> list[TileId]:
+    """The zoom-`z` tiles of a frame cell, plus `rings` rings of tiles around the cell."""
+    k = z - cell.z
+    n = 1 << z
+    x0, y0 = cell.x << k, cell.y << k
+    return [TileId(z, x, y) for x in range(max(x0 - rings, 0), min(x0 + (1 << k) + rings, n))
+            for y in range(max(y0 - rings, 0), min(y0 + (1 << k) + rings, n))]
+
+
+def decision_plan(tiles: list[TileId]) -> list[tuple[list[TileId], TileId, frozenset[TileId]]]:
+    """Group the tiles to write by frame cell: (tiles to decide, frame cell, tiles to write) per
+    group. The tiles to decide are always the whole cell plus `margin_rings` rings around it, so
+    every build of a tile takes its decisions from the same inputs in the same frame: its parts do
+    not depend on which other tiles are built in the same call (ADR 0017 §6, docs/routes.md)."""
+    groups: dict[TileId, list[TileId]] = {}
+    for t in sorted(set(tiles)):
+        groups.setdefault(frame_cell(t), []).append(t)
+    return [(cell_tiles(cell, write[0].z, margin_rings(write[0].z, cell.centre()[1])), cell, frozenset(write))
+            for cell, write in sorted(groups.items())]
+
+
+def _build_dir(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: Progress | None,
+               plan: list[tuple[list[TileId], TileId, frozenset[TileId]]] | None = None) -> dict:
+    say = progress or (lambda _m: None)
     out = Path(out_dir).resolve()  # also follows a symlink: the region replaces its target
     if not out.name:
         raise RegionError(f"{out_dir} cannot be a region directory")
@@ -1319,7 +1388,24 @@ def build_region(cfg: RegionConfig, routes: list[Route], out_dir: str, progress:
     os.umask(umask)
     tmp.chmod(0o777 & ~umask)  # mkdtemp makes it 0700; the region gets normal directory permissions
     try:
-        stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
+        if plan is None:
+            manifest, stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
+        else:
+            manifest, stats = None, {}
+            for decide, cell, write in plan:
+                say(f"cell {cell}: {len(write)} tiles to write, {len(decide) - len(write)} margin tiles")
+                gcfg = replace(cfg, tiles=decide, ground_tiles=[], max_tiles=max(cfg.max_tiles, len(decide)))
+                m, st = _build(gcfg, decide, routes, tmp, dem, geoid, say, cell=cell, write=write)
+                if manifest is None:
+                    manifest = m
+                else:
+                    manifest["tiles"].update(m["tiles"])
+                    if "spawn" not in manifest and "spawn" in m:
+                        manifest["spawn"] = m["spawn"]
+                for k, v in st.items():
+                    stats[k] = max(stats.get(k, 0), v) if k == "dem_uncovered_fraction" else stats.get(k, 0) + v
+            manifest["tiles"] = dict(sorted(manifest["tiles"].items()))
+        (tmp / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         if out.exists():
             old = tmp.with_name(tmp.name + ".old")
             out.rename(old)
@@ -1532,7 +1618,11 @@ def _conform_ground(t: _Tile, quad_w: Polygon, dem_h: np.ndarray, road_carved: n
 
 
 def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: Path, dem: ElevationModel,
-           geoid: Geoid, say: Progress) -> dict:
+           geoid: Geoid, say: Progress, cell: TileId | None = None,
+           write: frozenset[TileId] | None = None) -> tuple[dict, dict]:
+    """Decide everything for `tile_ids` and write the tiles (all, or only `write`); returns the
+    manifest and the stats. With `cell`, the working frame and the reference height come from that
+    frame cell instead of the tiles, so they are the same in every build of a tile there."""
     sources = [_source("osm", cfg.pbf, "ODbL-1.0"), _source("dem", cfg.dem, "CC-BY-4.0")]
     sources[0]["timestamp"] = _osm_timestamp(cfg.pbf)
     attribution = [ATTRIBUTION_OSM, cfg.dem_attribution]
@@ -1545,16 +1635,26 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         sources.append(_source("water-polygons", cfg.water_polygons, "ODbL-1.0"))
 
     grounded = ground_set(cfg)
+    if write is None:
+        need, edge_tiles = set(tile_ids), grounded
+    else:
+        # Terrain for the written tiles and their neighbours (objects and edges near them); ground
+        # edges are shared only inside the frame cell: across a cell edge the two tiles are decided
+        # in different builds, so they keep a skirt there (docs/routes.md).
+        need = {TileId(t.z, t.x + dx, t.y + dy) for t in write for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                if 0 <= t.x + dx < (1 << t.z) and 0 <= t.y + dy < (1 << t.z)} & set(tile_ids)
+        edge_tiles = frozenset(t for t in grounded if frame_cell(t) == cell)
     west = min(t.bounds()[0] for t in tile_ids)
     south = min(t.bounds()[1] for t in tile_ids)
     east = max(t.bounds()[2] for t in tile_ids)
     north = max(t.bounds()[3] for t in tile_ids)
-    work = EnuFrame((west + east) / 2, (south + north) / 2, 0.0)
+    work = EnuFrame((west + east) / 2, (south + north) / 2, 0.0) if cell is None else cell.frame()
     owners = _Owners(work, tile_ids)
 
     # Reference ellipsoidal height: horizontal positions are projected at it, and it seeds the
     # search for the ground along each vertical.
-    probe_lon, probe_lat = np.meshgrid(np.linspace(west, east, 9), np.linspace(south, north, 9))
+    pw_, ps_, pe_, pn_ = (west, south, east, north) if cell is None else cell.bounds()
+    probe_lon, probe_lat = np.meshgrid(np.linspace(pw_, pe_, 9), np.linspace(ps_, pn_, 9))
     probe_lon, probe_lat = probe_lon.ravel(), probe_lat.ravel()
     ok = dem.covered(probe_lon, probe_lat) & geoid.covered(probe_lon, probe_lat)
     if not ok.any():
@@ -1589,6 +1689,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     min_x, min_z = extent[:, 0].min() - 60.0, extent[:, 2].min() - 60.0
     max_x, max_z = extent[:, 0].max() + 60.0, extent[:, 2].max() + 60.0
     region_box = box(min_x, min_z, max_x, max_z)
+    say("transit routes")
+    # Every bus/trolleybus/tram relation with a node near the region; their pieces in the region's
+    # tiles go into tile.json (ADR 0019 §4.8). The margin catches long segments crossing a tile.
+    transit = routes_in_bbox(cfg.pbf, (west - TRANSIT_MARGIN, south - TRANSIT_MARGIN,
+                                       east + TRANSIT_MARGIN, north + TRANSIT_MARGIN))
     say("water")
     water = _water(cfg, tile_ids, to_w, region_box, surf, Surface(work, _SeaLevel(), geoid, h_ref))
     cells = water_mod.cell_polygons(tile_ids, to_w)
@@ -1800,12 +1905,21 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     axis = (np.arange(cfg.samples) - half)
     conform_inputs = _conform_inputs(cfg, carriageway, sidewalks, elevated, paths, path_lift)
     for ti, t in enumerate(tiles):
+        if t.id not in need:
+            continue  # decided with the others, no terrain needed in this build
         s = t.spacing
         gx, gz = np.meshgrid(axis * s, axis * s)
         tsurf = Surface(t.frame, dem, geoid, h_ref)
         heights, covered = tsurf.heights(gx, gz)
         t.covered_fraction = float(covered.mean())
-        if not covered.any() or t.covered_fraction < cfg.min_dem_coverage:
+        if write is not None and t.id not in write and t.covered_fraction < 1.0:
+            # A margin tile (never written): whatever the DEM has, the rest at the reference height.
+            if covered.any():
+                _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)
+                heights = heights[ri, ci]
+            else:
+                heights = np.full(heights.shape, h_ref)
+        elif not covered.any() or t.covered_fraction < cfg.min_dem_coverage:
             raise DemCoverageError(
                 f"tile {t.id}: elevation (or geoid) model has no data for part of the tile (it covers only "
                 f"{t.covered_fraction * 100:.1f}% of it; the rest lies outside the raster or is nodata). Use a "
@@ -1856,7 +1970,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             # Toward a ground neighbour of this build (stage 3) the outermost rows conform too.
             stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
                                     [_deck_in(t, decks[k]) for k in near(deck_box)],
-                                    open_sides=tuple(ground_seams.shared_edges(t.id, grounded)))
+                                    open_sides=tuple(ground_seams.shared_edges(t.id, edge_tiles)))
             say(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
@@ -1870,7 +1984,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
                                     if not nw.bridge and not nw.tunnel]) if profiles else None
     buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_union,
-                                                            frozenset(w for r in routes for w in r.way_ids))
+                                                            frozenset(w for r in [*routes, *transit] for w in r.way_ids))
 
     say("rail: overhead lines")
     rail.place_overhead(rail_plan, road_refs, building_polys, surf.sample)
@@ -1899,75 +2013,100 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     light = (lambda verts: bake_light(np.asarray(verts), heads)) if len(heads) else (lambda verts: np.zeros(len(verts)))
 
     say("stops and routes")
-    stop_w: dict[int, tuple[str, np.ndarray, int]] = {}
-    for r in routes:
-        for st in r.stops:
-            if st.osm_id not in stop_w:
-                x, z = to_w(st.lon, st.lat)
-                p = np.array([float(x), float(surf.sample(x, z)), float(z)])
-                stop_w[st.osm_id] = (st.name, p, int(owners(p[None])[0]))
+    # Every stop position and platform of every transit relation in the region, keyed as in the
+    # line catalogue (node id, or minus the way id); stop positions first, so an element that is a
+    # stop in one relation and a platform in another counts as a stop.
+    stop_all: dict[int, tuple[str, np.ndarray, int, str]] = {}
+    for role in ("stop", "platform"):
+        for r in [*routes, *transit]:
+            for st in r.stops:
+                if st.role == role and st.key not in stop_all:
+                    x, z = to_w(st.lon, st.lat)
+                    p = np.array([float(x), float(surf.sample(x, z)), float(z)])
+                    stop_all[st.key] = (st.name, p, int(owners(p[None])[0]), role)
+    # The stop positions (nodes) link their poles (furniture) and give the spawn point.
+    stop_w = {k: (name, p, o) for k, (name, p, o, role) in stop_all.items() if role == "stop" and k > 0}
     route_pieces: dict[int, list[dict]] = {i: [] for i in range(len(tiles))}
-    struct_profile = {nw.way_id: (pts, ys) for nw, _, pts, ys in profiles if nw.bridge or nw.tunnel}
+    tile_index = {t.id: i for i, t in enumerate(tiles)}
+    # Decided heights for the split points, on the same reference as the inner points: road centre
+    # lines less GROUND_BELOW_ROAD (= the carved ground + ROAD_LIFT of `_Tile.on_road`); bridges and
+    # tunnels at their decided level. A way off the road network (a tram on its own track) takes
+    # the rail top of its tracks at every point (`rail_ways`).
+    centre_profiles: dict[int, list] = {}
+    for tr in rail_plan.tracks:
+        if tr.y is not None:  # street-embedded points: the rail top is the road surface, less GROUND_BELOW_ROAD
+            y = tr.y - np.where(tr.bed == rail.EMBEDDED, GROUND_BELOW_ROAD, 0.0)
+            centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, y, RAIL_SNAP))
+    rail_ways = set(centre_profiles) - {nw.way_id for nw, _, _, _ in profiles}
+    centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if nw.bridge or nw.tunnel else GROUND_BELOW_ROAD),
+                                         PROFILE_SNAP)] for nw, _, pts, ys in profiles})
+    struct_ways = {nw.way_id for nw, _, _, _ in profiles if nw.bridge or nw.tunnel}
+    pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
+    for r in transit:
+        seqs: dict[int, int] = {}
+        placed = pieces_of.setdefault(r.relation_id, [])
+        offsets = [lane_offset(profile_by_way.get(wid)) for wid in r.point_ways]
+        for chain in r.chains():
+            for piece in route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z):
+                o = tile_index.get(piece.tile)
+                if o is None or tiles[o].terrain is None:
+                    continue  # not written by this build
+                src = [chain.start + i for i in piece.src]
+                pt = _route_points(tiles[o], piece, src, r.point_ways, centre_profiles, struct_ways, rail_ways, to_w,
+                                   surf, h_ref)
+                seq = seqs.get(o, 0)
+                seqs[o] = seq + 1
+                route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "seq": seq,
+                                        "points": _r(np.round(pt, 3).tolist(), 3),
+                                        "lane_offsets": [round(offsets[i], 2) for i in src]})
+                placed.append((o, apply(tiles[o].to_w, pt), src, seq))
     lines_meta = []
     spawn = None
-    for ri, r in enumerate(routes):
-        lo, la = np.array(r.points).T
-        x, z = to_w(lo, la)
-        pw = np.column_stack([x, surf.sample(x, z), z])
-        pieces = _split_route(pw, owners)
-        # Every point (also each split point) gets ONE position: on the terrain of the tile
-        # that holds the piece starting there, so both pieces carry the identical vertex.
-        placed = []
-        for k, (o, pts, src) in enumerate(pieces):
-            p = tiles[o].on_road(np.array(pts), ROAD_LIFT)
-            # On a bridge or in a tunnel the route follows the way's decided level, not the ground.
-            for m, i in enumerate(src):
-                sp = struct_profile.get(r.point_ways[i]) if i < len(r.point_ways) else None
-                if sp is not None:
-                    q = pts[m]
-                    y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
-                    p[m] = apply(tiles[o].from_w, np.array([[q[0], y, q[2]]]))[0]
-            pw_k = apply(tiles[o].to_w, p)
-            if k > 0:
-                pw_k[0] = placed[-1][1][-1]  # the split point as placed by the previous piece's tile
-            placed.append((o, pw_k, src))
-        offsets = [lane_offset(profile_by_way.get(wid)) for wid in r.point_ways]
-        tiles_of_line = []
-        for k, (o, pw_k, src) in enumerate(placed):
-            pt = apply(tiles[o].from_w, pw_k)
-            route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "piece": k,
-                                    "points": _r(np.round(pt, 3).tolist(), 3),
-                                    "lane_offsets": [round(offsets[i], 2) for i in src]})
-            tiles_of_line.append(str(tiles[o].id))
+    for r in routes:
+        placed = pieces_of.get(r.relation_id, [])
         lines_meta.append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name,
-                           "stops": [st.osm_id for st in r.stops if stop_w[st.osm_id][2] >= 0],
-                           "tiles": tiles_of_line})
-        owned_stops = [st for st in r.stops if stop_w[st.osm_id][2] >= 0]
-        if spawn is None and owned_stops:
-            # Spawn at the first stop (inside the region) of the first route that has one, facing
-            # along the route, in the lane.
-            allpts = np.vstack([pw_k if k == 0 else pw_k[1:] for k, (_, pw_k, _) in enumerate(placed)])
-            allsrc = [s for k, (_, _, src) in enumerate(placed) for s in (src if k == 0 else src[1:])]
-            start = stop_w[owned_stops[0].osm_id][1]
-            i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
-            j = min(i + 5, len(allpts) - 1)
-            d = allpts[j] - allpts[i]
-            right = np.array([-d[2], 0.0, d[0]]) / max(float(np.hypot(d[0], d[2])), 1e-9)
-            pos = allpts[i] + right * lane_offset(profile_by_way.get(r.point_ways[allsrc[i]])) + np.array([0, 0.3, 0])
-            o = int(owners(pos[None])[0])
-            if o >= 0:
-                m = tiles[o].from_w
-                p = apply(m, pos[None])[0]
-                heading = float(np.degrees(_heading_in(m, np.array([math.atan2(-d[0], -d[2])]))[0]))
-                spawn = {"tile": str(tiles[o].id), "position": _r(p.tolist(), 3), "heading_deg": round(heading, 2)}
+                           "stops": [st.osm_id for st in r.stops if st.key in stop_w and stop_w[st.key][2] >= 0],
+                           "tiles": [str(tiles[o].id) for o, _, _, _ in placed],
+                           "pieces": [{"tile": str(tiles[o].id), "seq": seq} for o, _, _, seq in placed]})
+    # Spawn at the first stop (inside the region) of the first named route that has one (without
+    # named routes: of the first transit relation), facing along the route, in the lane.
+    for r in routes or transit:
+        placed = pieces_of.get(r.relation_id, [])
+        # Only a stop in a tile this build writes (build_tiles also decides margin tiles).
+        owned_stops = [st for st in r.stops if st.key in stop_w and stop_w[st.key][2] >= 0
+                       and (write is None or tiles[stop_w[st.key][2]].id in write)]
+        if spawn is not None or not placed or not owned_stops:
+            continue
+        # One polyline: a piece that continues the previous one drops their shared split point.
+        joined = [k == 0 or float(np.linalg.norm(placed[k][1][0] - placed[k - 1][1][-1])) > OWNER_TOLERANCE
+                  for k in range(len(placed))]
+        allpts = np.vstack([pw_k if j else pw_k[1:] for (_, pw_k, _, _), j in zip(placed, joined)])
+        # Run (pieces that continue each other) of every point: the heading stays inside one run.
+        run = np.concatenate([np.full(len(pw_k) - (0 if new else 1), r_)
+                              for r_, ((_, pw_k, _, _), new) in zip(np.cumsum(joined), zip(placed, joined))])
+        allsrc = [s for (_, _, src, _), j in zip(placed, joined) for s in (src if j else src[1:])]
+        start = stop_w[owned_stops[0].key][1]
+        i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
+        d = _run_direction(allpts, run, i)
+        if float(np.hypot(d[0], d[2])) < 1e-6:
+            continue
+        right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
+        pos = allpts[i] + right * lane_offset(profile_by_way.get(r.point_ways[allsrc[i]])) + np.array([0, 0.3, 0])
+        o = int(owners(pos[None])[0])
+        if o >= 0 and (write is None or tiles[o].id in write):
+            m = tiles[o].from_w
+            p = apply(m, pos[None])[0]
+            heading = float(np.degrees(_heading_in(m, np.array([math.atan2(-d[0], -d[2])]))[0]))
+            spawn = {"tile": str(tiles[o].id), "position": _r(p.tolist(), 3), "heading_deg": round(heading, 2)}
 
-    if spawn is None:
+    if spawn is None and routes:
         raise RegionError("no spawn point: no route has a stop inside the region")
 
     say("placed objects: traffic lights, signs, stops, street furniture")
-    keys = cfg.region_keys if cfg.region_keys is not None else region_keys((west + east) / 2, (south + north) / 2)
+    keys = cfg.region_keys if cfg.region_keys is not None else \
+        region_keys(*((west + east) / 2, (south + north) / 2) if cell is None else cell.centre())
     placed, controllers = _placed_objects(cfg, to_w, region_box, lines, layout, signals, road_meta, stop_w, keys,
-                                          routes, carriageways)
+                                          [*routes, *transit], carriageways)
     obj_pos, obj_owner, ctrl_pos, ctrl_owner = _ground_objects(placed, controllers, tiles, owners, h_ref)
     say(f"placed objects: {int((obj_owner >= 0).sum())} objects, {int((ctrl_owner >= 0).sum())} signal controllers")
 
@@ -2005,7 +2144,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     if grounded:
         sides = {}
         for ti, t in enumerate(tiles):
-            if t.id in grounded:
+            if t.id in edge_tiles and t.id in need:
                 prepared[t.id], sides[t.id] = ground_tile.prepare(t, quads_w[ti], h_ref, tile_surfaces(ti, t)[1],
                                                                   *ground_inputs[1:], path_y=t.path_y)
         edges = ground_seams.decide_edges(sides, h_ref)
@@ -2017,9 +2156,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "objects": 0, "bytes": 0,
               "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
     for ti, t in enumerate(tiles):
+        if write is not None and t.id not in write:
+            continue  # a margin tile: decided with the others, written by another build
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         ground, not_ground = None, {}
-        if t.id in grounded:
+        if t.id in edge_tiles:
             not_ground, surfaces = tile_surfaces(ti, t)
             ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *ground_inputs[1:], path_y=t.path_y,
                                                    boundary=boundaries[t.id], prepared=prepared.pop(t.id),
@@ -2089,10 +2230,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         lamp_bin = recs.astype("<f4").reshape(-1, LAMP_RECORD)
 
         stops = []
-        for osm_id, (sname, p, o) in stop_w.items():
+        for osm_id, (sname, p, o, role) in sorted(stop_all.items(), key=lambda kv: (kv[1][3] != "stop", kv[0])):
             if o == ti:
                 q = t.on_road(p[None], ROAD_LIFT)[0]
-                stops.append({"osm_id": osm_id, "name": sname, "position": _r(q.tolist(), 2)})
+                stops.append({"osm_id": osm_id, "name": sname, "position": _r(q.tolist(), 2), "role": role})
 
         gc_x = groundcover_axis(t.terrain.min_x, t.terrain.min_x + (cfg.samples - 1) * t.spacing)
         gc_z = groundcover_axis(t.terrain.min_z, t.terrain.min_z + (cfg.samples - 1) * t.spacing)
@@ -2159,7 +2300,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                               "vertices": len(ground.part.xz), "preview": cfg.ground_preview,
                               # Edges NW-NE, NE-SE, SE-SW, SW-NW decided with the neighbour tile
                               # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
-                              "shared_edges": ground_seams.shared_edges(t.id, grounded)}
+                              "shared_edges": ground_seams.shared_edges(t.id, edge_tiles)}
             for k in ("unmatched", "missing", "invalid_faces"):
                 totals[f"ground_{k}"] = totals.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {
@@ -2218,17 +2359,17 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         "frame": "enu-v1",
         "sources": sources,
         "attribution": attribution,
-        "spawn": spawn,
+        **({"spawn": spawn} if spawn is not None else {}),
         "lines": lines_meta,
         "tiles": manifest_tiles,
     }
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    return {"tiles": len(tiles), "roads": len(road_meta), "buildings": totals["buildings"],
+    written = [t for t in tiles if write is None or t.id in write]
+    return manifest, {"tiles": len(written), "roads": len(road_meta), "buildings": totals["buildings"],
             "shop_buildings": n_shopfronts, "trees": totals["trees"], "lamps": totals["lamps"],
             "stops": totals["stops"], "objects": totals["objects"], "triangles": totals["triangles"],
             "bytes": totals["bytes"],
             "water_areas": totals["water_areas"], "water_lines": totals["water_lines"],
             "decks": totals["decks"], "tunnels": totals["tunnels"],
-            "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in tiles),
+            "dem_uncovered_fraction": max(1.0 - t.covered_fraction for t in written),
             # Ground arrangement warnings (docs/ground.md): expected 0.
             **{k: v for k, v in totals.items() if k.startswith(("rail_", "ground_"))}}

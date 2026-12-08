@@ -83,7 +83,7 @@ def test_region_tiles_cover_the_line(built):
 def test_manifest_top_level(built):
     _, m, *_ = built
     assert m["format"] == "omniabus-tile-manifest"
-    assert m["format_version"] == FORMAT_VERSION == "0.8"
+    assert m["format_version"] == FORMAT_VERSION == "0.9"
     assert (m["id"], m["name"]) == ("town", "Testville")
     assert m["importer"]["name"] == "omniabus-importer" and m["importer"]["version"]
     assert m["grid"] == {"scheme": "web-mercator-xyz", "z": ZOOM}
@@ -99,7 +99,7 @@ def test_manifest_top_level(built):
 def test_manifest_parts_match_files(built):
     out, m, *_ = built
     for key, entry in m["tiles"].items():
-        assert entry["format_version"] == "0.8" and entry["min_mesher"] == MIN_MESHER == 1
+        assert entry["format_version"] == "0.9" and entry["min_mesher"] == MIN_MESHER == 1
         assert sorted(entry["parts"]) == _parts(m, key)
         for part, p in entry["parts"].items():
             assert p.get("part_version") == OPTIONAL_PARTS.get(part)
@@ -118,7 +118,7 @@ def test_tile_json_frame_and_bounds(built):
     out, m, *_ = built
     for key in m["tiles"]:
         meta = read_meta(out, key)
-        assert meta["format"] == "omniabus-tile" and meta["format_version"] == "0.8"
+        assert meta["format"] == "omniabus-tile" and meta["format_version"] == "0.9"
         assert meta["id"] == key and meta["name"] == "Testville" and meta["frame"] == "enu-v1"
         t = TileId.parse(key)
         o = meta["origin"]
@@ -282,11 +282,12 @@ def test_routes_are_split_into_pieces_with_shared_vertices(built):
     (line,) = m["lines"]
     assert line["osm_relation"] == 500 and line["ref"] == "99" and line["name"] == "Bus 99: Alpha => Beta"
     assert line["stops"] == [20, 21]
-    assert len(line["tiles"]) >= 3
+    assert len(line["tiles"]) >= 3 and [p["tile"] for p in line["pieces"]] == line["tiles"]
     pieces = []
-    for i, key in enumerate(line["tiles"]):
-        (p,) = [r for r in view.metas[key]["routes"] if r["osm_relation"] == 500 and r["piece"] == i]
-        assert set(p) == {"osm_relation", "ref", "name", "piece", "points", "lane_offsets"}
+    for ref in line["pieces"]:
+        key = ref["tile"]
+        (p,) = [r for r in view.metas[key]["routes"] if r["osm_relation"] == 500 and r["seq"] == ref["seq"]]
+        assert set(p) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
         assert len(p["points"]) == len(p["lane_offsets"]) >= 2
         pieces.append(view._move(key, p["points"]))
     for a, b in zip(pieces, pieces[1:]):
@@ -297,6 +298,7 @@ def test_routes_are_split_into_pieces_with_shared_vertices(built):
     assert np.abs(pts[:, 2]).max() < 1.0  # the line runs along z = 0 of the town frame
     stops = {s["osm_id"]: s for s in view.stops()}
     assert sorted(stops) == [20, 21] and [stops[k]["name"] for k in (20, 21)] == ["Alpha", "Beta"]
+    assert {stops[k]["role"] for k in (20, 21)} == {"stop"}
 
 
 def test_spawn_is_on_the_route_heading_east(built):
@@ -389,10 +391,7 @@ def test_geoid_raster(built, tmp_path):
     with rasterio.open(geoid, "w", driver="GTiff", width=20, height=20, count=1, dtype="float32", crs="EPSG:4326",
                        transform=from_origin(LON0 - 1, LAT0 + 1, 0.1, 0.1)) as ds:
         ds.write(np.full((20, 20), GEOID, np.float32), 1)
-    tiles = region_tiles_for_routes(routes, ZOOM, 0)[:1]
     a, b = tmp_path / "a", tmp_path / "b"
-    with pytest.raises(ValueError, match="leaves the region"):
-        build_region(RegionConfig("g", pbf, dem, tiles, geoid=geoid, samples=33), routes, str(a))
     routes_short = find_routes(pbf, "99")
     full = region_tiles_for_routes(routes_short, ZOOM, 0)
     build_region(RegionConfig("g", pbf, dem, full, geoid=geoid, samples=33), routes, str(a))

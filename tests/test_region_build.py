@@ -1,116 +1,16 @@
-"""Region-level behaviour of build_region: route splitting, atomic output, early failures, limits."""
+"""Region-level behaviour of build_region: atomic output, early failures, limits."""
 
 import json
 
 import numpy as np
 import pytest
 
-from omniabus_importer.geo import EnuFrame
 from omniabus_importer.grid import TileId
 from omniabus_importer.osm_routes import find_routes
 from conftest import read_meta
-from omniabus_importer.tile_build import (MIN_PIECE_LENGTH, OWNER_TOLERANCE, RegionConfig, RegionError, _Owners,
-                                          _source, _split_route, build_region, region_tiles_for_routes)
+from omniabus_importer.tile_build import RegionConfig, RegionError, _source, build_region, region_tiles_for_routes
 
-# A 2 x 2 block of z17 tiles; the working frame sits on their common corner.
 Z = 17
-TILES = [TileId(Z, x, y) for x in (70741, 70742) for y in (45398, 45399)]
-CORNER_LON, CORNER_LAT = TILES[3].corners()[0]  # NW corner of (70742, 45399) = the shared corner
-WORK = EnuFrame(CORNER_LON, CORNER_LAT, 0.0)
-OWNERS = _Owners(WORK, TILES)
-
-
-def _p(x, z):
-    return np.array([x, 0.0, z], float)
-
-
-def _route(*xz):
-    return np.array([_p(x, z) for x, z in xz])
-
-
-def _owner_id(i):
-    t = TILES[i]
-    return (t.x, t.y)
-
-
-def _check_pieces(pieces, pts):
-    """Pieces chain up (shared split points), keep every source vertex and lie in their owner."""
-    for (_, a, _), (_, b, _) in zip(pieces, pieces[1:]):
-        assert np.array_equal(a[-1], b[0])
-    srcs = [s for k, (_, _, src) in enumerate(pieces) for s in (src if k == 0 else src[1:])]
-    assert srcs == sorted(srcs) and set(srcs) == set(range(len(pts)))
-    for k, (o, p, _) in enumerate(pieces):
-        # Route vertices inside a piece belong to its tile; split points (first/last) may lie up
-        # to OWNER_TOLERANCE on either side of the edge.
-        inner = np.array(p[1:-1]).reshape(-1, 3)
-        assert (OWNERS(inner) == o).all()
-        assert k > 0 or OWNERS(np.array(p[:1]))[0] == o
-        assert k < len(pieces) - 1 or OWNERS(np.array(p[-1:]))[0] == o
-
-
-def test_split_straight_east_west():
-    pts = _route((-100, -50), (100, -50))  # north of the corner: west tile -> east tile
-    pieces = _split_route(pts, OWNERS)
-    assert [_owner_id(o) for o, _, _ in pieces] == [(70741, 45398), (70742, 45398)]
-    split = pieces[0][1][-1]
-    assert abs(split[0]) < 0.05 and split[2] == pytest.approx(-50)  # on the meridian through the corner
-    _check_pieces(pieces, pts)
-
-
-def test_split_north_south_with_reentry():
-    pts = _route((50, -100), (50, 100), (50, -80))  # south, then back north
-    pieces = _split_route(pts, OWNERS)
-    assert [_owner_id(o) for o, _, _ in pieces] == [(70742, 45398), (70742, 45399), (70742, 45398)]
-    assert [s for s in pieces[1][2]] == [0, 1, 1]  # turn vertex 1 lives in the middle piece
-    _check_pieces(pieces, pts)
-
-
-def test_split_vertex_exactly_on_edge_makes_no_tiny_piece():
-    lon_edge_x = WORK.to_godot(CORNER_LON, CORNER_LAT + 0.0005)[0]
-    pts = _route((-100, -60), (lon_edge_x, -60), (100, -60))
-    pieces = _split_route(pts, OWNERS)
-    assert len(pieces) == 2
-    for _, p, _ in pieces:
-        assert sum(np.linalg.norm(np.diff(np.array(p), axis=0), axis=1)) >= MIN_PIECE_LENGTH
-    _check_pieces(pieces, pts)
-
-
-def test_split_through_corner_merges_the_clipped_piece():
-    """A diagonal through (almost) the shared corner clips a third tile for a few mm only."""
-    d = 0.002
-    pts = _route((-100 + d, -100), (100 + d, 100))  # NW -> SE, passing the corner 1.4 mm off
-    pieces = _split_route(pts, OWNERS)
-    assert 2 <= len(pieces) <= 3
-    for _, p, _ in pieces:
-        assert sum(np.linalg.norm(np.diff(np.array(p), axis=0), axis=1)) >= MIN_PIECE_LENGTH
-    assert np.array_equal(pieces[0][1][0], pts[0]) and np.array_equal(pieces[-1][1][-1], pts[-1])
-    for (_, a, _), (_, b, _) in zip(pieces, pieces[1:]):
-        assert np.array_equal(a[-1], b[0])
-
-
-def test_split_tiny_first_piece_is_dropped():
-    pts = _route((-0.01, -50), (100, -50))  # starts 1 cm west of the edge
-    pieces = _split_route(pts, OWNERS)
-    assert len(pieces) == 1 and _owner_id(pieces[0][0]) == (70742, 45398)
-    assert np.array_equal(pieces[0][1][0], pts[0]) and pieces[0][2][0] == 0
-
-
-def test_split_rejects_bad_routes():
-    with pytest.raises(RegionError, match="at least two points"):
-        _split_route(_route((0, 0)), OWNERS)
-    with pytest.raises(RegionError, match="leaves the region"):
-        _split_route(_route((-100, -50), (-5000, -50)), OWNERS)
-    with pytest.raises(RegionError, match="leaves the region"):
-        _split_route(_route((-5000, -50), (100, -50)), OWNERS)
-
-
-def test_split_precision():
-    pts = _route((-100, 30), (100, 30))
-    (_, a, _), _ = _split_route(pts, OWNERS)
-    split = a[-1]
-    lo, hi = split - [OWNER_TOLERANCE, 0, 0], split + [OWNER_TOLERANCE, 0, 0]
-    assert OWNERS(lo[None])[0] != OWNERS(hi[None])[0]
-
 
 def test_source_provenance(tmp_path):
     f = tmp_path / "x.tif"
@@ -190,18 +90,6 @@ def test_missing_spawn_fails_before_writing_anything(town, flat_dem, tmp_path, m
     with pytest.raises(RegionError, match="no spawn point"):
         build_region(cfg, no_stops, str(tmp_path / "x"))
     assert not written and not (tmp_path / "x").exists()
-
-
-def test_split_tiny_last_piece_and_two_tiny_first_pieces():
-    pts = _route((-100, -50), (0.01, -50))  # ends 1 cm east of the edge
-    pieces = _split_route(pts, OWNERS)
-    assert len(pieces) == 1 and _owner_id(pieces[0][0]) == (70741, 45398)
-    assert np.array_equal(pieces[0][1][-1], pts[-1]) and pieces[0][2][-1] == 1
-    # Starts 1 cm NW of the shared corner: clips two tiles for ~1 cm each before the third.
-    pts = _route((-0.007, -0.007), (0.007, 0.007), (80, 80))
-    pieces = _split_route(pts, OWNERS)
-    assert len(pieces) == 1 and _owner_id(pieces[0][0]) == (70742, 45399)
-    assert np.array_equal(pieces[0][1][0], pts[0]) and np.array_equal(pieces[0][1][-1], pts[-1])
 
 
 def test_source_location_edge_cases():

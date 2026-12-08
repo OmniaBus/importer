@@ -13,7 +13,7 @@ from shapely.geometry import Polygon
 from omniabus_importer import water
 from omniabus_importer.grid import TileId
 from omniabus_importer.osm_routes import find_routes
-from omniabus_importer.tile_build import RegionConfig, RegionError, build_region, region_tiles_for_routes
+from omniabus_importer.tile_build import FORMAT_VERSION, RegionConfig, RegionError, build_region, region_tiles_for_routes
 from conftest import LAT0, LON0, OsmBuilder, RegionView, _lonlat, make_town, read_meta, read_part
 
 ZOOM = 17  # ~200 m tiles: rows end at north 366 / 163 / -40 / -243 m of the fixture town
@@ -237,7 +237,7 @@ def test_water_part_in_manifest_and_tile_json(wet):
     with_water = 0
     for key, entry in view.manifest["tiles"].items():
         meta = view.metas[key]
-        assert entry["format_version"] == meta["format_version"] == "0.8"
+        assert entry["format_version"] == meta["format_version"] == FORMAT_VERSION
         if "water.bin" not in entry["parts"]:
             assert "water" not in meta
             continue
