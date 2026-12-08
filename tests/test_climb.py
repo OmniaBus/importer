@@ -173,3 +173,7 @@ def test_cli_dem(tmp_path, capsys):
     assert [v["climb_m"] for v in doc["lines"][0]["variants"]] == [40, 0]
     assert main(["catalogue", "--pbf", pbf, "--out", str(out), "--snapshot", SNAP,
                  "--dem", "x.tif", "--dem-resolution", "0"]) == 2
+    capsys.readouterr()
+    assert main(["catalogue", "--pbf", pbf, "--out", str(out), "--snapshot", SNAP,
+                 "--dem", str(tmp_path / "missing.tif")]) == 2
+    assert "error: terrain raster" in capsys.readouterr().err

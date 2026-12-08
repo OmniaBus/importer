@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 
 import numpy as np
 import rasterio
+import rasterio.errors
 from affine import Affine
 from pyproj import Transformer
 from rasterio.enums import Resampling
@@ -40,6 +41,10 @@ METRES_PER_DEGREE = 111_320.0  # of latitude, near enough to pick an overview
 
 Chain = Sequence[tuple[int, int]]  # (lat_e6, lon_e6) points
 Progress = Callable[[str], None]
+
+
+class ClimbError(ValueError):
+    """A terrain raster cannot be opened or read."""
 
 
 def resample_chain(chain: Chain, step: float = CLIMB_STEP_M) -> tuple[np.ndarray, np.ndarray]:
@@ -86,24 +91,18 @@ class ClimbDem:
         h = np.zeros(lon.shape)
         ok = np.zeros(lon.shape, bool)
         read = 0
+        projected: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # all samples, once per CRS
         with rasterio.Env(**_gdal_env()):
             for src in self.sources:
                 todo = np.flatnonzero(~ok)
                 if not todo.size:
                     break
-                with rasterio.open(src) as ds:
-                    x, y = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform(lon[todo], lat[todo])
-                    b = ds.bounds
-                    idx = todo[(x >= b.left) & (x <= b.right) & (y >= b.bottom) & (y <= b.top)]
-                    if not idx.size:
-                        continue
-                    # Pixel height in metres (degrees of latitude in a geographic CRS).
-                    px_m = abs(ds.res[1]) * (METRES_PER_DEGREE if ds.crs.is_geographic else 1.0)
-                    factor = max(1, math.floor(self.resolution_m / px_m))
-                    w, hh = max(2, -(-ds.width // factor)), max(2, -(-ds.height // factor))
-                    data = ds.read(1, out_shape=(hh, w), resampling=Resampling.average)
-                    transform = ds.transform @ Affine.scale(ds.width / w, ds.height / hh)
-                    model = ElevationModel.from_array(data, transform, ds.crs, ds.nodata)
+                try:
+                    model, factor, w, hh, idx = self._read(src, lon, lat, todo, projected)
+                except rasterio.errors.RasterioError as e:
+                    raise ClimbError(f"terrain raster {src}: {e}") from e
+                if model is None:
+                    continue
                 read += 1
                 cov = model.covered(lon[idx], lat[idx])
                 h[idx[cov]] = model.sample(lon[idx[cov]], lat[idx[cov]])
@@ -115,6 +114,26 @@ class ClimbDem:
             self.progress(f"climb: {read} of {len(self.sources)} rasters read, "
                           f"{int(ok.sum())} of {ok.size} samples covered")
         return h, ok
+
+    def _read(self, src, lon, lat, todo, projected):
+        """(model, factor, width, height, sample indices) of the raster `src` averaged down, or
+        model None when none of the samples `todo` lies inside it (then it is not read)."""
+        with rasterio.open(src) as ds:
+            key = ds.crs.to_wkt()
+            if key not in projected:
+                projected[key] = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform(lon, lat)
+            x, y = projected[key][0][todo], projected[key][1][todo]
+            b = ds.bounds
+            idx = todo[(x >= b.left) & (x <= b.right) & (y >= b.bottom) & (y <= b.top)]
+            if not idx.size:
+                return None, 0, 0, 0, idx
+            # Pixel height in metres (degrees of latitude in a geographic CRS).
+            px_m = abs(ds.res[1]) * (METRES_PER_DEGREE if ds.crs.is_geographic else 1.0)
+            factor = max(1, math.floor(self.resolution_m / px_m))
+            w, hh = max(2, -(-ds.width // factor)), max(2, -(-ds.height // factor))
+            data = ds.read(1, out_shape=(hh, w), resampling=Resampling.average)
+            transform = ds.transform @ Affine.scale(ds.width / w, ds.height / hh)
+            return ElevationModel.from_array(data, transform, ds.crs, ds.nodata), factor, w, hh, idx
 
 
 def variant_climbs(variants: Sequence[Sequence[Chain]], dem: ClimbDem,
