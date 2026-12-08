@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .grid import TileId, apply, godot_transform, tile_lat, tile_lon
+from .grid import MAX_LAT, TileId, apply, godot_transform, tile_lat, tile_lon
 
 MIN_PIECE_LENGTH = 0.05  # m, shorter pieces (a line clipping a tile corner) merge into the previous one
 MATCH_TOLERANCE = 0.05  # m, end point of one piece to the start point of the next (ADR 0019 §4.8)
@@ -44,7 +44,7 @@ def _length(ll: list[tuple[float, float]]) -> float:
 def _tile_of(lon: float, lat: float, z: int) -> tuple[int, int]:
     n = 1 << z
     x = math.floor((lon + 180.0) / 360.0 * n)
-    r = math.radians(lat)
+    r = math.radians(min(max(lat, -MAX_LAT), MAX_LAT))
     y = math.floor((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * n)
     return min(max(x, 0), n - 1), min(max(y, 0), n - 1)
 

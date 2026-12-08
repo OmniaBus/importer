@@ -1217,6 +1217,14 @@ def _profile_height(q: np.ndarray, ways: list[int], centre_profiles) -> float | 
     return None if best is None else best[1]
 
 
+def _run_direction(pts: np.ndarray, run: np.ndarray, i: int, ahead: int = 5) -> np.ndarray:
+    """Direction of travel at point i: towards the point `ahead` further on, never past the end of
+    its run (pieces that continue each other); at a run's end, from the points before it."""
+    same = np.nonzero(run == run[i])[0]
+    j = min(i + ahead, int(same[-1]))
+    return pts[j] - pts[i] if j > i else pts[i] - pts[max(i - ahead, int(same[0]))]
+
+
 def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre_profiles, struct_ways, rail_ways,
                   to_w, surf: Surface, h_ref: float) -> np.ndarray:
     """Tile-frame points of one route piece on the road surface (on a bridge or in a tunnel at the
@@ -2079,9 +2087,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         allsrc = [s for (_, _, src, _), j in zip(placed, joined) for s in (src if j else src[1:])]
         start = stop_w[owned_stops[0].key][1]
         i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
-        same = np.nonzero(run == run[i])[0]
-        j = min(i + 5, int(same[-1]))
-        d = allpts[j] - allpts[i] if j > i else allpts[i] - allpts[max(i - 5, int(same[0]))]
+        d = _run_direction(allpts, run, i)
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))

@@ -169,3 +169,16 @@ def test_variant_starts_a_circular_line_at_its_beginning():
 def test_a_segment_over_the_antimeridian_is_refused():
     with pytest.raises(ValueError, match="antimeridian"):
         split_lonlat([(179.999, 0.1), (-179.999, 0.1)], 14)
+
+
+def test_tiles_near_the_poles_do_not_fail():
+    assert [p.tile.y for p in split_lonlat([(10.0, -89.9999999), (10.0, -89.99)], 14)] == [16383]
+
+
+def test_spawn_direction_stays_in_its_run():
+    from omniabus_importer.tile_build import _run_direction
+    pts = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [50, 0, 50], [50, 0, 60], [50, 0, 70]], float)
+    run = np.array([0, 0, 0, 1, 1, 1])
+    assert np.allclose(_run_direction(pts, run, 0), [2, 0, 0])  # not across the gap into run 1
+    assert np.allclose(_run_direction(pts, run, 2), [2, 0, 0])  # at the run's end: from behind
+    assert np.allclose(_run_direction(pts, run, 3), [0, 0, 20])
