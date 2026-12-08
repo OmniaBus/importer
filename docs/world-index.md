@@ -33,7 +33,9 @@ The release-2 chain (`latest/world-1.json` → release index → region manifest
   made of whole z11 cells (8 × 8 tiles), never a split one: `build-tiles` decides a whole cell +
   1 ring (docs/routes.md) and writes only the requested tiles, so the extract cut and the DEM
   window cover the chunk's cells + 1 ring (+ 2 km for the cut). Even a single-tile rebuild costs
-  one whole-cell decision.
+  one whole-cell decision. Cells join a chunk only if they touch one of its cells (compact cuts),
+  and each cell has one area: the area of its first wanted tile in file order, whose extract must
+  therefore cover the cell + 1 ring.
 - `overview.py` — the overview render: water, forest, settlement, main roads on a land colour.
 - `cdn_fixture.py` — the mini CDN fixture for game tests (below).
 - `ci/compat.toml` — lowest game version per tile format and part version → `min_game` of each

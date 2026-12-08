@@ -226,3 +226,27 @@ def test_decision_cells_and_context():
     cfg = areas(area())
     p = bp.plan(cfg, areas=["linz"])  # Linz: 90 tiles in 4 z11 cells, 1 chunk (≤ 120)
     assert len(p.chunks) == 1 and len({bp.decision_cell(t) for t in p.chunks[0].tiles}) == 4
+
+
+def test_chunks_only_join_touching_cells():
+    cfg = areas(area(bbox="[13.60, 48.00, 14.60, 48.55]"))
+    p = bp.plan(cfg, areas=["linz"])
+    for c in p.chunks:
+        cells = sorted({bp.decision_cell(t) for t in c.tiles})
+        # every cell touches another cell of its chunk: the decided area stays compact
+        assert len(cells) == 1 or all(any(abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1 for b in cells if b != a)
+                                      for a in cells)
+        xs = [x for x, _ in cells]
+        ys = [y for _, y in cells]
+        assert max(xs) - min(xs) <= 2 and max(ys) - min(ys) <= 2
+
+
+def test_a_z11_cell_has_one_area():
+    cfg = areas(area(), area(aid="urfahr", bbox="[14.20, 48.37, 14.40, 48.45]", osm='["https://x/c.osm.pbf"]'))
+    p = bp.plan(cfg, areas=["linz", "urfahr"])
+    seen: dict = {}
+    for c in p.chunks:
+        for cell in {bp.decision_cell(t) for t in c.tiles}:
+            assert cell not in seen, f"cell {cell} in {seen.get(cell)} and {c.id}"
+            seen[cell] = c.id
+    assert {p.assignment[t] for t in p.assignment if bp.decision_cell(t) == (1104, 708)} == {"linz"}

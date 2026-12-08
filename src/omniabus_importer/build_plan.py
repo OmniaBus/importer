@@ -243,6 +243,16 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
             from_areas.discard(t)
     if not wanted:
         raise PlanError("nothing to build: name areas, a range or a line")
+    # build-tiles decides a whole z11 cell with one set of sources: every wanted tile of a cell
+    # takes the area of the cell's first wanted tile in area file order (so an area's extract
+    # must cover its cells + 1 ring, which a cell-aligned cut needs anyway).
+    order = {a.id: n for n, a in enumerate(cfg.areas)}
+    cell_area: dict[tuple[int, int], str] = {}
+    for t in wi.sort_tiles(wanted):
+        c = decision_cell(t)
+        if c not in cell_area or order[wanted[t]] < order[cell_area[c]]:
+            cell_area[c] = wanted[t]
+    wanted = {t: cell_area[decision_cell(t)] for t in wanted}
     skipped = []
     if not force and live_index is not None:
         for t in list(wanted):
@@ -270,7 +280,9 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
 
 def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
     """Whole z11 decision cells (≤ 64 tiles each), packed in order into chunks of at most
-    `chunk_tiles` tiles that stay inside one z8 cell and one area. A cell is never split."""
+    `chunk_tiles` tiles inside one z8 cell and one area. A cell joins the current chunk only if
+    it touches one of its cells (8-neighbourhood), so the decided area — extract cut and DEM
+    window — stays compact. A cell is never split."""
     if chunk_tiles < (1 << 2 * (wi.TILE_ZOOM - DECISION_ZOOM)):
         raise PlanError(f"chunk size {chunk_tiles} is smaller than one z{DECISION_ZOOM} cell")
     cells: dict[tuple, list[str]] = {}
@@ -280,14 +292,20 @@ def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
         cells.setdefault((wanted[t], cx >> shift, cy >> shift, cy, cx), []).append(t)
     chunks: list[Chunk] = []
     cur: list[str] = []
+    cur_cells: list[tuple[int, int]] = []
     cur_key = None
+
+    def touches(c) -> bool:
+        return any(abs(c[0] - o[0]) <= 1 and abs(c[1] - o[1]) <= 1 for o in cur_cells)
+
     for key in sorted(cells):  # area, z8 cell, then cells row by row: deterministic
         tiles = wi.sort_tiles(cells[key])
-        group = key[:3]
-        if cur and (cur_key != group or len(cur) + len(tiles) > chunk_tiles):
+        group, cell = key[:3], (key[4], key[3])
+        if cur and (cur_key != group or len(cur) + len(tiles) > chunk_tiles or not touches(cell)):
             chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
-            cur = []
+            cur, cur_cells = [], []
         cur += tiles
+        cur_cells.append(cell)
         cur_key = group
     if cur:
         chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
