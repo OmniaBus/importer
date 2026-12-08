@@ -31,6 +31,7 @@ MAX_RUN_TILES = 2000
 DECISION_ZOOM = 11
 CHUNK_BUFFER_M = 2000.0  # extract cut around the decided area (ADR 0017 §6: influence radius < buffer)
 CELL_ZOOM = 8  # chunks stay inside one z8 cell (compact extracts)
+MAX_CHUNK_CELLS = 2  # z11 cells per chunk, each way
 
 
 class PlanError(ValueError):
@@ -243,16 +244,15 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
             from_areas.discard(t)
     if not wanted:
         raise PlanError("nothing to build: name areas, a range or a line")
-    # build-tiles decides a whole z11 cell with one set of sources: every wanted tile of a cell
-    # takes the area of the cell's first wanted tile in area file order (so an area's extract
-    # must cover its cells + 1 ring, which a cell-aligned cut needs anyway).
-    order = {a.id: n for n, a in enumerate(cfg.areas)}
+    # build-tiles decides a whole z11 cell with one set of sources: a cell belongs to the first
+    # area (file order) that contains any of its tiles — a property of the configuration, not
+    # of the request, so every run decides it alike. A cell no area touches (line tiles outside
+    # every area) takes the line's area. An area's extract must cover its cells + 1 ring.
     cell_area: dict[tuple[int, int], str] = {}
-    for t in wi.sort_tiles(wanted):
-        c = decision_cell(t)
-        if c not in cell_area or order[wanted[t]] < order[cell_area[c]]:
-            cell_area[c] = wanted[t]
-    wanted = {t: cell_area[decision_cell(t)] for t in wanted}
+    for a in cfg.areas:
+        for t in a.tiles():
+            cell_area.setdefault(decision_cell(t), a.id)
+    wanted = {t: cell_area.get(decision_cell(t), area_id) for t, area_id in wanted.items()}
     skipped = []
     if not force and live_index is not None:
         for t in list(wanted):
@@ -281,8 +281,9 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
 def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
     """Whole z11 decision cells (≤ 64 tiles each), packed in order into chunks of at most
     `chunk_tiles` tiles inside one z8 cell and one area. A cell joins the current chunk only if
-    it touches one of its cells (8-neighbourhood), so the decided area — extract cut and DEM
-    window — stays compact. A cell is never split."""
+    it touches one of its cells (8-neighbourhood) and the chunk then spans at most
+    MAX_CHUNK_CELLS cells each way, so the decided area — extract cut and DEM window (~3.4 GB of
+    1 m DEM for 2 × 2 cells + ring) — stays bounded. A cell is never split."""
     if chunk_tiles < (1 << 2 * (wi.TILE_ZOOM - DECISION_ZOOM)):
         raise PlanError(f"chunk size {chunk_tiles} is smaller than one z{DECISION_ZOOM} cell")
     cells: dict[tuple, list[str]] = {}
@@ -296,7 +297,11 @@ def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
     cur_key = None
 
     def touches(c) -> bool:
-        return any(abs(c[0] - o[0]) <= 1 and abs(c[1] - o[1]) <= 1 for o in cur_cells)
+        if not any(abs(c[0] - o[0]) <= 1 and abs(c[1] - o[1]) <= 1 for o in cur_cells):
+            return False
+        xs = [o[0] for o in cur_cells] + [c[0]]
+        ys = [o[1] for o in cur_cells] + [c[1]]
+        return max(xs) - min(xs) < MAX_CHUNK_CELLS and max(ys) - min(ys) < MAX_CHUNK_CELLS
 
     for key in sorted(cells):  # area, z8 cell, then cells row by row: deterministic
         tiles = wi.sort_tiles(cells[key])

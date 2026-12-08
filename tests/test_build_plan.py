@@ -250,3 +250,22 @@ def test_a_z11_cell_has_one_area():
             assert cell not in seen, f"cell {cell} in {seen.get(cell)} and {c.id}"
             seen[cell] = c.id
     assert {p.assignment[t] for t in p.assignment if bp.decision_cell(t) == (1104, 708)} == {"linz"}
+
+
+def test_diagonal_line_chunks_stay_small():
+    cfg = areas(area(bbox="[13.60, 48.00, 14.60, 48.55]"))
+    line = [f"14/{8800 + i}/{5650 + i + d}" for i in range(26) for d in (0, 1, 2)]  # ~40 km diagonal
+    p = bp.plan(cfg, line=("linz", line))
+    for c in p.chunks:
+        cells = {bp.decision_cell(t) for t in c.tiles}
+        assert max(x for x, _ in cells) - min(x for x, _ in cells) < bp.MAX_CHUNK_CELLS
+        assert max(y for _, y in cells) - min(y for _, y in cells) < bp.MAX_CHUNK_CELLS
+        w, s, e, n = c.bbox()
+        assert (e - w) * 74 < 35 and (n - s) * 111 < 35  # km
+
+
+def test_cell_area_does_not_depend_on_the_request():
+    cfg = areas(area(), area(aid="urfahr", bbox="[14.20, 48.37, 14.40, 48.45]", osm='["https://x/c.osm.pbf"]'))
+    by_area = bp.plan(cfg, areas=["linz", "urfahr"]).assignment
+    by_range = bp.plan(cfg, tile_range="14/8838/5664-5666").assignment
+    assert all(by_range[t] == by_area[t] for t in by_range)
