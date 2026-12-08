@@ -150,6 +150,11 @@ orthometric; the climb is a difference, so no geoid is needed. Attribution (CC B
 "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0".
 Only the derived `climb_m` numbers are published.
 
+A raster that cannot be read (BEV moved the release, an outage past GDAL's retries) fails the
+job on purpose instead of dropping the climb of its area: the catalogue's bytes must not depend
+on network luck, and a moved release has to be noticed. Re-run the job, or update the URLs in
+`ci/catalogue.toml`.
+
 ## Publishing (not automated yet)
 
 Once CDN phase 1 runs (ADR 0016), the release job uploads the output directory to

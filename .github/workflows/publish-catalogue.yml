@@ -35,6 +35,7 @@ on:
       - src/omniabus_importer/overview.py
       - src/omniabus_importer/catalogue.py
       - src/omniabus_importer/climb.py
+      - src/omniabus_importer/dem_window.py
       - src/omniabus_importer/elevation.py
 
 permissions:
