@@ -96,6 +96,7 @@ PYLON_LEG = 3.0  # m, pylon leg across the deck
 PYLON_WIDTH = 3.0  # m, pylon along the deck
 PYLON_GAP = 0.5  # m between a deck edge and a pylon leg
 PYLON_REACH = 40.0  # m beyond the deck edge a pylon leg may move out to stand clear
+PYLON_SHIFT_STEP = 2.5  # m: a pylon moves along the deck in these steps (up to 10 % of it) to stand clear
 END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
 PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
     BEAM: {ROAD: 35.0, MIXED: 35.0, RAIL: 30.0, PATH: 25.0},
@@ -428,25 +429,59 @@ def _leaves_on_both_sides(under: LineString, bridge: LineString, c, apart: float
     for sign in (-1.0, 1.0):
         t = at + sign * np.arange(2.0, SHALLOW_REACH + 2.0, 2.0)
         t = t[(t >= 0.0) & (t <= under.length)]
-        if not len(t) or float(shapely.distance(shapely.points(
-                np.array([under.interpolate(v).coords[0] for v in t])), bridge).max()) <= apart:
+        if not len(t) or float(shapely.distance(shapely.line_interpolate_point(under, t), bridge).max()) <= apart:
             return False
     return True
 
 
-def _is_crossing(under: LineString, bridge: LineString, c, min_sin: float, apart: float | None) -> bool:
+def _course(lines: Sequence[LineString], k: int, same: Callable[[int], bool], tree=None) -> LineString:
+    """Line k continued through the lines (`same(j)`) that start or end where it does, as far
+    as SHALLOW_REACH beyond both ends: one OSM way often ends right after a crossing."""
+    tree = tree if tree is not None else shapely.STRtree(lines)
+    parts, ends, seen = [lines[k]], [], {k}
+    for e in (lines[k].coords[0], lines[k].coords[-1]):
+        ends.append((shapely.Point(e), 0.0))
+    while ends:
+        pt, used = ends.pop()
+        if used >= SHALLOW_REACH:
+            continue
+        for j in sorted(int(v) for v in tree.query(pt.buffer(1e-3))):
+            if j in seen or not same(j):
+                continue
+            a, b = shapely.Point(lines[j].coords[0]), shapely.Point(lines[j].coords[-1])
+            if a.distance(pt) <= 1e-3:
+                far = b
+            elif b.distance(pt) <= 1e-3:
+                far = a
+            else:
+                continue
+            seen.add(j)
+            parts.append(lines[j])
+            ends.append((far, used + lines[j].length))
+    if len(parts) == 1:
+        return lines[k]
+    merged = shapely.line_merge(shapely.union_all(parts))
+    mid = lines[k].interpolate(0.5, normalized=True)
+    for g in getattr(merged, "geoms", [merged]):
+        if g.distance(mid) <= 1e-6:
+            return g
+    return lines[k]
+
+
+def _is_crossing(under: LineString, bridge: LineString, c, min_sin: float, apart: float | None,
+                 course: LineString | None = None) -> bool:
     """`under` and `bridge` meeting at `c` cross there: at an angle of at least `min_sin`, or
     shallower but leaving each other on both sides (`apart`: the two half widths; None: only
-    the angle counts)."""
+    the angle counts; `course`: `under` with the ways continuing it, see `_course`)."""
     du = _direction(under, under.project(c))
     db = _direction(bridge, bridge.project(c))
     if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
         return True
-    return apart is not None and _leaves_on_both_sides(under, bridge, c, apart)
+    return apart is not None and _leaves_on_both_sides(course or under, bridge, c, apart)
 
 
 def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSING_SIN,
-             apart: float | None = None) -> bool:
+             apart: float | None = None, course: LineString | None = None) -> bool:
     """`under` passes under `bridge`: their courses intersect at an angle (ways running along
     the bridge or its approach, such as tram tracks or sidewalks at grade, do not), or with
     `apart` (the two half widths) at a shallow angle from one side of it to the other."""
@@ -456,7 +491,7 @@ def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSIN
     pts = [inter] if inter.geom_type == "Point" else [g for g in getattr(inter, "geoms", [inter])]
     for g in pts:
         c = g.representative_point() if g.geom_type != "Point" else g
-        if _is_crossing(under, bridge, c, min_sin, apart):
+        if _is_crossing(under, bridge, c, min_sin, apart, course):
             return True
     return False
 
@@ -470,7 +505,8 @@ def _shared_vertices(a: np.ndarray, b: np.ndarray, tol: float = 1e-6) -> np.ndar
 
 
 def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
-               min_sin: float = MIN_CROSSING_SIN, apart: float | None = None) -> list[tuple[float, float]]:
+               min_sin: float = MIN_CROSSING_SIN, apart: float | None = None,
+               course: LineString | None = None) -> list[tuple[float, float]]:
     """Points where `under` crosses `bridge` (at an angle, or shallower from one side to the
     other with `apart`, see `_crosses`), at least SHARED_NODE_GAP from the shared vertices
     `shared` (where a ramp branches off, the two only touch)."""
@@ -482,7 +518,7 @@ def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
         c = g if g.geom_type == "Point" else g.representative_point()
         if len(shared) and np.hypot(shared[:, 0] - c.x, shared[:, 1] - c.y).min() < SHARED_NODE_GAP:
             continue
-        if _is_crossing(under, bridge, c, min_sin, apart):
+        if _is_crossing(under, bridge, c, min_sin, apart, course):
             out.append((c.x, c.y))
     return out
 
@@ -493,6 +529,7 @@ class Clearance:
     def __init__(self):
         self.items: list[_Under] = []
         self._tree = None
+        self._courses: dict | None = None
 
     def add(self, pts: np.ndarray, ys: np.ndarray, half: float, clearance: float, layer: int,
             nodes: Sequence[int] = (), ramp: bool = False, water: bool = False) -> None:
@@ -502,6 +539,7 @@ class Clearance:
         self.items.append(_Under(LineString(pts), pts, np.asarray(ys, float), half, clearance, layer,
                                  frozenset(nodes), ramp, water))
         self._tree = None
+        self._courses = None
 
     def _query(self, geom):
         if not self.items:
@@ -532,13 +570,14 @@ class Clearance:
             d = shapely.distance(shapely.points(pts), u.line)
             near = d <= u.half + half + reach
             if nodes and u.nodes & nodes:
-                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts), apart=u.half + half)
+                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts), apart=u.half + half,
+                                course=self._course(int(k)))
                 if not at:
                     continue
                 # Only around the crossings: beside the shared node the two run side by side.
                 around = u.half + half + reach + SHARED_CROSSING_REACH
                 near &= shapely.distance(shapely.points(pts), shapely.multipoints(at)) <= around
-            elif not _crosses(u.line, bridge, apart=u.half + half):
+            elif not _crosses(u.line, bridge, apart=u.half + half, course=self._course(int(k))):
                 continue
             if not near.any():
                 continue
@@ -555,17 +594,28 @@ class Clearance:
         return max((2.0 * u.half for k in self._query(bridge) for u in [self.items[int(k)]]
                     if u.water and u.layer < layer and _crosses(u.line, bridge, apart=u.half + half)), default=0.0)
 
+    def _course(self, k: int) -> LineString:
+        """Item k continued through the items at its layer joining its ends (cached)."""
+        if self._courses is None:
+            self._courses = {}
+        if k not in self._courses:
+            self._query(self.items[k].line)  # builds the tree
+            lines = [u.line for u in self.items]
+            layer = self.items[k].layer
+            self._courses[k] = _course(lines, k, lambda j: self.items[j].layer == layer, self._tree)
+        return self._courses[k]
+
     def blocked(self, layer: int, nodes: Sequence[int] = (), near=None, crossing: LineString | None = None,
-                ramps_only: bool = False):
+                ramps_only: bool = False, dry: bool = False):
         """Footprint (shapely geometry) where no pier may stand under a deck at `layer`
         (only ways within the geometry `near`, if given; only ways crossing `crossing`, if given;
-        only roads and railways with `ramps_only`)."""
+        only roads and railways with `ramps_only`; no waterways with `dry`)."""
         nodes = set(nodes)
         idx = self._query(near) if near is not None else range(len(self.items))
         geoms = [self.items[int(k)].line.buffer(self.items[int(k)].half + 1.0) for k in sorted(idx)
                  if self.items[int(k)].layer < layer and not (nodes and self.items[int(k)].nodes & nodes)
                  and (crossing is None or _crosses(self.items[int(k)].line, crossing))
-                 and (not ramps_only or self.items[int(k)].ramp)]
+                 and (not ramps_only or self.items[int(k)].ramp) and not (dry and self.items[int(k)].water)]
         return shapely.union_all(geoms) if geoms else None
 
 
@@ -1357,7 +1407,8 @@ def _supports(d: Deck, clearance: Clearance, ground, decks: Sequence[Deck] = ())
         _arch_or_tied(d, ground)
     if d.structure in (CABLE_STAYED, SUSPENSION):
         if d.primary:
-            _pylons(d, ground, at, across, nl, blocked, [o for o in decks if o is not d])
+            _pylons(d, ground, at, across, nl, clearance.blocked(d.layer, (), near, dry=True),
+                    [o for o in decks if o is not d])
         else:
             d.structure = BEAM  # approach ramps and side decks of a cable-stayed bridge
 
@@ -1403,19 +1454,15 @@ def _pylons(d: Deck, ground, at, across, nl, blocked=None, others: Sequence[Deck
     if blocked is not None:
         shapes.append(blocked)
     obstacles = shapely.union_all(shapes) if shapes else None
-    for t in targets:
-        piers = [u for u in d.supports if u.kind in (COLUMN, WALL_PIER)]
-        near = min(piers, key=lambda u: abs(u.station - t), default=None)
-        if near is not None and abs(near.station - t) <= 0.25 * L:
-            d.supports.remove(near)
-            t = near.station
-        i, p, y, dep = at(t)
-        h = across(i)
+    def legs(t: float):
+        """Outer faces of the left and right leg (m from the centreline) at station t, and
+        whether both stand clear of the obstacles within PYLON_REACH."""
+        i, p, _, _ = at(t)
         tangent = np.array([-nl[i][1], nl[i][0]])
-        reach = []  # outer face of the leg on the left, on the right (m from the centreline)
+        reach, free = [], True
         for side, w in ((1.0, float(d.w_left[i])), (-1.0, float(d.w_right[i]))):
             a = w + PYLON_GAP
-            while a < w + PYLON_REACH:
+            while True:
                 c = p + nl[i] * side * (a + PYLON_LEG / 2)
                 leg = Polygon([c + nl[i] * u_ + tangent * v_ for u_, v_ in
                                ((PYLON_LEG / 2, PYLON_WIDTH / 2), (-PYLON_LEG / 2, PYLON_WIDTH / 2),
@@ -1423,7 +1470,32 @@ def _pylons(d: Deck, ground, at, across, nl, blocked=None, others: Sequence[Deck
                 if obstacles is None or not obstacles.intersects(leg):
                     break
                 a += 1.0
+                if a >= w + PYLON_REACH:  # something runs across here: not this station
+                    a, free = w + PYLON_GAP, False
+                    break
             reach.append(a + PYLON_LEG)
+        return reach, free
+
+    for t in targets:
+        piers = [u for u in d.supports if u.kind in (COLUMN, WALL_PIER)]
+        near = min(piers, key=lambda u: abs(u.station - t), default=None)
+        if near is not None and abs(near.station - t) <= 0.25 * L:
+            d.supports.remove(near)
+            t = near.station
+        # Where a way below or another deck crosses at the station, the nearest station whose
+        # legs stand clear (else the legs right beside the deck at t).
+        reach, free = legs(t)
+        for off in np.arange(PYLON_SHIFT_STEP, 0.1 * L + 1e-9, PYLON_SHIFT_STEP):
+            if free:
+                break
+            for st_ in (t - off, t + off):
+                if 5.0 <= st_ <= L - 5.0:
+                    r, f = legs(float(st_))
+                    if f:
+                        reach, free, t = r, f, float(st_)
+                        break
+        i, p, y, dep = at(t)
+        h = across(i)
         c = p + nl[i] * (reach[0] - reach[1]) / 2
         length = reach[0] + reach[1]
         top = y - dep  # lowered under the other decks between the legs by `_pylon_tops`
@@ -1436,20 +1508,25 @@ def _pylons(d: Deck, ground, at, across, nl, blocked=None, others: Sequence[Deck
 
 def _pylon_tops(decks: list[Deck]) -> None:
     """A pylon's y_top (where the game hangs its cross girder) is the lowest underside of the
-    decks between its legs, so the girder passes under all of them."""
+    decks between its legs, so the girder passes under all of them; super_height grows by as
+    much, so the pylon top (y_top + super_height) stays where it was above the main deck."""
     lines = [LineString(o.pts) for o in decks]
     for d in decks:
+        drop = 0.0
         for u in d.supports:
             if u.kind != PYLON:
                 continue
             ax = np.array([-math.sin(u.heading), -math.cos(u.heading)]) * (u.length / 2 - PYLON_LEG)
             span = LineString([(u.x + ax[0], u.z + ax[1]), (u.x - ax[0], u.z - ax[1])])
+            top = u.y_top
             for o, ol in zip(decks, lines):
                 if ol.distance(span) > float(max(o.w_left.max(), o.w_right.max())):
                     continue
                 at_o = ol.project(nearest_points(ol, span)[0])  # where o passes the cross line
                 u.y_top = min(u.y_top, float(np.interp(at_o, arclength(o.pts), o.y - o.depth)))
             u.y_bottom = min(u.y_bottom, u.y_top - 0.2)
+            drop = max(drop, top - u.y_top)
+        d.super_height += drop
 
 
 def _arch_soffit(d: Deck, ground) -> None:

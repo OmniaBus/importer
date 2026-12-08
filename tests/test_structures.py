@@ -500,6 +500,39 @@ def test_pylon_legs_stand_beside_every_deck_of_the_outline():
     assert u.y_top > 14.0, "not under the lower ramp beside the legs"
 
 
+def _stayed(c, extra=()):
+    main = _way(1, [1, 2], [[0, 0], [200, 0]], 20.0, half=4.0, tags={"bridge:structure": "cable-stayed"})
+    decks = st.build_decks([main, *extra], [], c, _flat(0.0))
+    d = next(d for d in decks if d.osm_id == 1 and any(u.kind == st.PYLON for u in d.supports))
+    return d, next(u for u in d.supports if u.kind == st.PYLON), decks
+
+
+def test_pylon_legs_may_stand_in_the_river_the_bridge_crosses():
+    c = st.Clearance()
+    c.add(np.array([[100.0, -80.0], [100.0, 80.0]]), np.zeros(2), 60.0, st.NAVIGABLE_CLEARANCE, 0, water=True)
+    _, u, _ = _stayed(c)
+    assert u.length == pytest.approx(2 * (4.0 + st.PARAPET_MARGIN + st.PYLON_GAP + st.PYLON_LEG))
+
+
+def test_a_pylon_moves_along_the_deck_off_a_road_crossing_under_its_station():
+    c = st.Clearance()
+    c.add(np.array([[100.0, -80.0], [100.0, 80.0]]), np.zeros(2), 4.0, 4.5, 0, ramp=True)
+    d, u, _ = _stayed(c)
+    assert u.length < 2 * (4.5 + st.PYLON_GAP + st.PYLON_LEG) + 1e-6, "legs right beside the deck"
+    road = Polygon([(96.0 - 1.0, -80), (104.0 + 1.0, -80), (104.0 + 1.0, 80), (96.0 - 1.0, 80)])
+    for leg in _pylon_legs(u):
+        assert not leg.intersects(road)
+
+
+def test_the_pylon_keeps_its_height_when_its_girder_drops_under_a_lower_deck():
+    _, alone, _ = _stayed(st.Clearance())
+    low = _way(5, [8, 9], [[0, 8], [200, 8]], 8.0, half=1.5, carries=st.PATH)  # alongside, 12 m lower
+    d, u, decks = _stayed(st.Clearance(), [low])
+    assert u.y_top < alone.y_top - 5.0, "the girder passes under the low deck between the legs"
+    alone_d = _stayed(st.Clearance())[0]
+    assert u.y_top + d.super_height == pytest.approx(alone.y_top + alone_d.super_height, abs=1e-6)
+
+
 def test_a_short_overpass_lifts_its_approaches_to_clear_the_motorway():
     t = Terrain(np.zeros((160, 160), np.float32), 2.0, -160.0, -160.0)
     c = st.Clearance()
@@ -840,6 +873,17 @@ def test_a_shallow_crossing_needs_the_clearance_but_a_way_running_along_does_not
     req = c.required(bridge, 4.0, 1)
     assert req.max() == pytest.approx(6.5)
     assert np.isinf(req[np.abs(bridge[:, 0]) > 60]).all(), "only where the road is under the deck"
+
+
+def test_a_shallow_crossing_counts_when_the_way_below_is_split_right_after_it():
+    # One OSM way ends 15 m past the crossing, the next continues it: together they cross.
+    c = st.Clearance()
+    bridge = np.column_stack([np.linspace(-100, 100, 101), np.zeros(101)])
+    k = np.array([-100.0, -36.0]), np.array([100.0, 36.0])
+    cut = np.array([14.1, 5.08])  # ~15 m past the crossing at the origin
+    c.add(np.array([k[0], cut]), np.array([2.0, 2.0]), 3.0, 4.5, 0, [1, 2], ramp=True)
+    c.add(np.array([cut, k[1]]), np.array([2.0, 2.0]), 3.0, 4.5, 0, [2, 3], ramp=True)
+    assert c.required(bridge, 4.0, 1).max() == pytest.approx(6.5)
 
 
 def test_a_layer_2_flyover_clears_a_ramp_it_crosses_at_a_shallow_angle():
