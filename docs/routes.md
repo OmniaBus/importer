@@ -31,18 +31,24 @@ tile:
 - **Edges.** A piece that leaves the tile ends exactly on the tile edge: a meridian or parallel
   of the Web-Mercator grid. The crossing is found in WGS84 by linear interpolation between the two
   OSM nodes, so it depends only on those nodes. Its height is the decided centre-line height of
-  the way there (road network profile, `PROFILE_SNAP`). Off the road network (e.g. a tram on its
-  own track) it is the tile's road surface instead. Both tiles place that geodetic point in their
-  own frame, so the two ends are the same point to 1 mm (output rounding). A piece shorter than 0.05 m that only clips a tile corner joins the piece
-  before it, so a piece may end a few centimetres past the tile's edge.
+  the way there: the road network profile (`PROFILE_SNAP`), else for a tram on its own track
+  the rail top of its tracks (`RAIL_SNAP`). Both tiles place that geodetic point in their own
+  frame, so the two ends are the same point to 1 mm (output rounding). A way that is neither a
+  road nor a track falls back to each tile's own road surface: horizontally the same, vertically
+  only as close as the two heightfields (a few cm). A piece shorter than 0.05 m that only clips a
+  tile corner joins the piece before it, so a piece may end a few centimetres past the tile's edge.
 - A gap in the relation (ways that do not connect, or a way missing from OSM) ends a piece
   without a continuation. That piece's last point is not on the tile edge.
 
-**Stitching (reference: `route_pieces.stitch`).** Start with the piece of the relation that is
-nearest the start stop. From its last point, continue with the piece of the same relation, in
-the same tile or one of the 8 neighbours, whose first point lies within **0.05 m** after
-transforming into that tile's frame (exact transform through ECEF, `grid.godot_transform`). Take
-the nearest one that is not used yet. No match means the relation ends there, or the next tile
+**Stitching (reference: `route_pieces.stitch`, `route_pieces.variant`).** Start with the piece of
+the relation in the start stop's tile that is nearest the stop (distance to its segments). A
+piece whose nearest point to the stop is its very last point loses: a circular line ends next to
+its first stop too. Remaining ties go to the lower `seq`. From each piece's last point, continue
+with the piece of the same relation, in one of the 8 neighbours or the same tile, whose first
+point lies within **0.05 m** after transforming into that tile's frame (exact transform through
+ECEF, `grid.godot_transform`). Of those not used yet, a piece in **another tile** wins, then the
+nearer one, then the lower `seq`. A route that turns back at a tile edge starts its next pass in
+the same tile at the very same point, but it drives on into the neighbour first. No match means the relation ends there, or the next tile
 is not loaded (ADR 0019 §4.8 decides which).
 
 Golden reference for the game: `tests/fixtures/routes/line38.json`. It holds both directions of
@@ -82,8 +88,14 @@ omniabus-import build-tiles --pbf P --dem D --geoid G (--tile Z/X/Y ... | --rang
 ```
 
 It writes a normal region directory (`manifest.json` + `<z>/<x>/<y>/<part>.zst`) with exactly the
-requested tiles. No line list is needed. The `.osm.pbf` must cover the tiles plus the decision
-margin (the 2 km buffer of ADR 0019 §3.2 is enough).
+requested tiles. No line list is needed. Each z11 cell is decided as a whole (below), so the
+inputs must cover the requested tiles' **whole cells plus one tile ring**, and the `.osm.pbf`
+another `TRANSIT_MARGIN` (0.02°) for the transit relations: about 4 km around the cell at Linz.
+Missing data is no error: margin tiles outside the DEM take the nearest height. But the inputs
+are part of a tile's identity. **Every build of a cell must use the same files** (the same cut
+of the extract); otherwise its tiles are not byte-identical. `--max-tiles` limits the written tiles,
+and a call may decide at most 4 × that many (one whole cell is always allowed): a few cells, not
+scattered tiles.
 
 ### Chunk purity (ADR 0017 §6)
 

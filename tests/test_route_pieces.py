@@ -129,3 +129,38 @@ def test_stitch_follows_matching_end_points_across_frames():
 def test_stitch_needs_the_start_piece():
     with pytest.raises(StopIteration):
         stitch({"17/1/1": {"routes": []}}, 7, "17/1/1")
+
+
+def _tiles_of(routes_by_piece):
+    tiles, seqs = {}, {}
+    for rel, pieces in routes_by_piece:
+        for p in pieces:
+            xyz = p.tile.frame().to_godot(*np.array(p.lonlat).T)
+            seq = seqs.get((str(p.tile), rel), 0)
+            seqs[(str(p.tile), rel)] = seq + 1
+            tiles.setdefault(str(p.tile), {"routes": [], "stops": []})["routes"].append(
+                {"osm_relation": rel, "seq": seq, "points": xyz.tolist(), "lane_offsets": [0.0] * len(xyz)})
+    return tiles
+
+
+def test_stitch_drives_into_the_neighbour_before_turning_back():
+    """Out and back over a tile edge: at the edge the return piece in the same tile starts at the
+    same point, but the route goes on into the neighbour first."""
+    pts = _route((-100, -50), (100, -50), (-80, -50))
+    pieces = split_lonlat(pts, Z)
+    assert len(pieces) == 3 and pieces[0].tile == pieces[2].tile
+    chain = stitch(_tiles_of([(7, pieces)]), 7, str(pieces[0].tile))
+    assert [(c["tile"], c["seq"]) for c in chain] == [(str(pieces[0].tile), 0), (str(pieces[1].tile), 0),
+                                                       (str(pieces[0].tile), 1)]
+
+
+def test_variant_starts_a_circular_line_at_its_beginning():
+    from omniabus_importer.route_pieces import variant
+    pts = _route((10, 10), (150, 10), (150, 150), (10, 150), (10, 12))  # a loop inside one tile
+    tiles = _tiles_of([(9, split_lonlat(pts, Z))])
+    (key,) = tiles
+    stop = WORK.godot_to_geodetic(np.array([[30.0, 0.0, 6.0]]))  # kerb beside the first segment
+    f = TileId.parse(key).frame()
+    tiles[key]["stops"] = [{"osm_id": 1, "name": "A", "position": f.to_godot(stop[0][0], stop[1][0]).tolist()}]
+    v = variant(tiles, 9, [1])
+    assert v["length_m"] == pytest.approx(140 * 3 + 138, abs=1)

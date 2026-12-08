@@ -1372,6 +1372,12 @@ def _build_dir(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: P
         if plan is None:
             manifest, stats = _build(cfg, tiles_ids, routes, tmp, dem, geoid, say)
         else:
+            decided = sum(len(d) for d, _, _ in plan)
+            limit = max(4 * cfg.max_tiles, max(len(d) for d, _, _ in plan))  # one cell is always allowed
+            if decided > limit:
+                raise RegionError(f"the tiles lie in {len(plan)} frame cells, which means deciding {decided} tiles "
+                                  f"(more than {limit}: 4 x max_tiles, at least one cell); build them in chunks "
+                                  f"along the z{plan[0][1].z} cells")
             manifest, stats = None, {}
             for decide, cell, write in plan:
                 say(f"cell {cell}: {len(write)} tiles to write, {len(decide) - len(write)} margin tiles")
@@ -2047,7 +2053,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # named routes: of the first transit relation), facing along the route, in the lane.
     for r in routes or transit:
         placed = pieces_of.get(r.relation_id, [])
-        owned_stops = [st for st in r.stops if st.key in stop_w and stop_w[st.key][2] >= 0]
+        # Only a stop in a tile this build writes (build_tiles also decides margin tiles).
+        owned_stops = [st for st in r.stops if st.key in stop_w and stop_w[st.key][2] >= 0
+                       and (write is None or tiles[stop_w[st.key][2]].id in write)]
         if spawn is not None or not placed or not owned_stops:
             continue
         # One polyline: a piece that continues the previous one drops their shared split point.
@@ -2064,7 +2072,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
         pos = allpts[i] + right * lane_offset(profile_by_way.get(r.point_ways[allsrc[i]])) + np.array([0, 0.3, 0])
         o = int(owners(pos[None])[0])
-        if o >= 0:
+        if o >= 0 and (write is None or tiles[o].id in write):
             m = tiles[o].from_w
             p = apply(m, pos[None])[0]
             heading = float(np.degrees(_heading_in(m, np.array([math.atan2(-d[0], -d[2])]))[0]))

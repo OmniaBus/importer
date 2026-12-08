@@ -145,11 +145,14 @@ def stitch(tiles: dict[str, dict], relation: int, start_tile: str, start_seq: in
                     if (key, r["seq"]) in used:
                         continue
                     d = float(np.linalg.norm(np.asarray(r["points"][0], float) - e))
-                    if d <= tolerance and (best is None or d < best[0]):
-                        best = (d, key, r)
+                    # A piece across the edge wins over one in the same tile: a route that turns
+                    # back at the edge starts its next pass here at the very same point.
+                    rank = (key == cur_tile, d, r["seq"])
+                    if d <= tolerance and (best is None or rank < best[0]):
+                        best = (rank, key, r)
         if best is None:
             return out
-        d, cur_tile, cur = best
+        (_, d, _), cur_tile, cur = best
         used.add((cur_tile, cur["seq"]))
         m = _frame_transform(TileId.parse(cur_tile), anchor, cache)
         out.append({"tile": cur_tile, "seq": cur["seq"], "points": apply(m, np.asarray(cur["points"], float)),
@@ -168,8 +171,19 @@ def variant(tiles: dict[str, dict], relation: int, stop_ids: list[int]) -> dict:
     cands = [r for r in tiles[start_tile].get("routes", []) if r["osm_relation"] == relation]
     if not cands:
         raise LookupError(f"relation {relation}: no piece in the first stop's tile {start_tile}")
-    p0 = np.asarray(first["position"], float)
-    start = min(cands, key=lambda r: float(np.min(np.linalg.norm(np.asarray(r["points"], float) - p0, axis=1))))
+    p0 = np.asarray(first["position"], float)[[0, 2]]
+
+    def nearness(r):
+        """(the stop lies at the piece's very end, distance to the piece): a circular line ends
+        next to its first stop too, but the variant starts there."""
+        q = np.asarray(r["points"], float)[:, [0, 2]]
+        a, ab = q[:-1], np.diff(q, axis=0)
+        t = np.clip(np.einsum("ij,ij->i", p0 - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
+        d = np.linalg.norm(a + ab * t[:, None] - p0, axis=1)
+        k = int(np.argmin(d))
+        return (k == len(d) - 1 and t[k] >= 1.0, float(d[k]), r["seq"])
+
+    start = min(cands, key=nearness)
     chain = stitch(tiles, relation, start_tile, start["seq"])
     pts = np.vstack([c["points"] if k == 0 else c["points"][1:] for k, c in enumerate(chain)])
     offs = [o for k, c in enumerate(chain) for o in (c["lane_offsets"] if k == 0 else c["lane_offsets"][1:])]
@@ -205,10 +219,10 @@ def tile_metas(region) -> dict[str, dict]:
 def golden(region, pbf: str, relations: list[int]) -> dict:
     """The golden stitched variants of `relations` (docs/routes.md) from a built region directory;
     each relation's stops are its stop positions and platforms in member order, by catalogue id."""
-    import hashlib
     from pathlib import Path
 
     from .osm_routes import routes_in_bbox
+    from .tile_build import _sha256_file
     metas = tile_metas(region)
     rels = {r.relation_id: r for r in routes_in_bbox(pbf, (-180.0, -85.0, 180.0, 85.0))}
     out = []
@@ -217,5 +231,5 @@ def golden(region, pbf: str, relations: list[int]) -> dict:
         out.append({"ref": r.ref, "name": r.name, **variant(metas, rid, [s.key for s in r.stops])})
     return {"format": "omniabus-route-golden", "format_version": 1,
             "tile_format": next(iter(metas.values()))["format_version"],
-            "osm": {"file": Path(pbf).name, "sha256": hashlib.sha256(Path(pbf).read_bytes()).hexdigest()},
+            "osm": {"file": Path(pbf).name, "sha256": _sha256_file(pbf)},
             "variants": out}

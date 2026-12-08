@@ -81,6 +81,7 @@ def test_tiles_do_not_depend_on_the_chunk(transit_town, flat_dem, tmp_path):
     for name, m in manifests.items():
         for key, entry in m["tiles"].items():
             assert entry == ref[key], (name, key)
+        assert "spawn" not in m or m["spawn"]["tile"] in m["tiles"], name  # never in an unwritten tile
     # A tile built alone still shares all four ground edges with its (unwritten) neighbours.
     assert read_meta(tmp_path / "one0", str(tiles[0]))["ground"]["shared_edges"] == [True] * 4
 
@@ -121,6 +122,11 @@ def test_cli_build_tiles(transit_town, flat_dem, tmp_path, capsys, monkeypatch):
     with pytest.raises(SystemExit):
         main(argv + ["--range", "16/5-4/1"])
     rng = f"{t.z}/{t.x}-{t.x}/{t.y}"
+    with pytest.raises(SystemExit):  # refused before 268 million tile ids are made
+        main(argv + ["--range", "14/0-16383/0-16383"])
+    far = TileId(t.z, t.x + 64, t.y)  # another frame cell far away: too much to decide in one call
+    assert main(argv + ["--tile", str(t), "--tile", str(far), "--max-tiles", "40"]) == 2
+    assert "frame cells" in capsys.readouterr().err
     assert main(argv + ["--range", rng, "--tile", str(t), "--name", "Town"]) == 0
     m = json.loads((out / "manifest.json").read_text())
     assert list(m["tiles"]) == [str(t)] and read_meta(out, str(t))["name"] == "Town"

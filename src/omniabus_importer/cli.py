@@ -16,6 +16,7 @@ from .osm_routes import RouteNotFound, find_routes
 
 
 BUILD_TILES_MAX = 120  # tiles per build-tiles call: one chunk of build-tiles.yml (ADR 0019 §3.2)
+MAX_RANGE_TILES = 4096  # tiles one --range may name (the --max-tiles ceiling); checked before expanding
 
 
 def _cmd_route_info(args: argparse.Namespace) -> int:
@@ -96,11 +97,12 @@ def _tile_range(text: str) -> list[TileId]:
         y0, _, y1 = ys.partition("-")
         z, x0, y0 = int(z), int(x0), int(y0)
         x1, y1 = int(x1 or x0), int(y1 or y0)
-        if x1 < x0 or y1 < y0:
+        if x1 < x0 or y1 < y0 or (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_RANGE_TILES:
             raise ValueError
         return [TileId(z, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
     except ValueError:
-        raise argparse.ArgumentTypeError(f"tile range must be z/x0-x1/y0-y1 inside the grid, got {text!r}") from None
+        raise argparse.ArgumentTypeError(f"tile range must be z/x0-x1/y0-y1 inside the grid with at most "
+                                         f"{MAX_RANGE_TILES} tiles, got {text!r}") from None
 
 
 def _cmd_build_tiles(args: argparse.Namespace) -> int:
@@ -208,8 +210,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("build-tiles", help="build given z14 tiles (format 0.9) with the route pieces of every transit "
                                            "line in them, no line list (ADR 0019 area builds, one chunk per call)")
-    p.add_argument("--pbf", required=True, help="OpenStreetMap extract covering the tiles plus a margin (2 km)")
-    p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the tiles")
+    p.add_argument("--pbf", required=True, help="OpenStreetMap extract covering the tiles' whole z11 cells plus "
+                                                "~4 km (each cell is decided as a whole, docs/routes.md); use the "
+                                                "same file for every build of a cell")
+    p.add_argument("--dem", required=True, help="bare-earth elevation raster covering the tiles' whole z11 cells "
+                                                "plus one tile ring")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--geoid", help="geoid undulation raster N (ellipsoidal = DEM height + N)")
     g.add_argument("--geoid-constant", type=float, metavar="METRES", help="constant geoid undulation instead")
