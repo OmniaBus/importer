@@ -28,6 +28,7 @@ LINE_33 = (32271, 1149345)  # Riesenhof <-> Pleschinger See (first way of 32271 
 # Every tile lines 38 and 33 cross (the DEM ends at 14.338 E: 8844/5673 is filled in part).
 ROUTE_TILES = ["14/8841/5673", "14/8841/5674", "14/8842/5671", "14/8842/5672", "14/8842/5673", "14/8842/5674",
                "14/8843/5672", "14/8844/5672", "14/8844/5673"]
+IN_LINE = 0.15  # m, split point (exact profile) vs the line through its heightfield neighbours (docs/routes.md)
 GOLDEN = Path(__file__).parent / "fixtures" / "routes" / "line38.json"
 
 pytestmark = pytest.mark.skipif(not (PBF.is_file() and DEM.is_file() and GEOID.is_file()),
@@ -104,6 +105,12 @@ def test_lines_38_and_33_stitch_end_to_end_with_their_stops(metas, relations, ri
     # Every stop position and platform of the relation is in the tiles, matched by id, beside the route.
     assert [s["osm_id"] for s in v["stops"]] == [s.key for s in r.stops]
     pts = np.asarray(v["points"])
+    # Split points (exact decided profile) lie in line with the points around them (heightfield).
+    ends = np.cumsum([p["points"] - (k > 0) for k, p in enumerate(v["pieces"])])[:-1] - 1
+    for i in ends:
+        a, q, b = pts[i - 1], pts[i], pts[i + 1]
+        t = np.hypot(*(q - a)[[0, 2]]) / np.hypot(*(b - a)[[0, 2]])
+        assert abs(q[1] - (a[1] + t * (b[1] - a[1]))) < IN_LINE, (rid, i, q, a, b)
     for s in v["stops"]:
         d = float(np.min(np.linalg.norm((pts - np.asarray(s["position"]))[:, [0, 2]], axis=1)))
         assert d < 40.0, (s, d)

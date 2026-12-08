@@ -33,7 +33,9 @@ tile:
   of the Web-Mercator grid. The crossing is found in WGS84 by linear interpolation between the two
   OSM nodes, so it depends only on those nodes. Its height comes from the decided line of the
   way there, on the same reference as the other points: the road network profile
-  (`PROFILE_SNAP`), or the rail top of a tram's tracks (`RAIL_SNAP`). Both tiles place that geodetic point in their own
+  (`PROFILE_SNAP`), or the rail top of a tram's tracks (`RAIL_SNAP`). The inner points sample the
+  1.6 m heightfield (with its junction planes), so a split point can sit up to ~0.15 m above the
+  line through its neighbours (Linz lines 38/33: +1 to +13 cm, tested). Both tiles place that geodetic point in their own
   frame, so the two ends are the same point to 1 mm (output rounding). A way that is neither a
   road nor a track falls back to each tile's own road surface: horizontally the same, vertically
   only as close as the two heightfields (a few cm). A piece shorter than 0.05 m that only clips a

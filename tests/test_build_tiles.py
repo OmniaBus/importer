@@ -167,7 +167,6 @@ def test_split_points_lie_in_line_with_the_route(transit_town, flat_dem, tmp_pat
     metas = {k: read_meta(tmp_path / "t", k) for k in m["tiles"]}
     keys = sorted((k for k, meta in metas.items() if any(r["osm_relation"] == rel for r in meta["routes"])),
                   key=lambda k: TileId.parse(k).x)
-    west, east = (keys[0], keys[-1]) if rel == 500 else (keys[-1], keys[0])  # 603 runs west -> east too
     chain = stitch(metas, rel, keys[0])
     assert len(chain) == len(keys) >= 2 and max(c["gap"] for c in chain) < 2e-3
     for a, b in zip(chain, chain[1:]):
