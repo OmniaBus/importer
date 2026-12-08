@@ -2167,10 +2167,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     prepared, boundaries = {}, {}
     if grounded:
         sides = {}
-        for ti, t in enumerate(tiles):
-            if t.id in edge_tiles and t.id in need:
-                prepared[t.id], sides[t.id] = ground_tile.prepare(t, quads_w[ti], h_ref, tile_surfaces(ti, t)[1],
-                                                                  *ground_inputs[1:], path_y=t.path_y)
+
+        def prepare_tile(ti: int):
+            t = tiles[ti]
+            return ground_tile.prepare(t, quads_w[ti], h_ref, tile_surfaces(ti, t)[1], *ground_inputs[1:], path_y=t.path_y)
+
+        todo = [ti for ti, t in enumerate(tiles) if t.id in edge_tiles and t.id in need]
+        for ti, (prep, side) in zip(todo, parallel.fork_map(prepare_tile, todo, cfg.jobs)):
+            prepared[tiles[ti].id], sides[tiles[ti].id] = prep, side
+            for geom in side.footprints.values():
+                shapely.prepare(geom)  # as prepare() left them (a worker's preparation does not travel)
         edges = ground_seams.decide_edges(sides, h_ref)
         boundaries = {tid: ground_seams.tile_boundary(tid, sides[tid].frame, edges) for tid in sides}
         say(f"ground: {len(edges)} tile edges, {sum(len(e) for e in edges.values())} edge points")
