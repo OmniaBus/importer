@@ -351,3 +351,20 @@ def test_workflow_timeouts():
     text = (ROOT / ".github/workflows/build-tiles.yml").read_text()
     jobs = dict(re.findall(r"\n  ([a-z]+):\n(?:    .*\n)*?    timeout-minutes: (\d+)", text))
     assert jobs == {"plan": "30", "sources": "60", "build": "300", "simulate": "30", "publish": "180"}
+
+
+def test_check_live_from_a_head_file(tmp_path):
+    from omniabus_importer import world_publish as wp
+    live = tmp_path / "live"
+    region = _region(tmp_path, "r1", {"14/8842/5674": {"t.bin": b"1"}})
+    plan = wp.prepare_build(wi.make_reader(str(live)), [wp.load_region(region)], build_id="b1",
+                            compat=wi.load_compat(ROOT / "ci/compat.toml"), generated=GEN, first=True)
+    wp.write_plan(plan, tmp_path / "out")
+    head_file = tmp_path / "live-head.json"
+    head_file.write_bytes(b"")  # no pointer in the bucket: matches a first publish
+    args = ["check-live", "--live", tmp_path / "unused", "--plan", tmp_path / "out/plan.json", "--head-file", head_file]
+    assert _stage(*args).returncode == 0
+    wp.apply_local(plan, live)
+    head_file.write_bytes((live / wi.HEAD_KEY).read_bytes())  # now generation 1 is live: the plan is stale
+    r = _stage(*args)
+    assert r.returncode == 2 and "run this one again" in r.stderr

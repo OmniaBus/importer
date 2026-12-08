@@ -72,13 +72,16 @@ permissions:
   contents: read
 
 concurrency:
-  # Pull-request dry runs cancel older ones; dispatched and weekly builds run side by side (only
-  # their publish jobs queue, in cdn-publish-omniabus-cdn).
+  # Pull-request dry runs cancel older ones; dispatched and weekly builds run side by side. Their
+  # publish jobs share cdn-publish-omniabus-cdn: one runs, ONE waits — a third publish joining the
+  # group cancels the waiting one (GitHub keeps a single pending job per group). A cancelled
+  # publish is recovered with "Re-run failed jobs" while its artifacts live (7 days).
   group: ${{ github.event_name == 'pull_request' && format('build-tiles-pr-{0}', github.ref) || format('build-tiles-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GDAL_HTTP_USERAGENT: omniabus-importer-ci (+https://github.com/OmniaBus/importer)
+  MAJOR: "1"
   CDN_BASE: https://cdn.omniabus.org/
 
 jobs:
@@ -372,7 +375,13 @@ jobs:
           RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
           RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: |
-          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json
+          # The pointer straight from the bucket (no edge cache): absent = an empty file.
+          if rclone lsf --files-only "$BUCKET/latest/" | grep -qx "index-$MAJOR.json"; then
+            rclone cat "$BUCKET/latest/index-$MAJOR.json" > live-head.json
+          else
+            : > live-head.json
+          fi
+          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json --head-file live-head.json
           tools/cdn/switch_head.sh out/head "$BUCKET" index
       - name: Verify https://cdn.omniabus.org/ like the game
         if: steps.cdn.outputs.live == 'true'

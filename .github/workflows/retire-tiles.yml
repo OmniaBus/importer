@@ -23,6 +23,7 @@ permissions:
   contents: read
 
 env:
+  MAJOR: "1"
   CDN_BASE: https://cdn.omniabus.org/
 
 jobs:
@@ -113,7 +114,13 @@ jobs:
           RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
           RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
         run: |
-          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json
+          # The pointer straight from the bucket (no edge cache): absent = an empty file.
+          if rclone lsf --files-only "$BUCKET/latest/" | grep -qx "index-$MAJOR.json"; then
+            rclone cat "$BUCKET/latest/index-$MAJOR.json" > live-head.json
+          else
+            : > live-head.json
+          fi
+          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json --head-file live-head.json
           tools/cdn/switch_head.sh out/head "$BUCKET" index
       - name: Verify https://cdn.omniabus.org/ like the game
         if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'

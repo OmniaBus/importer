@@ -5,7 +5,7 @@
                                     [--inputs inputs.json] [--first] --out OUT
     python3 ci/world_stage.py catalogue --live BASE --catalogue DIR [--overview DIR] --out OUT
     python3 ci/world_stage.py retire --live BASE --range 14/x0-x1/y0-y1 --out OUT
-    python3 ci/world_stage.py check-live --live BASE --plan OUT/plan.json
+    python3 ci/world_stage.py check-live --live BASE --plan OUT/plan.json [--head-file LIVE.json]
 
 The publish jobs run this next to the CDN credentials, so it uses only the standard library
 and this repository's own `world_index` / `world_publish` modules (no installed packages; zstd
@@ -55,12 +55,19 @@ def main(argv=None) -> int:
     c.add_argument("--force", action="store_true")
     sub.choices["retire"].add_argument("--range", required=True)
     sub.choices["check-live"].add_argument("--plan", required=True)
+    sub.choices["check-live"].add_argument(
+        "--head-file", help="the live pointer read from the bucket itself (rclone cat; empty file = no head) "
+                            "instead of --live, so no edge cache can answer")
     a = ap.parse_args(argv)
     read = wi.make_reader(a.live)
     try:
         if a.cmd == "check-live":
             want = json.loads(Path(a.plan).read_text(encoding="utf-8"))["live_generation"]
-            head = wi.read_head(read)
+            if a.head_file is not None:
+                raw = Path(a.head_file).read_bytes()
+                head = wi.check_head(wi.json_of(raw, a.head_file)) if raw.strip() else None
+            else:
+                head = wi.read_head(read)
             got = head["generation"] if head else None
             if got != want:
                 raise wp.PublishError(f"the live generation is {got}, the plan was made against {want}: "

@@ -26,9 +26,11 @@ MAX_RANGE_TILES = 5000
 # Tiles per run while simulate/publish download every chunk artifact at once (~2.1 MB per
 # urban tile, artifacts + staged copy on a ~14 GB runner disk). Lifted by per-chunk publishing.
 MAX_RUN_TILES = 2000
-BLOCK = (12, 10)  # chunk blocks in tiles (x, y): 120 tiles, about 20 x 16 km at 48° N
-CHUNK_BUFFER_M = 2000.0  # extract cut around a chunk (ADR 0017 §6: influence radius < buffer)
-CELL_ZOOM = 8
+# `build-tiles` decides a whole z11 cell (8 × 8 z14 tiles) + 1 ring of tiles around it and
+# writes only the requested tiles (docs/routes.md): chunks are whole cells, never a split one.
+DECISION_ZOOM = 11
+CHUNK_BUFFER_M = 2000.0  # extract cut around the decided area (ADR 0017 §6: influence radius < buffer)
+CELL_ZOOM = 8  # chunks stay inside one z8 cell (compact extracts)
 
 
 class PlanError(ValueError):
@@ -151,14 +153,36 @@ class Chunk:
     area: str
     tiles: list[str]
 
+    def context(self) -> list[str]:
+        """Every tile `build-tiles` decides for this chunk: its z11 cells + 1 ring (the DEM window)."""
+        return decision_tiles(self.tiles)
+
     def bbox(self, buffer_m: float = CHUNK_BUFFER_M) -> tuple[float, float, float, float]:
-        """lon/lat box of the chunk's tiles plus `buffer_m` (for the extract cut)."""
+        """lon/lat box of the decided tiles plus `buffer_m` (for the extract cut)."""
         import math
-        bs = [TileId.parse(k).bounds() for k in self.tiles]
+        bs = [TileId.parse(k).bounds() for k in self.context()]
         w, s, e, n = min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs)
         dlat = buffer_m / 111_320.0
         dlon = buffer_m / (111_320.0 * math.cos(math.radians(max(abs(s), abs(n)))))
         return (round(w - dlon, 6), round(s - dlat, 6), round(e + dlon, 6), round(n + dlat, 6))
+
+
+def decision_cell(tile: str) -> tuple[int, int]:
+    _z, x, y = wi.check_tile_key(tile)
+    s = wi.TILE_ZOOM - DECISION_ZOOM
+    return x >> s, y >> s
+
+
+def decision_tiles(tiles: Iterable[str]) -> list[str]:
+    """The z11 cells of `tiles`, all their z14 tiles plus one ring around each cell."""
+    n = 1 << (wi.TILE_ZOOM - DECISION_ZOOM)
+    top = (1 << wi.TILE_ZOOM) - 1
+    out = set()
+    for cx, cy in {decision_cell(t) for t in tiles}:
+        for x in range(max(cx * n - 1, 0), min(cx * n + n, top) + 1):
+            for y in range(max(cy * n - 1, 0), min(cy * n + n, top) + 1):
+                out.add(wi.tile_key(wi.TILE_ZOOM, x, y))
+    return wi.sort_tiles(out)
 
 
 @dataclass
@@ -245,27 +269,26 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
 
 
 def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
-    """Compact blocks inside one z8 cell per area; small neighbouring blocks merge up to
-    `chunk_tiles`."""
-    groups: dict[tuple, list[str]] = {}
-    shift = wi.TILE_ZOOM - CELL_ZOOM
+    """Whole z11 decision cells (≤ 64 tiles each), packed in order into chunks of at most
+    `chunk_tiles` tiles that stay inside one z8 cell and one area. A cell is never split."""
+    if chunk_tiles < (1 << 2 * (wi.TILE_ZOOM - DECISION_ZOOM)):
+        raise PlanError(f"chunk size {chunk_tiles} is smaller than one z{DECISION_ZOOM} cell")
+    cells: dict[tuple, list[str]] = {}
+    shift = DECISION_ZOOM - CELL_ZOOM
     for t in wanted:
-        _z, x, y = wi.check_tile_key(t)
-        groups.setdefault((wanted[t], x >> shift, y >> shift, (x % 64) // BLOCK[0], (y % 64) // BLOCK[1]), []).append(t)
+        cx, cy = decision_cell(t)
+        cells.setdefault((wanted[t], cx >> shift, cy >> shift, cy, cx), []).append(t)
     chunks: list[Chunk] = []
     cur: list[str] = []
     cur_key = None
-    for key in sorted(groups):
-        tiles = wi.sort_tiles(groups[key])
-        cell = key[:3]
-        if cur and (cur_key != cell or len(cur) + len(tiles) > chunk_tiles):
+    for key in sorted(cells):  # area, z8 cell, then cells row by row: deterministic
+        tiles = wi.sort_tiles(cells[key])
+        group = key[:3]
+        if cur and (cur_key != group or len(cur) + len(tiles) > chunk_tiles):
             chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
             cur = []
-        while len(tiles) > chunk_tiles:  # only if BLOCK is larger than chunk_tiles
-            chunks.append(Chunk(f"c{len(chunks):03d}", key[0], tiles[:chunk_tiles]))
-            tiles = tiles[chunk_tiles:]
         cur += tiles
-        cur_key = cell
+        cur_key = group
     if cur:
         chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
     return chunks
@@ -284,6 +307,7 @@ def chunk_entries(p: Plan, cfg: AreaConfig) -> list[dict]:
     for c in p.chunks:
         a = cfg.area(c.area)
         out.append({"chunk": c.id, "area": a.id, "tiles": " ".join(c.tiles), "count": len(c.tiles),
+                    "context": " ".join(c.context()),
                     "bbox": " ".join(f"{v:.6f}" for v in c.bbox()), "osm": " ".join(a.osm),
                     "dem": " ".join(a.dem), "geoid": a.geoid, "cc": " ".join(a.cc)})
     return out

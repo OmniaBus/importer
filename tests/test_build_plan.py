@@ -84,8 +84,12 @@ def test_chunks_are_compact_bounded_and_deterministic():
     assert w < tw and n > tn  # 2 km buffer
     with pytest.raises(bp.PlanError, match="more than 1"):
         bp.plan(cfg, areas=["linz"], max_chunks=1)
-    small = bp.plan(cfg, areas=["linz"], chunk_tiles=7, max_chunks=1000)
-    assert all(len(c.tiles) <= 7 for c in small.chunks)
+    # A z11 decision cell is never split across chunks; a chunk can hold several.
+    cells = [{bp.decision_cell(t) for t in c.tiles} for c in p.chunks]
+    assert all(not (a & b) for i, a in enumerate(cells) for b in cells[i + 1:])
+    assert any(len(c) > 1 for c in cells)
+    with pytest.raises(bp.PlanError, match="smaller than one z11 cell"):
+        bp.plan(cfg, areas=["linz"], chunk_tiles=7)
 
 
 def test_weekly_skip_needs_same_importer_and_inputs():
@@ -115,7 +119,7 @@ def test_parse_line_and_matrix():
     assert bp.matrix(p) == [{"chunk": "c000", "area": "linz", "count": 2}]
     m = bp.chunk_entries(p, cfg)
     assert m == [{"chunk": "c000", "area": "linz", "tiles": "14/8838/5670 14/8839/5670", "count": 2,
-                  "bbox": m[0]["bbox"], "osm": "https://x/ooe.osm.pbf", "dem": "/vsicurl/https://x/d.tif",
+                  "context": m[0]["context"], "bbox": m[0]["bbox"], "osm": "https://x/ooe.osm.pbf", "dem": "/vsicurl/https://x/d.tif",
                   "geoid": "g", "cc": "AT"}]
     assert len(m[0]["bbox"].split()) == 4
 
@@ -211,3 +215,14 @@ def test_areas_do_not_revive_retired_tiles_and_runs_are_capped():
     assert "14/8838/5670" in bp.plan(cfg, areas=["linz"], live_index=live, force=True).tiles
     with pytest.raises(bp.PlanError, match="per run"):
         bp.plan(cfg, areas=["linz"], max_tiles=10)
+
+
+def test_decision_cells_and_context():
+    # 14/8838..8839/5670 lie in z11 cell (1104, 708) [x 8832-8839, y 5664-5671] -> 10 x 10 context.
+    ctx = bp.decision_tiles(["14/8838/5670", "14/8839/5670"])
+    assert len(ctx) == 100 and ctx[0] == "14/8831/5663" and ctx[-1] == "14/8840/5672"
+    assert len(bp.decision_tiles(["14/8838/5670", "14/8840/5670"])) == 180  # two neighbouring cells
+    assert bp.decision_tiles(["14/0/0"])[0] == "14/0/0" and len(bp.decision_tiles(["14/0/0"])) == 81  # grid edge
+    cfg = areas(area())
+    p = bp.plan(cfg, areas=["linz"])  # Linz: 90 tiles in 4 z11 cells, 1 chunk (≤ 120)
+    assert len(p.chunks) == 1 and len({bp.decision_cell(t) for t in p.chunks[0].tiles}) == 4

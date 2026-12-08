@@ -43,7 +43,7 @@ def _report(plan: wp.Plan | None, out: str | None, what: str) -> int:
 def _run(fn) -> int:
     try:
         return fn()
-    except (wi.WorldError, wp.PublishError, bp.PlanError, OSError) as e:
+    except (wi.WorldError, wp.PublishError, bp.PlanError, OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

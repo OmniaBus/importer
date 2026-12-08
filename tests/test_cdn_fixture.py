@@ -205,3 +205,13 @@ def test_publish_local_twice_a_day(tmp_path, capsys):
         assert cli(["publish-local", str(cdn), "--region", str(region), "--cc", "AT", "--generated", t]) == 0
     out = capsys.readouterr().out
     assert "b20261208-100000-local" in out and "b20261208-113000-local" in out
+
+
+def test_cli_reports_bad_input_without_a_traceback(tmp_path, capsys):
+    (tmp_path / "x").write_text("x")
+    assert cli(["cdn-fixture", str(tmp_path)]) == 2
+    assert "not empty" in capsys.readouterr().err
+    bad = tmp_path / "inputs.json"
+    bad.write_text("{nope")
+    assert cli(["world-plan-build", "--live", str(tmp_path / "live"), "--region", str(tmp_path), "--build-id", "b1",
+                "--importer", "x", "--inputs", str(bad), "--out", str(tmp_path / "o")]) == 2

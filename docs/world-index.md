@@ -29,7 +29,11 @@ The release-2 chain (`latest/world-1.json` → release index → region manifest
 - `world_publish.py` — plans a publish against the live state (`prepare_build`,
   `prepare_catalogue`, `prepare_retire` → `Plan`), stages it for the upload scripts
   (`write_plan`) or applies it to a local tree (`apply_local`). Also standard library only.
-- `build_plan.py` — areas / tile range / line → chunks of ≤ 120 tiles, weekly skip.
+- `build_plan.py` — areas / tile range / line → chunks of ≤ 120 tiles, weekly skip. A chunk is
+  made of whole z11 cells (8 × 8 tiles), never a split one: `build-tiles` decides a whole cell +
+  1 ring (docs/routes.md) and writes only the requested tiles, so the extract cut and the DEM
+  window cover the chunk's cells + 1 ring (+ 2 km for the cut). Even a single-tile rebuild costs
+  one whole-cell decision.
 - `overview.py` — the overview render: water, forest, settlement, main roads on a land colour.
 - `cdn_fixture.py` — the mini CDN fixture for game tests (below).
 - `ci/compat.toml` — lowest game version per tile format and part version → `min_game` of each
@@ -73,8 +77,9 @@ in their publish job, which uses the standard library only (`ci/world_stage.py`,
   verify) → publish. Failed chunks are listed in the summary and simply not published.
   Known limit: simulate and publish download every chunk's artifact at once, so a run holds at
   most 2 000 tiles (`MAX_RUN_TILES`, runner disk); Austria-scale runs need a per-chunk upload
-  loop first. The importer id is `<version>+src.<tree hash of src/>`, so the weekly skip holds
-  until the importer's code changes. Each run attempt publishes under its own build id
+  loop first. The importer id is `<version>+code.<hash of src/, ci/build_chunk.py and pyproject.toml>`,
+  so the weekly skip holds until the code that builds tiles changes (dependency versions are not
+  pinned: rebuild with `force` after a relevant upgrade). Each run attempt publishes under its own build id
   (`…-a<attempt>`), so "Re-run failed jobs" with a different set of chunks never collides with
   the immutable sources of the first attempt. Retired tiles stay retired in area and weekly
   runs; a range or line (or `force`) builds them again. A first publish (`first`) that already
