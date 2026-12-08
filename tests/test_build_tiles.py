@@ -20,7 +20,8 @@ BOX = (LON0 - 0.0045, LAT0 - 0.0005, LON0 + 0.0045, LAT0 + 0.0005)
 
 def _transit_town(osm):
     """The fixture town plus a tram line (east -> west, its first way stored the other way round)
-    with a platform way and a stop that is a platform in it, and a trolleybus line with a gap."""
+    with a platform way and a stop that is a platform in it, and a trolleybus line with a gap that
+    runs on east, over the edge of a z14 frame cell (z17 tiles 70743 | 70744)."""
     make_town(osm)
     osm.node(60, -150, -8, name="Alpha", public_transport="platform")
     osm.node(61, -150, -10)
@@ -29,7 +30,10 @@ def _transit_town(osm):
     osm.way(120, [60, 61, 62, 63, 60], public_transport="platform", name="Alpha Steig")
     osm.relation(600, [("n", 20, "platform"), ("w", 120, "platform"), ("w", 101, ""), ("w", 100, "")],
                  type="route", route="tram", ref="T", name="Tram T")
-    osm.relation(601, [("w", 100, ""), ("w", 101, ""), ("w", 103, "")], type="route", route="trolleybus", ref="O")
+    osm.node(64, 450, 0)
+    osm.way(104, [5, 64], highway="secondary", name="Hauptstrasse")  # on east, over a z14 cell edge
+    osm.relation(601, [("w", 100, ""), ("w", 101, ""), ("w", 104, ""), ("w", 103, "")], type="route",
+                 route="trolleybus", ref="O")
     osm.relation(602, [("w", 100, "")], type="route", route="hiking", ref="H")
     return osm
 
@@ -61,7 +65,7 @@ def test_decision_plan_groups_by_frame_cell_with_a_margin():
     assert margin_rings(14, 48.3) == 1 and margin_rings(17, 48.3) == 5
     (d1, c1, w1), (d2, c2, w2) = decision_plan([b, a])
     assert (c1, w1, c2, w2) == (frame_cell(a), {a}, frame_cell(b), {b})
-    assert len(d1) == 9 and a in d1 and b in d1
+    assert len(d1) == len(d2) == 100 and a in d1 and b in d1 and a in d2 and b in d2  # 8 x 8 + 1 ring
 
 
 def test_tiles_do_not_depend_on_the_chunk(transit_town, flat_dem, tmp_path):
@@ -120,3 +124,24 @@ def test_cli_build_tiles(transit_town, flat_dem, tmp_path, capsys, monkeypatch):
     assert main(argv + ["--range", rng, "--tile", str(t), "--name", "Town"]) == 0
     m = json.loads((out / "manifest.json").read_text())
     assert list(m["tiles"]) == [str(t)] and read_meta(out, str(t))["name"] == "Town"
+
+
+def test_a_frame_cell_edge_is_not_shared_but_the_route_continues(transit_town, flat_dem, tmp_path):
+    """z17 tiles 70743 | 70744 lie in different z14 frame cells: each is decided in its own cell,
+    so their common ground edge keeps a skirt, and the route pieces still meet."""
+    from omniabus_importer.grid import apply, godot_transform
+    a, b = TileId(17, 70743, 45398), TileId(17, 70744, 45398)
+    assert frame_cell(a) != frame_cell(b)
+    _build(transit_town, flat_dem, [a], tmp_path / "a")
+    _build(transit_town, flat_dem, [b], tmp_path / "b")
+    ma, mb = read_meta(tmp_path / "a", str(a)), read_meta(tmp_path / "b", str(b))
+    assert ma["ground"]["shared_edges"] == [True, False, True, True]  # NE-SE faces the other cell
+    assert mb["ground"]["shared_edges"] == [True, True, True, False]
+    m = godot_transform(a.frame(), b.frame())
+    ends = [(r["osm_relation"], apply(m, np.asarray(r["points"][-1], float)[None])[0]) for r in ma["routes"]]
+    starts = {r["osm_relation"]: np.asarray(r["points"][0], float) for r in mb["routes"]}
+    east = [(rel, e) for rel, e in ends if rel == 601]  # the trolleybus runs on east
+    assert len(east) == 1
+    for rel, e in east:
+        d = starts[rel] - e
+        assert np.hypot(d[0], d[2]) < 2e-3 and abs(d[1]) < 0.05, (rel, d)

@@ -1088,6 +1088,8 @@ def _ground_objects(placed, controllers, tiles: list[_Tile], owners: _Owners, h_
         under = np.where(under >= 0, under, fallback)
         out = p.copy()
         for ti in np.unique(under[under >= 0]):
+            if tiles[ti].terrain is None:
+                continue  # a tile this build does not write (and not next to one)
             sel = under == ti
             # Objects on a road or sidewalk (a lift) stand on the carved terrain + their lift, as
             # their surface was decided; on the ground, on the (conformed) terrain.
@@ -1307,21 +1309,25 @@ def margin_rings(z: int, lat: float) -> int:
     return max(1, math.ceil(DECISION_MARGIN / edge))
 
 
+def cell_tiles(cell: TileId, z: int, rings: int = 0) -> list[TileId]:
+    """The zoom-`z` tiles of a frame cell, plus `rings` rings of tiles around the cell."""
+    k = z - cell.z
+    n = 1 << z
+    x0, y0 = cell.x << k, cell.y << k
+    return [TileId(z, x, y) for x in range(max(x0 - rings, 0), min(x0 + (1 << k) + rings, n))
+            for y in range(max(y0 - rings, 0), min(y0 + (1 << k) + rings, n))]
+
+
 def decision_plan(tiles: list[TileId]) -> list[tuple[list[TileId], TileId, frozenset[TileId]]]:
-    """Group the tiles to write by frame cell: (tiles to decide = written + margin rings, frame
-    cell, tiles to write) per group. A written tile's output then depends only on the tile (and the
-    inputs), not on which other tiles are built in the same call (ADR 0017 §6, docs/routes.md)."""
+    """Group the tiles to write by frame cell: (tiles to decide, frame cell, tiles to write) per
+    group. The tiles to decide are always the whole cell plus `margin_rings` rings around it, so
+    every build of a tile takes its decisions from the same inputs in the same frame: its parts do
+    not depend on which other tiles are built in the same call (ADR 0017 §6, docs/routes.md)."""
     groups: dict[TileId, list[TileId]] = {}
     for t in sorted(set(tiles)):
         groups.setdefault(frame_cell(t), []).append(t)
-    plan = []
-    for cell, write in sorted(groups.items()):
-        z = write[0].z
-        n = margin_rings(z, cell.centre()[1])
-        decide = sorted({TileId(z, t.x + dx, t.y + dy) for t in write for dx in range(-n, n + 1)
-                         for dy in range(-n, n + 1) if 0 <= t.x + dx < (1 << z) and 0 <= t.y + dy < (1 << z)})
-        plan.append((decide, cell, frozenset(write)))
-    return plan
+    return [(cell_tiles(cell, write[0].z, margin_rings(write[0].z, cell.centre()[1])), cell, frozenset(write))
+            for cell, write in sorted(groups.items())]
 
 
 def _build_dir(cfg: RegionConfig, routes: list[Route], out_dir: str, progress: Progress | None,
@@ -1610,6 +1616,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         sources.append(_source("water-polygons", cfg.water_polygons, "ODbL-1.0"))
 
     grounded = ground_set(cfg)
+    if write is None:
+        need, edge_tiles = set(tile_ids), grounded
+    else:
+        # Terrain for the written tiles and their neighbours (objects and edges near them); ground
+        # edges are shared only inside the frame cell: across a cell edge the two tiles are decided
+        # in different builds, so they keep a skirt there (docs/routes.md).
+        need = {TileId(t.z, t.x + dx, t.y + dy) for t in write for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                if 0 <= t.x + dx < (1 << t.z) and 0 <= t.y + dy < (1 << t.z)} & set(tile_ids)
+        edge_tiles = frozenset(t for t in grounded if frame_cell(t) == cell)
     west = min(t.bounds()[0] for t in tile_ids)
     south = min(t.bounds()[1] for t in tile_ids)
     east = max(t.bounds()[2] for t in tile_ids)
@@ -1871,6 +1886,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     axis = (np.arange(cfg.samples) - half)
     conform_inputs = _conform_inputs(cfg, carriageway, sidewalks, elevated, paths, path_lift)
     for ti, t in enumerate(tiles):
+        if t.id not in need:
+            continue  # decided with the others, no terrain needed in this build
         s = t.spacing
         gx, gz = np.meshgrid(axis * s, axis * s)
         tsurf = Surface(t.frame, dem, geoid, h_ref)
@@ -1934,7 +1951,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             # Toward a ground neighbour of this build (stage 3) the outermost rows conform too.
             stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
                                     [_deck_in(t, decks[k]) for k in near(deck_box)],
-                                    open_sides=tuple(ground_seams.shared_edges(t.id, grounded)))
+                                    open_sides=tuple(ground_seams.shared_edges(t.id, edge_tiles)))
             say(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
@@ -2002,8 +2019,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         for chain in r.chains():
             for piece in route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z):
                 o = tile_index.get(piece.tile)
-                if o is None:
-                    continue  # outside this build: another run builds that tile
+                if o is None or tiles[o].terrain is None:
+                    continue  # not written by this build
                 src = [chain.start + i for i in piece.src]
                 pt = _route_points(tiles[o], piece, src, r.point_ways, centre_profiles, struct_ways, to_w, surf, h_ref)
                 seq = seqs.get(o, 0)
@@ -2092,7 +2109,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     if grounded:
         sides = {}
         for ti, t in enumerate(tiles):
-            if t.id in grounded:
+            if t.id in edge_tiles and t.id in need:
                 prepared[t.id], sides[t.id] = ground_tile.prepare(t, quads_w[ti], h_ref, tile_surfaces(ti, t)[1],
                                                                   *ground_inputs[1:], path_y=t.path_y)
         edges = ground_seams.decide_edges(sides, h_ref)
@@ -2108,7 +2125,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             continue  # a margin tile: decided with the others, written by another build
         nodes: dict[str, tuple[trimesh.Trimesh, np.ndarray]] = {}
         ground, not_ground = None, {}
-        if t.id in grounded:
+        if t.id in edge_tiles:
             not_ground, surfaces = tile_surfaces(ti, t)
             ground = ground_tile.build_tile_ground(t, quads_w[ti], h_ref, surfaces, *ground_inputs[1:], path_y=t.path_y,
                                                    boundary=boundaries[t.id], prepared=prepared.pop(t.id),
@@ -2248,7 +2265,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                               "vertices": len(ground.part.xz), "preview": cfg.ground_preview,
                               # Edges NW-NE, NE-SE, SE-SW, SW-NW decided with the neighbour tile
                               # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
-                              "shared_edges": ground_seams.shared_edges(t.id, grounded)}
+                              "shared_edges": ground_seams.shared_edges(t.id, edge_tiles)}
             for k in ("unmatched", "missing", "invalid_faces"):
                 totals[f"ground_{k}"] = totals.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {

@@ -74,8 +74,8 @@ can be deleted once no build is running.
 
 `build-tiles` writes exactly the given tiles (`--tile`, `--range`, default limit 120) into the
 same kind of directory, with no `lines`. Each tile's parts are byte-identical however the tiles
-are split into calls. Decisions are taken over a margin of at least one tile ring around them,
-in a working frame fixed per z11 cell (`docs/routes.md`).
+are split into calls: each z11 cell (8 × 8 tiles) is always decided as a whole, plus one ring of
+tiles, in its own working frame (`docs/routes.md`). Cut chunks along z11 cells.
 
 **Railways** (`rail.py`, part `rail.bin`). OSM `railway=rail|light_rail|tram|narrow_gauge|subway|funicular`
 (not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel

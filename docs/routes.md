@@ -89,29 +89,39 @@ margin (the 2 km buffer of ADR 0019 §3.2 is enough).
 
 A tile's parts are **byte-identical** whether it is built alone, in one chunk or in another.
 Tests: `tests/test_build_tiles.py` (synthetic, every part) and `tests/test_linz_routes.py`
-(Linz, opt-in). Two rules make this hold:
+(Linz, opt-in).
 
-1. **Decision margin.** Each call decides the requested tiles plus `margin_rings` rings of
-   neighbour tiles: at least one, and enough to cover `DECISION_MARGIN` = 1000 m (z14 at Linz:
-   1 ring, 1.6 km). Roads, profiles, junctions, structures, rail, buildings, the terrain carve,
-   and the ground edges shared with a neighbour are decided over that area. Only the requested
-   tiles are written. So every ground edge of a written tile is a shared edge
-   (`shared_edges` all `true`), also at a chunk border.
-2. **Fixed frame per cell.** All decisions are taken in one working frame. The frame is the
-   ENU frame of the tile's **z11 cell** (`FRAME_CELL_LEVELS` = 3 levels up, 8 × 8 z14 tiles), and
-   the reference height comes from a 9 × 9 DEM probe of that cell. The frame and the height do
-   not depend on which tiles are built. A call that spans several z11 cells decides each cell's
-   tiles separately (with their margins).
+The road profile is one least-squares solve over the whole area a build decides
+(`profile_solve.py`). Every change of that area moves all heights a little, and near a junction
+plane a threshold can flip. With a plain margin of one ring around the requested tiles, one Linz
+tile built alone differed from the same tile built in a pair by up to 16 cm in a few junction
+clusters 800 m inside it. So a build never decides "the requested tiles plus a margin". It
+decides a **fixed area per frame cell**:
+
+1. **Frame cell.** Every tile belongs to the cell `FRAME_CELL_LEVELS` = 3 zoom levels up: the z11
+   cell for z14 tiles, 8 × 8 tiles (~13 × 13 km at Linz). The cell gives the working frame (the
+   ENU frame at its centre) and the reference height (a 9 × 9 DEM probe over the cell).
+2. **Decision area.** A build decides the **whole cell plus `margin_rings` rings** around it
+   (at least one ring, and at least `DECISION_MARGIN` = 1000 m: 1 ring at z14, so 10 × 10 tiles).
+   It decides roads, profiles, junctions, structures, rail, buildings, lamps and objects, and
+   uses the same inputs whichever tiles are requested. Terrain and ground are computed only
+   for the requested tiles and their 8 neighbours, and only the requested tiles are written. A
+   call that spans several cells decides each cell on its own.
+3. **Ground edges** are shared (`shared_edges` `true`, decided once from both tiles) only
+   between tiles of the **same cell**. An edge or corner on a cell boundary is decided from the
+   cell's own tiles, and the game keeps a skirt there (`false`), as at a region border today. This
+   holds in every build.
+
+Inside a cell, every edge is exact. Across a cell boundary the two tiles come from two
+different decision areas. Their route ends still meet: the split point is the same lon/lat to
+1 mm, and the heights agree to the profile difference of the two cells, a few centimetres
+(tested ≤ 0.05 m on the fixture). Their terrain and roads at the boundary agree only to that
+precision, so the edge keeps a skirt.
 
 **Normalisation:** none for the parts. The manifest `id` and the tiles' `name` come from
-`--id`/`--name`, and a chunked build must pass the same `--name` to every chunk. The `sources`
-are per call.
+`--id`/`--name`; every chunk must get the same `--name`. `sources` are recorded per call.
 
-**Known limit:** two neighbouring tiles in *different* z11 cells decide their common edge in two
-different frames. Their route ends still match (WGS84 split, ≤ 1 mm). Their terrain and ground
-edges agree only to float/quantisation precision (≤ 1 quantum, see the Linz test), not
-bit for bit. Inside a z11 cell every edge is exact. `build-tiles.yml` should cut chunks along
-z11 cells (8 × 8 tiles), so a chunk pays the margin only once.
-
-**Cost:** a chunk of an 8 × 8 cell decides 10 × 10 tiles (1.56×). The margin tiles skip the
-expensive output (meshes, ground mesh, zstd), so the measured cost is lower (see the PR).
+**Chunks and cost.** `build-tiles.yml` should cut chunks along z11 cells: one cell = 64 tiles,
+≤ 120 per job. Such a chunk decides 100 tiles (1.56×) and computes terrain for those 64 tiles
+plus the 36 tiles of the ring. A single tile rebuild still decides its whole cell (100 tiles)
+and computes 9 terrains. See the PR for measured times.
