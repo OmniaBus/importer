@@ -3,7 +3,7 @@
 The line catalogue lists every bus (and trolleybus; tram ready) line found in OpenStreetMap, per
 country, so the game can offer a line browser (country → city → line → stop) without any tile.
 Design: ADR 0017 §1 in the `omniabus` repository. Code: `catalogue_scan.py` (first pass, one
-extract) and `catalogue.py` (second pass: union, lines, files).
+extract), `catalogue.py` (second pass: union, lines, files) and `climb.py` (`climb_m`).
 
 ## Running it
 
@@ -29,6 +29,9 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
 - All scans must come from one OSM snapshot and use the same modes; the build refuses mixed
   snapshots unless `--snapshot` names one explicitly.
 - `--modes` selects the OSM `route=*` values (default `bus trolleybus`; `tram` works the same way).
+- `--dem RASTER…` gives every variant the terrain covers its `climb_m` (below); without it the
+  field is left out. Local files or GDAL paths (`/vsicurl/https://…`); the first raster with
+  data wins. `--dem-resolution` (default 32 m) is what the terrain is averaged to.
 
 ## How lines are built
 
@@ -56,6 +59,16 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
    country, `also_in` the others; a line without any municipality falls back to its states.
 6. **Tiles:** every z14 Web-Mercator tile (ADR 0012) a variant's polyline touches, each followed
    by its unseen ring neighbours, in route order; a variant without ways uses its stops.
+7. **Climb** (`climb_m`, ADR 0019 §2, with `--dem`): the variant's chained ways are resampled
+   every 50 m and the heights read bilinearly from the terrain averaged to ~32 m (a cloud-
+   optimised GeoTIFF is read at its matching overview, once per run, only where samples lie);
+   `climb_m` is the sum of the positive height differences, rounded to whole metres. Each chain
+   counts on its own (the jump across a `gap` is not climbed). The averaging is the smoothing:
+   on Linz lines 38/27/46 it stays within ~5 % of the 1 m model read every 25 m (line 38
+   Rudolfstraße → Jäger im Tal: 47 m, back 9 m; 1 m model 51 m / 9 m). A variant without ways,
+   or with any sample outside the terrain (a cross-border line beyond the country's model),
+   gets no `climb_m`: the game shows "—". Use a bare-earth model (DTM): a surface model such as
+   Copernicus GLO-30 climbs every tree and building beside the road (line 38: 74 m / 40 m).
 
 ### Quality issues (per variant)
 
@@ -108,7 +121,7 @@ the same id):
             "length_m": 4467, "stop_count": 22,
             "variants": [{"relation": 32260, "name": "…", "from": "…", "to": "…",
                           "length_m": 4366, "stops": [0, 1], "tiles": [8841, 5673, 1, 0],
-                          "issues": []}]}]}
+                          "climb_m": 47, "issues": []}]}]}
 ```
 
 - `regions`: flat, parents before children, `parent` -1 = the country itself; `level` is the
@@ -118,12 +131,29 @@ the same id):
   `name` `""` if unnamed.
 - `bbox`: `[south, west, north, east]` in micro-degrees.
 - `tiles`: z14 XYZ tiles, delta-coded `[x0, y0, dx1, dy1, …]`.
+- `climb_m` (optional, additive in 0.1): metres climbed along the variant, see "How lines are
+  built" 7; absent = unknown.
 - Search fields for the browser: `ref`, `name`, `from`, `to`, `operator`, `network`, region and
   stop names.
 
 **Per-line object:** `{"format": "omniabus-line", "format_version": "0.1", "snapshot", "id",
 "mode", "ref", "countries", "tiles" (union of all variants, route order), "variants":
 [{"relation", "tiles", "stops": [[name, lat_e6, lon_e6, osm_id], …]}]}`.
+
+## Terrain in CI
+
+`publish-catalogue.yml` (`ci/catalogue.toml`, key `dem` per country) reads, for Austria, the
+**BEV ALS DTM Höhenraster 1 m** (release 2025-09-15, 55 tiles of 50 km in EPSG:3035) at its 1/32
+overview by range requests: ~10 MB per tile, ~70 s more for the whole country (2606 lines,
+11 992 variants, 95 % with a climb; measured 2026-12-08 with the 2026-12-01 extract). Heights are
+orthometric; the climb is a difference, so no geoid is needed. Attribution (CC BY 4.0):
+"Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0".
+Only the derived `climb_m` numbers are published.
+
+A raster that cannot be read (BEV moved the release, an outage past GDAL's retries) fails the
+job on purpose instead of dropping the climb of its area: the catalogue's bytes must not depend
+on network luck, and a moved release has to be noticed. Re-run the job, or update the URLs in
+`ci/catalogue.toml`.
 
 ## Publishing (not automated yet)
 

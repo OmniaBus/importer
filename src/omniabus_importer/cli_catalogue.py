@@ -8,6 +8,7 @@ import sys
 
 from .catalogue import CatalogueError, build_catalogue, write_catalogue
 from .catalogue_scan import DEFAULT_MODES, ScanError, read_scan, scan_extract, write_scan
+from .climb import DEM_RESOLUTION_M, ClimbDem
 
 
 def _progress(m: str) -> None:
@@ -30,12 +31,15 @@ def _cmd_catalogue(args: argparse.Namespace) -> int:
     try:
         scans = [read_scan(p) for p in args.scan or []]
         scans += [scan_extract(p, modes=args.modes, progress=_progress) for p in args.pbf or []]
-        cat = build_catalogue(scans, snapshot=args.snapshot, fallback_cc=args.country)
-    except (CatalogueError, ScanError) as e:
+        dem = ClimbDem(args.dem, args.dem_resolution, progress=_progress) if args.dem else None
+        cat = build_catalogue(scans, snapshot=args.snapshot, fallback_cc=args.country, dem=dem)
+    except (CatalogueError, ScanError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     write_catalogue(cat, args.out)
     print(f"catalogue {cat.snapshot} -> {args.out}: {cat.line_count} lines")
+    if args.dem:
+        print(f"  climb_m for {cat.climbed} of {cat.variant_count} variants (the others have no ways or leave the terrain)")
     if cat.skipped_unknown:
         print(f"  left out {cat.skipped_unknown} lines without a known country (see --country)")
     for c in cat.countries:
@@ -60,4 +64,9 @@ def register(sub) -> None:
                    help="country code for stops outside every complete country boundary; without it, lines "
                         "with no known country are left out")
     p.add_argument("--modes", nargs="+", default=list(DEFAULT_MODES), help="route modes for --pbf")
+    p.add_argument("--dem", nargs="+",
+                   help="terrain rasters (local files or GDAL paths such as /vsicurl/https://...; the first one with "
+                        "data wins) for the variants' climb_m; without them no climb_m is written")
+    p.add_argument("--dem-resolution", type=float, default=DEM_RESOLUTION_M,
+                   help=f"metres the terrain is averaged to for the climb (default {DEM_RESOLUTION_M:g})")
     p.set_defaults(func=_cmd_catalogue)

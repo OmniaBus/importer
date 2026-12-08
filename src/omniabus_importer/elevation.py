@@ -20,11 +20,22 @@ class ElevationModel:
 
     def __init__(self, path: str):
         self._ds = rasterio.open(path)
-        self._data = self._ds.read(1).astype(np.float64)
-        self._inv = ~self._ds.transform
-        epsg = self._ds.crs.to_epsg() if self._ds.crs else 4326
-        self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", self._ds.crs, always_xy=True)
-        self.nodata = self._ds.nodata
+        self._setup(self._ds.read(1), self._ds.transform, self._ds.crs, self._ds.nodata)
+
+    @classmethod
+    def from_array(cls, data: np.ndarray, transform, crs, nodata=None) -> "ElevationModel":
+        """A model of an in-memory raster (e.g. a decimated read of a remote one)."""
+        m = cls.__new__(cls)
+        m._ds = None
+        m._setup(data, transform, crs, nodata)
+        return m
+
+    def _setup(self, data: np.ndarray, transform, crs, nodata) -> None:
+        self._data = np.asarray(data).astype(np.float64)
+        self._inv = ~transform
+        epsg = crs.to_epsg() if crs else 4326
+        self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+        self.nodata = nodata
         bad = ~np.isfinite(self._data)
         if self.nodata is not None:
             bad |= self._data == self.nodata
@@ -37,7 +48,8 @@ class ElevationModel:
             self._data = self._data[ri, ci]
 
     def close(self) -> None:
-        self._ds.close()
+        if self._ds is not None:
+            self._ds.close()
 
     def _locate(self, lon, lat):
         """Continuous pixel coordinates (pixel centres at integers) of lon/lat points."""

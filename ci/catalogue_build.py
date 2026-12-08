@@ -5,8 +5,9 @@
 
 Downloads the extracts of ci/catalogue.toml (md5-checked; `--osm` maps a URL to a local file
 instead, for tests and local runs), builds the catalogue of all of them (one snapshot; the
-cross-border union of contract/line-catalogue) into DIR/catalogue and renders the overview
-rasters over the union of the country boxes into DIR/overview.
+cross-border union of contract/line-catalogue; climb_m from the countries' `dem` rasters) into
+DIR/catalogue and renders the overview rasters over the union of the country boxes into
+DIR/overview.
 """
 
 from __future__ import annotations
@@ -56,8 +57,9 @@ def main(argv=None) -> int:
                 raise SystemExit(f"error: md5 of {final} is {got}, expected {want}: run again")
             pbfs.append(str(dst))
     single = [c["cc"] for c in cfg["country"]]
+    dem = [src for c in cfg["country"] for src in c.get("dem", [])]
     run("catalogue", "--pbf", *pbfs, "--out", str(out / "catalogue"),
-        *(["--country", single[0]] if len(single) == 1 else []))
+        *(["--country", single[0]] if len(single) == 1 else []), *(["--dem", *dem] if dem else []))
     boxes = [c["bbox"] for c in cfg["country"]]
     bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
     run("overview", "--pbf", *pbfs, "--bbox", *(str(v) for v in bbox), "--out", str(out / "overview"))
