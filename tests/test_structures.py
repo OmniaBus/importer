@@ -283,6 +283,23 @@ def test_pack_layout_and_roundtrip():
     assert np.allclose(d["points"], pts) and d["supports"][0][:2] == (st.ABUTMENT, st.CONCRETE)
     assert back["tunnels"][0]["osm_id"] == 42 and back["tunnels"][0]["flags"] == st.UNLIT
     assert np.allclose(back["holes"][0], hole)
+    assert back["decks"][0]["supports"][0][6] == pytest.approx(0.5, abs=1e-6), "unpack inverts pack"
+
+
+def test_supports_go_across_the_deck_in_the_game_convention():
+    # The game draws a support's long axis along (cos h, -sin h) in x, z (src/structures; its
+    # test puts a wall pier across an east-running deck with h = pi/2). A pier of a deck
+    # running east must reach the wire that way, or the game draws it along the deck (and a
+    # pylon's legs one behind the other in the lanes).
+    d = st.build_decks([_way(1, [1, 2], [[0, 0], [120, 0]], 12.0)], [], st.Clearance(), _flat(0.0))[0]
+    pier = next(u for u in d.supports if u.kind != st.ABUTMENT)
+    pts = np.array([[0.0, 12.0, 0.0, 4.5, 4.5, 1.5], [120.0, 12.0, 0.0, 4.5, 4.5, 1.5]])
+    raw = st.pack([(st.BEAM, st.CONCRETE, st.ROAD, 0, 1, 1, st.OSM_WAY, 1, 0, 0, 0.0, pts,
+                    [(pier.kind, pier.material, pier.x, pier.y_top, pier.z, pier.y_bottom, pier.heading,
+                      pier.length, pier.width)])], [], [])
+    wire = struct.unpack_from("<BBH7f", raw, 20 + 32 + 2 * 24 + 4)[7]
+    assert abs(np.cos(wire)) == pytest.approx(0.0, abs=1e-6), "long axis across the east-running deck"
+    assert abs(np.sin(wire)) == pytest.approx(1.0, abs=1e-6)
 
 
 # --- carve ----------------------------------------------------------------------------------------
@@ -425,6 +442,62 @@ def test_cable_stayed_bridges_get_a_pylon_and_low_arches_become_tied_arches():
     high = st.build_decks([_way(3, [1, 2], [[0, 0], [60, 0]], 25.0, tags={"bridge:structure": "arch"})],
                           [], st.Clearance(), _flat(0.0))[0]
     assert high.structure == st.ARCH and high.super_height == 0.0
+
+
+def test_the_pylon_stands_on_the_deck_over_the_river_not_on_a_longer_ramp_of_the_outline():
+    # VOEST-Brücke bypass (Urfahr): one cable-stayed outline holds a long on-ramp over land and
+    # the shorter deck over the Danube; the pylon and its cables belong over the river.
+    c = st.Clearance()
+    river = np.column_stack([np.full(41, 300.0), np.linspace(-200, 200, 41)])
+    c.add(river, np.zeros(41), 60.0, st.NAVIGABLE_CLEARANCE, 0, water=True)
+    ramp = _way(1, [1, 2], [[-120, 0], [200, 0]], 12.0)  # 320 m, ends before the river
+    main = _way(2, [2, 3], [[200, 0], [420, 0]], 12.0)  # 220 m over the river
+    link = _way(3, [4, 2], [[100, -7], [200, 0]], 12.0, half=2.0)  # joins at node 2: three chains
+    outline = st.Outline(906, Polygon([(-125, -8), (425, -8), (425, 8), (-125, 8)]), {"bridge:structure": "cable-stayed"})
+    decks = st.build_decks([ramp, main, link], [outline], c, _flat(0.0))
+    pylons = [(d, u) for d in decks for u in d.supports if u.kind == st.PYLON]
+    assert len(pylons) == 1
+    d, u = pylons[0]
+    assert d.structure == st.CABLE_STAYED and 200.0 < u.x < 420.0
+    assert all(d.structure == st.BEAM for d in decks if d.pts[:, 0].max() <= 200.0 + 1e-6)
+
+
+def _pylon_legs(u):
+    """Footprints of the two legs the game draws for a wide pylon (an H across the deck)."""
+    along = np.array([-np.sin(u.heading), -np.cos(u.heading)])  # long axis, as in st._footprint
+    across = np.array([along[1], -along[0]])
+    leg = max(u.width, 1.0)
+    out = []
+    for side in (-1.0, 1.0):
+        c = np.array([u.x, u.z]) + along * side * (u.length / 2 - leg / 2)
+        out.append(Polygon([c + along * a + across * b for a, b in
+                            ((leg / 2, u.width / 2), (-leg / 2, u.width / 2), (-leg / 2, -u.width / 2),
+                             (leg / 2, -u.width / 2))]))
+    return out
+
+
+def test_pylon_legs_stand_beside_every_deck_of_the_outline():
+    # Two carriageways of one cable-stayed outline side by side (VOEST-Brücke) and a ramp of
+    # another bridge alongside: the pylon is an H whose legs stand on none of their surfaces.
+    c = st.Clearance()
+    c.add(np.array([[150.0, -60.0], [150.0, 60.0]]), np.zeros(2), 60.0, st.NAVIGABLE_CLEARANCE, 0, water=True)
+    north = _way(1, [1, 2], [[0, 5], [300, 5]], 20.0, half=4.5)
+    south = _way(2, [3, 4], [[0, -5], [300, -5]], 20.0, half=4.5)
+    ramp = _way(3, [5, 6], [[0, 20], [300, 20]], 16.0, half=3.0)  # another bridge, 6 m lower
+    outline = st.Outline(907, Polygon([(-2, -12), (302, -12), (302, 12), (-2, 12)]), {"bridge:structure": "cable-stayed"})
+    decks = st.build_decks([north, south, ramp], [outline], c, _flat(0.0))
+    pylons = [u for d in decks for u in d.supports if u.kind == st.PYLON]
+    assert len(pylons) == 1
+    u = pylons[0]
+    assert u.length > 3.0 * u.width, "an H across the decks, not a block in the lanes"
+    for leg in _pylon_legs(u):
+        for d in decks:
+            assert not leg.intersects(_footprint(d)), f"a pylon leg stands on deck {d.osm_id}"
+    for d in decks:  # the cross girder passes under the decks between the legs
+        if d.osm_id in (1, 2, 907):
+            k = int(np.argmin(np.abs(d.pts[:, 0] - u.x)))
+            assert u.y_top <= d.y[k] - d.depth[k] + 1e-6
+    assert u.y_top > 14.0, "not under the lower ramp beside the legs"
 
 
 def test_a_short_overpass_lifts_its_approaches_to_clear_the_motorway():
@@ -744,6 +817,46 @@ def test_stacking_conflicts_report_crossing_decks_without_clear_height():
     assert [(c.upper, c.lower) for c in got] == [(2, 1)]
     assert got[0].gap < 3.0 and got[0].need == st.CLEARANCE["road"]
     assert (got[0].x, got[0].z) == pytest.approx((1.0, 0.0))
+
+
+def test_stacking_conflicts_report_a_shallow_crossing():
+    # A flyover crossing a ramp at ~20 degrees (VOEST-Brücke, Urfahr: the layer-2 bypass over
+    # the on-ramp): shallow, but it leaves the other deck on both sides, so it is a crossing.
+    low = _way(1, [1, 2], [[-100, 0], [100, 0]], 6.0)
+    high = _way(2, [3, 4], [[-100, -36], [100, 36]], 9.0, layer=2)
+    got = st.stacking_conflicts(st.build_decks([low, high], [], st.Clearance(), _flat(0.0)))
+    assert [(c.upper, c.lower) for c in got] == [(2, 1)]
+    assert (got[0].x, got[0].z) == pytest.approx((0.0, 0.0), abs=0.5)
+
+
+def test_a_shallow_crossing_needs_the_clearance_but_a_way_running_along_does_not():
+    c = st.Clearance()
+    bridge = np.column_stack([np.linspace(-100, 100, 101), np.zeros(101)])
+    # A tram track at grade that ends under the deck at a shallow angle: it never leaves it.
+    c.add(np.array([[-100.0, -12.0], [0.0, 0.0]]), np.array([0.0, 0.0]), 1.5, 5.7, 0, ramp=True)
+    assert np.isinf(c.required(bridge, 4.0, 1)).all()
+    # A road crossing at ~20 degrees from one side of the deck to the other.
+    c.add(np.array([[-100.0, -36.0], [100.0, 36.0]]), np.array([2.0, 2.0]), 3.0, 4.5, 0, ramp=True)
+    req = c.required(bridge, 4.0, 1)
+    assert req.max() == pytest.approx(6.5)
+    assert np.isinf(req[np.abs(bridge[:, 0]) > 60]).all(), "only where the road is under the deck"
+
+
+def test_a_layer_2_flyover_clears_a_ramp_it_crosses_at_a_shallow_angle():
+    t = Terrain(np.zeros((320, 320), np.float32), 2.0, -320.0, -320.0)
+    ways = [NetWay(1, [1, 2], np.array([[-300.0, 0.0], [-150.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-150.0, 0.0], [150.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[150.0, 0.0], [300.0, 0.0]]), 4.0, False),
+            NetWay(4, [5, 6], np.array([[-300.0, -110.0], [-150.0, -55.0]]), 3.0, False),
+            NetWay(5, [6, 7], np.array([[-150.0, -55.0], [150.0, 55.0]]), 3.0, True, layer=2),
+            NetWay(6, [7, 8], np.array([[150.0, 55.0], [300.0, 110.0]]), 3.0, False)]
+    net = RoadNetwork(ways, t, 0.1, st.Clearance())
+    bp, by = net.profile(ways[1])
+    fp, fy = net.profile(ways[4])
+    k = np.argmin(np.hypot(fp[:, 0], fp[:, 1]))
+    low = float(np.interp(0.0, bp[:, 0], by))
+    depth = st.deck_depth(st.BEAM, st.ROAD, 320.0)
+    assert fy[k] - depth - low >= st.CLEARANCE["road"] - 0.05, f"{fy[k]:.2f} over {low:.2f}"
 
 
 def test_a_ramp_merging_on_a_bridge_is_level_with_the_deck_where_they_touch():

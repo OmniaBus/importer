@@ -37,6 +37,7 @@ import scipy.sparse as sp
 import shapely
 from scipy.sparse.linalg import spsolve
 from shapely.geometry import LineString, Polygon
+from shapely.ops import nearest_points
 
 PART_VERSION = 1
 ENCODING = "omniabus-structures-v1"
@@ -91,6 +92,10 @@ EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
 HAUNCH_SPAN = 40.0  # m, shorter spans keep a constant depth
+PYLON_LEG = 3.0  # m, pylon leg across the deck
+PYLON_WIDTH = 3.0  # m, pylon along the deck
+PYLON_GAP = 0.5  # m between a deck edge and a pylon leg
+PYLON_REACH = 40.0  # m beyond the deck edge a pylon leg may move out to stand clear
 END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
 PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
     BEAM: {ROAD: 35.0, MIXED: 35.0, RAIL: 30.0, PATH: 25.0},
@@ -100,7 +105,8 @@ PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers bet
     SUSPENSION: {ROAD: 150.0, MIXED: 150.0, RAIL: 150.0, PATH: 120.0},
     CABLE_STAYED: {ROAD: 120.0, MIXED: 120.0, RAIL: 120.0, PATH: 100.0},
 }
-MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along a bridge
+MIN_CROSSING_SIN = 0.42  # ~25 deg: shallower "crossings" are ways running along a bridge ...
+SHALLOW_REACH = 120.0  # m: ... unless they leave each other's footprint on both sides within this
 SHARED_NODE_GAP = 1.0  # m: an intersection this close to a node two ways share is where they join
 SHARED_CROSSING_REACH = 10.0  # m beyond both half widths around a crossing of two connected ways
 RIDER_REACH = 20.0  # m: paths/tracks this close to a road on the same outline ride on its deck
@@ -404,6 +410,7 @@ class _Under:
     layer: int
     nodes: frozenset
     ramp: bool  # a road or railway: may lift the approaches of a bridge too low to clear it
+    water: bool = False  # a waterway
 
 
 def _direction(line: LineString, at: float) -> np.ndarray:
@@ -413,18 +420,43 @@ def _direction(line: LineString, at: float) -> np.ndarray:
     return d / max(float(np.linalg.norm(d)), 1e-9)
 
 
-def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSING_SIN) -> bool:
+def _leaves_on_both_sides(under: LineString, bridge: LineString, c, apart: float) -> bool:
+    """`under` gets farther than `apart` from `bridge` on both sides of the point `c` where
+    they meet, within SHALLOW_REACH along it: it crosses from one side to the other (a way
+    running along the bridge, or ending under it, stays within reach on at least one side)."""
+    at = under.project(c)
+    for sign in (-1.0, 1.0):
+        t = at + sign * np.arange(2.0, SHALLOW_REACH + 2.0, 2.0)
+        t = t[(t >= 0.0) & (t <= under.length)]
+        if not len(t) or float(shapely.distance(shapely.points(
+                np.array([under.interpolate(v).coords[0] for v in t])), bridge).max()) <= apart:
+            return False
+    return True
+
+
+def _is_crossing(under: LineString, bridge: LineString, c, min_sin: float, apart: float | None) -> bool:
+    """`under` and `bridge` meeting at `c` cross there: at an angle of at least `min_sin`, or
+    shallower but leaving each other on both sides (`apart`: the two half widths; None: only
+    the angle counts)."""
+    du = _direction(under, under.project(c))
+    db = _direction(bridge, bridge.project(c))
+    if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+        return True
+    return apart is not None and _leaves_on_both_sides(under, bridge, c, apart)
+
+
+def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSING_SIN,
+             apart: float | None = None) -> bool:
     """`under` passes under `bridge`: their courses intersect at an angle (ways running along
-    the bridge or its approach, such as tram tracks or sidewalks at grade, do not)."""
+    the bridge or its approach, such as tram tracks or sidewalks at grade, do not), or with
+    `apart` (the two half widths) at a shallow angle from one side of it to the other."""
     inter = under.intersection(bridge)
     if inter.is_empty:
         return False
     pts = [inter] if inter.geom_type == "Point" else [g for g in getattr(inter, "geoms", [inter])]
     for g in pts:
         c = g.representative_point() if g.geom_type != "Point" else g
-        du = _direction(under, under.project(c))
-        db = _direction(bridge, bridge.project(c))
-        if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+        if _is_crossing(under, bridge, c, min_sin, apart):
             return True
     return False
 
@@ -438,9 +470,10 @@ def _shared_vertices(a: np.ndarray, b: np.ndarray, tol: float = 1e-6) -> np.ndar
 
 
 def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
-               min_sin: float = MIN_CROSSING_SIN) -> list[tuple[float, float]]:
-    """Points where `under` crosses `bridge` at an angle, at least SHARED_NODE_GAP from the
-    shared vertices `shared` (where a ramp branches off, the two only touch)."""
+               min_sin: float = MIN_CROSSING_SIN, apart: float | None = None) -> list[tuple[float, float]]:
+    """Points where `under` crosses `bridge` (at an angle, or shallower from one side to the
+    other with `apart`, see `_crosses`), at least SHARED_NODE_GAP from the shared vertices
+    `shared` (where a ramp branches off, the two only touch)."""
     inter = under.intersection(bridge)
     if inter.is_empty:
         return []
@@ -449,9 +482,7 @@ def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
         c = g if g.geom_type == "Point" else g.representative_point()
         if len(shared) and np.hypot(shared[:, 0] - c.x, shared[:, 1] - c.y).min() < SHARED_NODE_GAP:
             continue
-        du = _direction(under, under.project(c))
-        db = _direction(bridge, bridge.project(c))
-        if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
+        if _is_crossing(under, bridge, c, min_sin, apart):
             out.append((c.x, c.y))
     return out
 
@@ -464,12 +495,12 @@ class Clearance:
         self._tree = None
 
     def add(self, pts: np.ndarray, ys: np.ndarray, half: float, clearance: float, layer: int,
-            nodes: Sequence[int] = (), ramp: bool = False) -> None:
+            nodes: Sequence[int] = (), ramp: bool = False, water: bool = False) -> None:
         pts = np.asarray(pts, float)
         if len(pts) < 2:
             return
         self.items.append(_Under(LineString(pts), pts, np.asarray(ys, float), half, clearance, layer,
-                                 frozenset(nodes), ramp))
+                                 frozenset(nodes), ramp, water))
         self._tree = None
 
     def _query(self, geom):
@@ -501,13 +532,13 @@ class Clearance:
             d = shapely.distance(shapely.points(pts), u.line)
             near = d <= u.half + half + reach
             if nodes and u.nodes & nodes:
-                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts))
+                at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts), apart=u.half + half)
                 if not at:
                     continue
                 # Only around the crossings: beside the shared node the two run side by side.
                 around = u.half + half + reach + SHARED_CROSSING_REACH
                 near &= shapely.distance(shapely.points(pts), shapely.multipoints(at)) <= around
-            elif not _crosses(u.line, bridge):
+            elif not _crosses(u.line, bridge, apart=u.half + half):
                 continue
             if not near.any():
                 continue
@@ -517,6 +548,12 @@ class Clearance:
             yb = np.interp(proj, su, u.ys)
             req[near] = np.maximum(req[near], yb + u.clearance)
         return req
+
+    def water_crossed(self, pts: np.ndarray, half: float, layer: int) -> float:
+        """Widest waterway (m) below `layer` that a structure along `pts` crosses (0: none)."""
+        bridge = LineString(np.asarray(pts, float))
+        return max((2.0 * u.half for k in self._query(bridge) for u in [self.items[int(k)]]
+                    if u.water and u.layer < layer and _crosses(u.line, bridge, apart=u.half + half)), default=0.0)
 
     def blocked(self, layer: int, nodes: Sequence[int] = (), near=None, crossing: LineString | None = None,
                 ramps_only: bool = False):
@@ -788,7 +825,11 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
         # they run at their own heights. Paths and tracks beside a road ride on its deck.
         # Without a road, the longest chain carries the rest (parallel tracks, a footbridge).
         spines = roads or [int(np.argmax(inside_len))]
-        primary = max(spines, key=lambda k: inside_len[k])
+        # The main deck (pylons, the others' piers) carries the main span: the one over the
+        # widest water, else the longest (an on-ramp on the outline may be longer).
+        water = {k: clearance.water_crossed(cs[k][1], max(w.half for w, _ in cs[k][0]),
+                                            max(w.layer for w, _ in cs[k][0])) for k in spines}
+        primary = max(spines, key=lambda k: (water[k], inside_len[k]))
         riders: dict[int, list[int]] = {k: [] for k in spines}
         for k, c in enumerate(cs):
             if k in spines:
@@ -884,10 +925,11 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
             dl = LineString(d.pts)
             d.pier_at = sorted(float(dl.project(shapely.Point(u.x, u.z))) for u in m.supports
                                if u.kind in (COLUMN, WALL_PIER, PYLON)) or None
-        _supports(d, clearance, ground)
+        _supports(d, clearance, ground, decks)
         _haunches(d)
         if d.group and d.primary:
             main[d.group] = d
+    _pylon_tops(decks)
     return [p for k, d in enumerate(decks) for p in _cut(d, cuts.get(k))]
 
 
@@ -918,7 +960,8 @@ def stacking_conflicts(decks: list[Deck]) -> list[Stacking]:
                 continue
             b = decks[j]
             shared = _shared_vertices(a.pts, b.pts)
-            for x, z in _crossings(lines[i], lines[j], shared):
+            apart = float(np.median(np.maximum(a.w_left, a.w_right)) + np.median(np.maximum(b.w_left, b.w_right)))
+            for x, z in _crossings(lines[i], lines[j], shared, apart=apart):
                 p = shapely.Point(x, z)
                 ya, da = (float(np.interp(lines[i].project(p), arclength(a.pts), v)) for v in (a.y, a.depth))
                 yb, db = (float(np.interp(lines[j].project(p), arclength(b.pts), v)) for v in (b.y, b.depth))
@@ -1220,8 +1263,9 @@ def _ground_min(ground, fp: np.ndarray, x: float, z: float) -> float:
     return float(np.min(ground(pts[:, 0], pts[:, 1])))
 
 
-def _supports(d: Deck, clearance: Clearance, ground) -> None:
-    """Abutments at the deck's true ends and piers in between (see module docstring)."""
+def _supports(d: Deck, clearance: Clearance, ground, decks: Sequence[Deck] = ()) -> None:
+    """Abutments at the deck's true ends and piers in between (see module docstring); pylons
+    stand clear of `decks` (all decks, this one included)."""
     s = arclength(d.pts)
     L = float(s[-1])
     nl = left_normals(d.pts)
@@ -1313,7 +1357,7 @@ def _supports(d: Deck, clearance: Clearance, ground) -> None:
         _arch_or_tied(d, ground)
     if d.structure in (CABLE_STAYED, SUSPENSION):
         if d.primary:
-            _pylons(d, ground, at, across, nl)
+            _pylons(d, ground, at, across, nl, blocked, [o for o in decks if o is not d])
         else:
             d.structure = BEAM  # approach ramps and side decks of a cable-stayed bridge
 
@@ -1338,27 +1382,74 @@ def _arch_or_tied(d: Deck, ground) -> None:
     _arch_soffit(d, ground)
 
 
-def _pylons(d: Deck, ground, at, across, nl) -> None:
+def _pylons(d: Deck, ground, at, across, nl, blocked=None, others: Sequence[Deck] = ()) -> None:
     """Cable-stayed: one pylon (at the pier nearest mid-span), suspension: two (nearest a quarter
-    from each end); a pier there becomes the pylon, else one is added. super_height = pylon
-    height above the deck."""
+    from each end); it replaces the pier there, else one is added. super_height = pylon height
+    above the deck. A pylon is an H across the deck: its legs (PYLON_LEG wide across, the
+    support width along the deck) stand beside the deck, farther out where another deck or a
+    way below (`blocked`) is there, so no leg stands in a lane; its y_top is the lowest
+    underside of the decks between the legs (`_pylon_tops`, once all decks have their depth)."""
     L = d.length
+    s = arclength(d.pts)
     targets = [L / 2] if d.structure == CABLE_STAYED else [L / 4, 3 * L / 4]
     d.super_height = float(np.clip(L * 0.15, 15.0, 80.0))
+    near_geom = LineString(d.pts).buffer(PYLON_REACH + float(max(d.w_left.max(), d.w_right.max())))
+    other = [o for o in others if LineString(o.pts).intersects(near_geom)]
+    shapes = []
+    for o in other:
+        onl = left_normals(o.pts)
+        shapes.append(Polygon(np.vstack([o.pts + onl * o.w_left[:, None],
+                                         (o.pts - onl * o.w_right[:, None])[::-1]])).buffer(0))
+    if blocked is not None:
+        shapes.append(blocked)
+    obstacles = shapely.union_all(shapes) if shapes else None
     for t in targets:
         piers = [u for u in d.supports if u.kind in (COLUMN, WALL_PIER)]
         near = min(piers, key=lambda u: abs(u.station - t), default=None)
         if near is not None and abs(near.station - t) <= 0.25 * L:
-            near.kind, near.width = PYLON, max(near.width, 3.0)
-            continue
+            d.supports.remove(near)
+            t = near.station
         i, p, y, dep = at(t)
-        length = float(d.w_left[i] + d.w_right[i])
-        c = p + nl[i] * (d.w_left[i] - d.w_right[i]) / 2
-        fp = _footprint(c[0], c[1], across(i), length, 3.0)
+        h = across(i)
+        tangent = np.array([-nl[i][1], nl[i][0]])
+        reach = []  # outer face of the leg on the left, on the right (m from the centreline)
+        for side, w in ((1.0, float(d.w_left[i])), (-1.0, float(d.w_right[i]))):
+            a = w + PYLON_GAP
+            while a < w + PYLON_REACH:
+                c = p + nl[i] * side * (a + PYLON_LEG / 2)
+                leg = Polygon([c + nl[i] * u_ + tangent * v_ for u_, v_ in
+                               ((PYLON_LEG / 2, PYLON_WIDTH / 2), (-PYLON_LEG / 2, PYLON_WIDTH / 2),
+                                (-PYLON_LEG / 2, -PYLON_WIDTH / 2), (PYLON_LEG / 2, -PYLON_WIDTH / 2))])
+                if obstacles is None or not obstacles.intersects(leg):
+                    break
+                a += 1.0
+            reach.append(a + PYLON_LEG)
+        c = p + nl[i] * (reach[0] - reach[1]) / 2
+        length = reach[0] + reach[1]
+        top = y - dep  # lowered under the other decks between the legs by `_pylon_tops`
+        fp = _footprint(c[0], c[1], h, length, PYLON_WIDTH)
         g = _ground_min(ground, fp, c[0], c[1])
-        d.supports.append(Support(PYLON, CONCRETE, float(c[0]), float(y - dep), float(c[1]),
-                                  float(min(g - 0.5, y - dep - 0.2)), across(i), length, 3.0, float(t)))
+        d.supports.append(Support(PYLON, CONCRETE, float(c[0]), float(top), float(c[1]),
+                                  float(min(g - 0.5, top - 0.2)), h, float(length), PYLON_WIDTH, float(t)))
     d.supports.sort(key=lambda u: u.station)
+
+
+def _pylon_tops(decks: list[Deck]) -> None:
+    """A pylon's y_top (where the game hangs its cross girder) is the lowest underside of the
+    decks between its legs, so the girder passes under all of them."""
+    lines = [LineString(o.pts) for o in decks]
+    for d in decks:
+        for u in d.supports:
+            if u.kind != PYLON:
+                continue
+            ax = np.array([-math.sin(u.heading), -math.cos(u.heading)]) * (u.length / 2 - PYLON_LEG)
+            span = LineString([(u.x + ax[0], u.z + ax[1]), (u.x - ax[0], u.z - ax[1])])
+            for o, ol in zip(decks, lines):
+                if ol.distance(span) > float(max(o.w_left.max(), o.w_right.max())):
+                    continue
+                at_o = ol.project(nearest_points(ol, span)[0])  # where o passes the cross line
+                u.y_top = min(u.y_top, float(np.interp(at_o, arclength(o.pts), o.y - o.depth)))
+            u.y_bottom = min(u.y_bottom, u.y_top - 0.2)
 
 
 def _arch_soffit(d: Deck, ground) -> None:
@@ -1583,12 +1674,24 @@ def split_by_owner(pts3: np.ndarray, attrs: np.ndarray, owners, tol: float = 1e-
     return out
 
 
+def _wrap(a: float) -> float:
+    return math.pi - (math.pi - a) % (2.0 * math.pi)  # (-pi, pi]
+
+
+def wire_heading(heading: float) -> float:
+    """A support heading (long axis (-sin, -cos) in x, z, as in `_footprint`) as structures.bin
+    stores it: the game's long axis is (cos, -sin), +x turned towards -z (contract/structures,
+    game src/structures)."""
+    return _wrap(heading + math.pi / 2)
+
+
 def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> bytes:
     """structures.bin for one tile.
 
     decks: (structure, material, carries, flags, parapet_left, parapet_right, osm_type, osm_id,
             parapet_height_left, parapet_height_right, super_height, points (n, 6), supports (m, 9)
-            as kind, material, x, y_top, z, y_bottom, heading, length, width)
+            as kind, material, x, y_top, z, y_bottom, heading, length, width; heading as in
+            `_footprint`, stored as `wire_heading`)
     tunnels: (shape, carries, flags, osm_type, osm_id, width, height, points (n, 3))
     holes: (n, 2) x, z polygons."""
     _check_limits(decks, tunnels, holes)
@@ -1599,8 +1702,9 @@ def pack(decks: list[tuple], tunnels: list[tuple], holes: list[np.ndarray]) -> b
                                osm_id, phl, phr, sup_h))
         out.append(pts.tobytes())
         out.append(struct.pack("<I", len(sups)))
-        for kind, mat, *vals in sups:
-            out.append(struct.pack("<BBH7f", int(kind), int(mat), 0, *[float(v) for v in vals]))
+        for kind, mat, x, y_top, z, y_bottom, heading, length, width in sups:
+            out.append(struct.pack("<BBH7f", int(kind), int(mat), 0, float(x), float(y_top), float(z), float(y_bottom),
+                                   wire_heading(float(heading)), float(length), float(width)))
     for (shape, carries, flags, osm_type, osm_id, width, height, pts) in tunnels:
         pts = np.asarray(pts, "<f4").reshape(-1, 3)
         out.append(struct.pack("<4BIQffI", shape, carries, flags, osm_type, len(pts), osm_id, width, height, 0))
@@ -1692,9 +1796,9 @@ def unpack(raw: bytes) -> dict:
         o += 4
         sups = []
         for _ in range(m):
-            kind, mat, _res, *vals = struct.unpack_from("<BBH7f", raw, o)
+            kind, mat, _res, x, y_top, z, y_bottom, heading, length, width = struct.unpack_from("<BBH7f", raw, o)
             o += 32
-            sups.append((kind, mat, *vals))
+            sups.append((kind, mat, x, y_top, z, y_bottom, _wrap(heading - math.pi / 2), length, width))
         decks.append({"structure": structure, "material": material, "carries": carries, "flags": flags,
                       "parapet_left": pl, "parapet_right": pr, "osm_type": osm_type, "osm_id": osm_id,
                       "parapet_height_left": phl, "parapet_height_right": phr, "super_height": sup_h,
