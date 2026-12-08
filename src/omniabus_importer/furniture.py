@@ -311,7 +311,7 @@ def merge_stops(elements: list[StopElement], side_of=None, same_side=None,
             if same_side is not None and e.rank != POSITION_RANK and plats:
                 o = min(plats, key=lambda o: (float(np.linalg.norm(o.xz - e.xz)), o.osm_id))
                 side = same_side(e.xz, o.xz)
-                if side is False:
+                if side is False and d > MERGE_NEAR:  # very close at a corner: still one stop
                     continue
                 if side:
                     known = known or [side]

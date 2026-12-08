@@ -219,6 +219,36 @@ def test_a_light_on_the_next_way_past_a_join_is_the_approach_light():
     assert veh.x == pytest.approx(-20.0, abs=0.01) and facing(veh.heading) @ np.array([-1.0, 0.0]) > 0.99
 
 
+def test_a_signalised_crossing_past_a_join_keeps_its_pedestrian_heads():
+    # As above, but the light 20 m out also signalises a pedestrian crossing: the junction takes
+    # it over with its pedestrian group, the heads on the way it is mapped on.
+    lines = [line([10, 5, 9], [[-60, 0], [-20, 0], [-6, 0]], "secondary"),
+             line([9, 1, 11], [[-6, 0], [0, 0], [60, 0]], "secondary"),
+             line([20, 1, 21], [[0, -60], [0, 0], [0, 60]], "secondary")]
+    layout = build_junctions(lines, set(), {5}, {})
+    placed, ctrls = place_signals(lines, layout, {5}, {5}, {})
+    assert [c.kind for c in ctrls] == ["junction"] and "p1" in ctrls[0].groups
+    peds = [p for p in placed if p.cls == "traffic_light.pedestrian"]
+    assert len(peds) == 2 and all(p.x == pytest.approx(-20.0, abs=0.01) for p in peds)
+
+
+def test_a_light_absorbed_beyond_signal_reach_still_gets_its_head():
+    # Wide roads set the stop line back. The east light (20 m out) signalises the junction; the
+    # west light lies just past SIGNAL_REACH from the junction node, but within setback +
+    # SIGNAL_REACH, where the junction absorbs it: its arm gets a head too.
+    from omniabus_importer.junctions import SIGNAL_REACH
+    out = SIGNAL_REACH + 3.0
+    lines = [line([10, 5, 1, 6, 11], [[-90, 0], [-out, 0], [0, 0], [20, 0], [90, 0]], "primary", lanes="4"),
+             line([20, 1, 21], [[0, -90], [0, 0], [0, 90]], "primary", lanes="4")]
+    dirs = {5: "forward", 6: "backward"}  # both towards the junction
+    layout = build_junctions(lines, set(), {5, 6}, dirs)
+    west = next(a for a in layout.junctions[0].arms if a.line == 0 and not a.forward)
+    assert west.signal is None and west.setback > 3.0
+    placed, ctrls = place_signals(lines, layout, {5, 6}, set(), dirs)
+    assert [c.kind for c in ctrls] == ["junction"] and sorted(ctrls[0].groups) == ["g1", "g2"]
+    assert len([p for p in placed if p.cls == "traffic_light.vehicle.3aspect"]) == 2
+
+
 def test_a_signalised_junction_absorbs_lights_for_its_outbound_traffic():
     # West arm: the junction's own light (eastbound) at 25 m; a westbound light 15 m out is a
     # far-side head or mistagged, not a pre-signal of its own.
@@ -387,9 +417,18 @@ def test_tagged_direction_is_the_entering_traffic():
     end, = [s for s in signs if s.cls == "sign.info.city_limit_end"]
     assert facing(begin.heading) @ np.array([1.0, 0.0]) > 0.99  # faces the westbound traffic
     assert facing(end.heading) @ np.array([-1.0, 0.0]) > 0.99
-    # city_limit=end, or the end sign's own code, is an end sign whatever the buildings say.
-    assert {s.cls for s in _city({"traffic_sign": "city_limit", "city_limit": "end"}, town_east())} == \
-        {"sign.info.city_limit_end"}
+    # city_limit=end with a direction: that traffic sees the end sign whatever the buildings say,
+    # the other way the town sign.
+    signs = _city({"traffic_sign": "city_limit", "city_limit": "end", "direction": "forward"}, town_east())
+    end, = [s for s in signs if s.cls == "sign.info.city_limit_end"]
+    begin, = [s for s in signs if s.cls == "sign.info.city_limit"]
+    assert facing(end.heading) @ np.array([-1.0, 0.0]) > 0.99 and facing(begin.heading) @ np.array([1.0, 0.0]) > 0.99
+    # city_limit=begin|end without a direction on a two-way road never gives two town (or two
+    # end) signs: the buildings tell which way enters.
+    for value in ("begin", "end"):
+        signs = _city({"traffic_sign": "city_limit", "city_limit": value}, town_east())
+        assert sorted(s.cls for s in signs) == ["sign.info.city_limit", "sign.info.city_limit_end"], value
+    # The end sign's own code is an end sign whatever the buildings say.
     assert {s.cls for s in _city({"traffic_sign": "AT:53.17b", "name": "Linz"})} == {"sign.info.city_limit_end"}
 
 
@@ -597,6 +636,18 @@ def test_duplicate_platforms_on_one_side_of_a_split_road_are_one_stop():
     assert len(poles) == 3
     assert len([p for p in poles if -10 < p.z < 0]) == 1  # the two north-side platforms: one pole ...
     assert len([p for p in placed if p.cls == "bus_stop.shelter" and -10 < p.z < 0]) == 1  # ... one shelter
+
+
+def test_stop_elements_very_close_at_a_corner_are_one_stop():
+    # A bus_stop node and its platform 4 m apart at a junction corner: each is nearest a different
+    # road (main road / side street), yet they are one stop.
+    lines = [line([10, 12], [[-100, 0], [0, 0]], "primary"), line([12, 11], [[0, 0], [100, 0]], "primary"),
+             line([12, 13], [[0, 0], [0, -100]], "residential")]
+    osm = OsmFurniture()
+    osm.stops = [_stop("n", 1, -8, -6, 1, name="Corner", highway="bus_stop"),
+                 _stop("w", 2, -4, -7.5, 2, name="Corner", public_transport="platform")]
+    placed = place_furniture(lines, osm, {}, lambda tags: "bus_stop.pole")
+    assert len([p for p in placed if p.cls == "bus_stop.pole"]) == 1
 
 
 def test_platforms_on_two_parallel_roads_stay_apart():

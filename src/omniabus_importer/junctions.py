@@ -371,7 +371,8 @@ def walk_out(lines: list[RoadLine], occ: dict[int, list[tuple[int, int]]], li: i
     """The nodes out along a road from node `k` of line `li` (`forward`: in the line direction),
     up to `reach` metres and before the next junction, continuing through way joins (a node
     where exactly one other way starts or ends): (distance, node id, travel sign along the
-    node's way of the traffic driving back in towards the start)."""
+    node's way of the traffic driving back in towards the start, (line index, distance along
+    that line) of the node)."""
     total, seen = 0.0, {li}
     while True:
         ln = lines[li]
@@ -384,7 +385,7 @@ def walk_out(lines: list[RoadLine], occ: dict[int, list[tuple[int, int]]], li: i
             nid = ln.nodes[k2]
             if d > reach or is_junction(nid):
                 return
-            yield d, nid, inbound
+            yield d, nid, inbound, (li, float(ln.node_dist[k2]))
         end = ln.nodes[-1] if forward else ln.nodes[0]
         here = occ.get(end, [])
         nxt = [(l2, k2) for l2, k2 in here if l2 not in seen and k2 in (0, len(lines[l2].nodes) - 1)]
@@ -400,7 +401,7 @@ def _signal(lines: list[RoadLine], occ, arm: Arm, k: int, signals, is_junction, 
     that stops the traffic driving in towards the junction (OSM often maps the lights on the
     approach, not on the junction node, and often on the next way; a light tagged for the
     other direction stops the traffic leaving the junction)."""
-    for d, nid, inbound in walk_out(lines, occ, arm.line, k, arm.forward, SIGNAL_REACH, is_junction):
+    for d, nid, inbound, _ in walk_out(lines, occ, arm.line, k, arm.forward, SIGNAL_REACH, is_junction):
         if nid in signals and applies_to(directions.get(nid), inbound):
             return d
     return None

@@ -26,7 +26,7 @@ import math
 
 import numpy as np
 
-from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound, walk_out
+from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound, applies_to, walk_out
 from .objects import MAX_GROUPS, Controller, GroupRef, Placed, heading_of
 from .roadside import POLE_INSET, on_deck, right_side, roadside, tangent
 
@@ -152,19 +152,21 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
             k0 = next(k for l2, k in occ[j.node] if l2 == arm.line and abs(ln.node_dist[k] - arm.d0) < 1e-9)
             # Lights for the outbound traffic are absorbed too (far-side heads, or the direction
             # tag is off): a light of its own just past the junction would be a phantom.
-            peds = []
-            for t, nid, _ in walk_out(lines, occ, arm.line, k0, arm.forward, arm.setback + SIGNAL_REACH,
-                                      junction_nodes.__contains__):
+            peds = []  # (line, distance along it) of the signalised crossings
+            inbound_light = False
+            for _, nid, travel, at in walk_out(lines, occ, arm.line, k0, arm.forward, arm.setback + SIGNAL_REACH,
+                                               junction_nodes.__contains__):
                 if nid in signals:
                     used.add(nid)
-                if nid in crossings and t <= abs(ln.length - arm.d0 if arm.forward else arm.d0):
-                    used.add(nid)  # crossings on the arm's own way (beyond a join: crossing controllers)
-                    peds.append(t)
+                    inbound_light = inbound_light or applies_to(directions.get(nid), travel)
+                if nid in crossings:
+                    used.add(nid)
+                    peds.append(at)
             lanes = _inbound(ln, arm.forward)
             inbound = -outward
             stop_d = float(np.clip(arm.along(arm.stop), 0.0, ln.length)) if arm.stop is not None else 0.0
             # Heads on the elevated span of a bridge would stand on the ground below it.
-            signalised = j.node in signals or arm.signal is not None
+            signalised = j.node in signals or arm.signal is not None or inbound_light
             if signalised and arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS \
                     and not on_deck(ln, stop_d):
                 gid = f"g{sum(1 for g in groups if g[0] == 'g') + 1}"
@@ -172,14 +174,14 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
                 hl, d, travel = _approach(lines, occ, arm.line, arm.along(arm.stop), 1 if not arm.forward else -1)
                 groups[gid] = ("vehicle", heading_of(inbound))
                 heads.append(_vehicle_head(hl, d, travel, lanes[1] - lanes[0], GroupRef(ci, gid), own))
-            for t in peds:
+            for pl, pd in peds:
                 if len(groups) >= MAX_GROUPS:  # the game refuses bigger controllers
                     break
-                if on_deck(ln, float(arm.along(t))):
+                if on_deck(lines[pl], pd):
                     continue
                 pid = f"p{sum(1 for g in groups if g[0] == 'p') + 1}"
                 groups[pid] = ("pedestrian", heading_of(inbound))
-                heads += _pedestrian_heads(ln, float(arm.along(t)), GroupRef(ci, pid), own)
+                heads += _pedestrian_heads(lines[pl], pd, GroupRef(ci, pid), own)
         if groups:
             controllers.append(Controller("junction", own[0], own[1], groups, program(groups, JUNCTION_CYCLE)))
             placed += heads

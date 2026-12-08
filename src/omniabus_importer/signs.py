@@ -288,7 +288,11 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
                 entering = True  # it faces the traffic it is tagged for
             spots.append((xz, -travel * tangent(ln, d), kerb_surface(ln, side, abs(off) - ln.prof.width / 2), entering))
         if tags.get("city_limit") in ("begin", "end"):
-            spots = [(p, f, sf, tags["city_limit"] == "begin") for p, f, sf, _ in spots]
+            # The sign the tagged direction sees (a lone spot: the one sign there is) begins or
+            # ends the town; the other way of a two-way road sees the opposite sign.
+            begin = tags["city_limit"] == "begin"
+            spots = [(p, f, sf, (e == begin) if e is not None else (begin if len(spots) == 1 else None))
+                     for p, f, sf, e in spots]
         for p, facing, surface, entering in spots:
             if city and entering is None:
                 entering = _entering(p, -facing, _town(places, tags.get("name"), p), buildings)
