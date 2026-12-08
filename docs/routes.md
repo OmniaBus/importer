@@ -87,7 +87,7 @@ the first relation with a stop, and leaves it out if there is none.
 ## `omniabus-import build-tiles`
 
 ```
-omniabus-import build-tiles --pbf P --dem D --geoid G (--tile Z/X/Y ... | --range 14/x0-x1/y0-y1 ...) --out DIR
+omniabus-import build-tiles --pbf P --dem D --geoid G [--tile Z/X/Y [Z/X/Y ...]] [--range 14/x0-x1/y0-y1 [...]] --out DIR
     [--name NAME] [--id ID] [--max-tiles 120] [--min-dem-coverage F] [--region-keys K] [--water-polygons SHP] [--no-ground]
 ```
 

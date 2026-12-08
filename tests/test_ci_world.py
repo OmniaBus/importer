@@ -297,6 +297,55 @@ def test_build_chunk_main_keeps_scratch_out_of_the_artifact(tmp_path, monkeypatc
     assert wp.load_region(tmp_path / "region/c000").cc == ["AT"]
 
 
+def test_build_chunk_command_lines_parse(tmp_path, monkeypatch):
+    """The exact command lines build_chunk.py runs for a multi-tile chunk go through the real
+    importer argument parsers (only the heavy work behind them is faked). Production run
+    47994218231 failed with `unrecognized arguments` after `build-tiles --tile a b c`."""
+    bc = _load("build_chunk")
+    from omniabus_importer import cli, cli_cdn
+    from omniabus_importer.cli import main as real_importer
+    seen = {}
+
+    def fake_build_tiles(cfg, out, progress):
+        seen["build-tiles"] = cfg
+        make_region(Path(out), {str(t): {"t.bin": b"1"} for t in cfg.tiles})
+        return {}
+
+    def fake_extract(pbf, out, bbox, progress):
+        seen["extract"] = bbox
+        Path(out).write_bytes(b"x")
+        return {"nodes": 0, "ways": 0, "relations": 0}
+
+    def fake_dem_window(a):
+        seen["dem-window"] = a
+        Path(a.out).write_bytes(b"d")
+        return 0
+    monkeypatch.setattr(cli, "build_tiles", fake_build_tiles)
+    monkeypatch.setattr(cli, "extract_bbox", fake_extract)
+    monkeypatch.setattr(cli_cdn, "_cmd_dem_window", fake_dem_window)
+    calls = []
+    monkeypatch.setattr(bc, "importer", lambda argv: calls.append(argv) or real_importer(argv))
+    src = tmp_path / "sources"
+    (src / "osm").mkdir(parents=True)
+    (src / "osm/0.osm.pbf").write_bytes(b"x")
+    (src / "extracts.json").write_text(json.dumps({"https://x/o.pbf": "osm/0.osm.pbf", "g": "geoid/g.tif"}))
+    (src / "inputs.json").write_text(json.dumps({"linz": {"osm": [{"url": "https://x/o.pbf", "snapshot": "20261207T000000Z"}]}}))
+    tiles = "14/8841/5671 14/8842/5670 14/8842/5671"
+    plan = {"area_names": {"linz": "Linz"}, "chunks": [{
+        "chunk": "c000", "area": "linz", "tiles": tiles, "count": 3, "context": tiles + " 14/8840/5670",
+        "bbox": "14.2 48.2 14.4 48.4", "osm": "https://x/o.pbf", "dem": "/vsicurl/https://x/a.tif /vsicurl/https://x/b.tif",
+        "geoid": "g", "cc": "AT"}]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    assert bc.main(["--plan", str(tmp_path / "plan.json"), "--sources", str(src), "--chunk", "c000",
+                    "--out", str(tmp_path / "region/c000"), "--work", str(tmp_path / "work")]) == 0
+    assert [c[0] for c in calls] == ["extract", "dem-window", "build-tiles"]
+    assert [str(t) for t in seen["build-tiles"].tiles] == tiles.split()
+    assert seen["build-tiles"].name == "Linz" and seen["build-tiles"].region_id == "linz"
+    assert seen["dem-window"].tiles == (tiles + " 14/8840/5670").split()
+    assert seen["dem-window"].src == ["/vsicurl/https://x/a.tif", "/vsicurl/https://x/b.tif"]
+    assert seen["extract"] == (14.2, 48.2, 14.4, 48.4)
+
+
 def test_restaging_the_same_build_is_idempotent(tmp_path):
     """A re-run after a partial publish stages the same build again (live generation may have
     moved): every object under sources/…/b/<build>/ must have the same bytes, or

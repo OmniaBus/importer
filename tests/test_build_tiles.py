@@ -138,6 +138,23 @@ def test_cli_build_tiles(transit_town, flat_dem, tmp_path, capsys, monkeypatch):
     assert list(m["tiles"]) == [str(t)] and read_meta(out, str(t))["name"] == "Town"
 
 
+def test_cli_build_tiles_takes_several_tiles_per_flag(monkeypatch, capsys):
+    """`--tile a b c` (as ci/build_chunk.py passes a chunk) and repeated `--tile`/`--range` mix."""
+    from omniabus_importer import cli
+    seen = []
+    monkeypatch.setattr(cli, "build_tiles", lambda cfg, out, progress: seen.append(cfg.tiles) or {})
+    argv = ["build-tiles", "--pbf", "p", "--dem", "d", "--geoid-constant", "48", "--out", "o"]
+    assert main(argv + ["--tile", "14/8841/5671", "14/8842/5670", "14/8842/5671"]) == 0
+    assert seen[-1] == [TileId(14, 8841, 5671), TileId(14, 8842, 5670), TileId(14, 8842, 5671)]
+    assert main(argv + ["--tile", "14/1/2", "14/1/3", "--tile", "14/1/4",
+                        "--range", "14/5-6/7", "14/9/9-10", "--range", "14/0/0"]) == 0
+    assert seen[-1] == sorted({TileId(14, 1, y) for y in (2, 3, 4)} | {TileId(14, x, 7) for x in (5, 6)}
+                              | {TileId(14, 9, 9), TileId(14, 9, 10), TileId(14, 0, 0)})
+    with pytest.raises(SystemExit):  # a flag without a value is still refused
+        main(argv + ["--tile"])
+    assert "expected at least one argument" in capsys.readouterr().err
+
+
 def test_a_frame_cell_edge_is_not_shared_but_the_route_continues(transit_town, flat_dem, tmp_path):
     """z17 tiles 70743 | 70744 lie in different z14 frame cells: each is decided in its own cell,
     so their common ground edge keeps a skirt, and the route pieces still meet."""
