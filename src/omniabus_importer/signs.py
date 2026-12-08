@@ -239,7 +239,7 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
             continue
         direction = tags.get("traffic_sign:direction") or tags.get("direction")
         on = [(li, k) for li, k in occ.get(nid, []) if not lines[li].bridge]
-        spots = []  # (xz, facing, surface, entering town: True/False/None = ask the buildings)
+        spots = []  # (xz, facing, surface, entering town: True/False/None = ask the buildings, city sign only)
         city = any(c == CITY_LIMIT for c, _, _ in signs)
         priority = any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs)
         if on:
@@ -262,15 +262,16 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
                     (1 if direction == "forward" else -1) not in _travels(ln, "both"):
                 direction = "both"  # tagged against a one-way road: the place decides
             travels = _travels(ln, direction)
+            tagged = len(travels)
             if city and direction in ("forward", "backward"):
                 # The direction is the one entering the town; the other way leaves it past the
-                # end sign (usually on the back of the same post).
+                # end sign (usually on the back of the same post) - and sees only that sign.
                 travels += [t for t in _travels(ln, "both") if t not in travels]
-            for travel in travels:
+            for n_t, travel in enumerate(travels):
                 s = roadside(ln, d, right_side(ln, travel))
                 entering = None if direction not in ("forward", "backward") else \
                     travel == (1 if direction == "forward" else -1)
-                spots.append((s.xz, -travel * tangent(ln, d), s.surface, entering))
+                spots.append((s.xz, -travel * tangent(ln, d), s.surface, entering, n_t >= tagged))
         else:
             near = index.nearest(xz, FREE_SIGN_REACH)
             if near is None:
@@ -286,17 +287,20 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
                 travel = -travel
             if direction in ("forward", "backward"):
                 entering = True  # it faces the traffic it is tagged for
-            spots.append((xz, -travel * tangent(ln, d), kerb_surface(ln, side, abs(off) - ln.prof.width / 2), entering))
+            spots.append((xz, -travel * tangent(ln, d), kerb_surface(ln, side, abs(off) - ln.prof.width / 2), entering,
+                          False))
         if tags.get("city_limit") in ("begin", "end"):
             # The sign the tagged direction sees (a lone spot: the one sign there is) begins or
             # ends the town; the other way of a two-way road sees the opposite sign.
             begin = tags["city_limit"] == "begin"
-            spots = [(p, f, sf, (e == begin) if e is not None else (begin if len(spots) == 1 else None))
-                     for p, f, sf, e in spots]
-        for p, facing, surface, entering in spots:
+            spots = [(p, f, sf, (e == begin) if e is not None else (begin if len(spots) == 1 else None), o)
+                     for p, f, sf, e, o in spots]
+        for p, facing, surface, entering, city_only in spots:
             if city and entering is None:
                 entering = _entering(p, -facing, _town(places, tags.get("name"), p), buildings)
             for stack, (cls, code, val) in enumerate(signs):
+                if city_only and cls != CITY_LIMIT:
+                    continue
                 cls = _city_class(cls, entering)
                 if cls == CITY_LIMIT_END:
                     code = "AT:53.17b"

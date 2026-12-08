@@ -428,6 +428,16 @@ def test_tagged_direction_is_the_entering_traffic():
     for value in ("begin", "end"):
         signs = _city({"traffic_sign": "city_limit", "city_limit": value}, town_east())
         assert sorted(s.cls for s in signs) == ["sign.info.city_limit", "sign.info.city_limit_end"], value
+    # A post with the town sign and a speed limit for the entering traffic: the leaving traffic
+    # sees the end sign only, not the speed limit.
+    lines = [line([10, 5, 11], [[-400, 0], [0, 0], [400, 0]], "secondary")]
+    signs = place_signs(lines, build_junctions(lines, set(), set()), [""],
+                        [(5, np.array([0.0, 0.0]), {"traffic_sign": "city_limit;AT:52.10a[30]", "name": "Zirl",
+                                                    "direction": "forward"})], None, town_east())
+    assert sorted(s.cls for s in signs) == ["sign.info.city_limit", "sign.info.city_limit_end",
+                                            "sign.prohibition.speed_limit"]
+    speed, = [s for s in signs if s.cls == "sign.prohibition.speed_limit"]
+    assert facing(speed.heading) @ np.array([-1.0, 0.0]) > 0.99  # faces the entering (eastbound) traffic
     # The end sign's own code is an end sign whatever the buildings say.
     assert {s.cls for s in _city({"traffic_sign": "AT:53.17b", "name": "Linz"})} == {"sign.info.city_limit_end"}
 

@@ -52,10 +52,14 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   `arm_length` m when the inbound lanes are wider than 6.5 m; the head hangs at
   pos + arm_length · (cos h, 0, −sin h), over the lanes).
 - `traffic_light.pedestrian` — `signal_group`; one on each side of a signalised crossing, facing across.
-- Controllers: a signalised junction (`highway=traffic_signals` on the node or on an approach within
-  40 m) gets one controller with a vehicle group per arm with inbound lanes (head at the stop line,
-  on the right of the inbound traffic) and a pedestrian group per `crossing=traffic_signals` on its
-  arms. Signals and signalised crossings elsewhere form `crossing` controllers (nodes of one road
+- Controllers: a signalised junction (`highway=traffic_signals` on the node, or on an approach
+  within 40 m — also past a way join — for its inbound traffic, `traffic_signals:direction`
+  honoured) gets one controller. Signals on the node: a vehicle group per arm with inbound lanes;
+  signals on the approaches: only the arms with such a light (head at the stop line, on the right
+  of the inbound traffic). Lights for the outbound traffic out along the arms belong to the junction
+  (no heads of their own). A pedestrian group per `crossing=traffic_signals` on its arms (heads on
+  the way the crossing is mapped on). `traffic_signals=emergency|blinker|tram_priority|
+  level_crossing` stop no road traffic and are ignored. Signals and signalised crossings elsewhere form `crossing` controllers (nodes of one road
   within 30 m; a vehicle group per allowed direction, `traffic_signals:direction` honoured).
   Each controller: `id`, `kind`, `position` (junction centre, foot height), `groups`
   (`{"g1": {"kind": "vehicle", "heading": rad}}` — heading = travel direction of the approaching
@@ -72,13 +76,21 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   right kerb of the traffic named by `direction`/`traffic_sign:direction` (stop/give-way without
   one: towards the nearer junction; city limits: both directions). Beside the road it stays where
   it is mapped and faces the traffic on its side.
+- City limits (`city_limit`, `AT:53.17a`): the traffic entering the town sees `sign.info.city_limit`,
+  the traffic leaving it `sign.info.city_limit_end` (`AT:53.17b`, the name crossed out; params as
+  `city_limit`). Entering is the tagged `direction` (`city_limit=end`: the tagged direction leaves;
+  on a lone spot `begin|end` is the sign itself); untagged, the traffic that comes closer to the OSM
+  `place` of the sign's `name` (within 20 km) enters, else the traffic towards more buildings. With a
+  tagged direction the other way of a two-way road gets the end sign only (not the post's other
+  signs).
 - Generated: give way at the minor arms of unsignalised junctions with a priority road (unless a
   priority sign is mapped on the approach), speed limits where the tagged `maxspeed` changes between
   connected roads, one-way / no-entry at the junction ends of one-way streets (not roundabouts,
   secondary and bigger roads, links), street-name plates where differently named roads meet.
 - Classes: `sign.priority.{stop,give_way,road,road_end}`, `sign.prohibition.{no_entry,closed,speed_limit,
   speed_limit_end,no_stopping,no_parking,no_left_turn,no_right_turn,no_u_turn,no_overtaking}`,
-  `sign.info.{pedestrian_crossing,one_way,dead_end,zone_30,residential,city_limit,street_name}`,
+  `sign.info.{pedestrian_crossing,one_way,dead_end,zone_30,residential,city_limit,city_limit_end,
+  street_name}`,
   `sign.warning.generic`.
 
 **Stops and furniture** (`furniture.py`)
@@ -87,9 +99,13 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   "Linz AG"/"Linz Linien", or untagged, inside `at.ooe.linz`) — `name`, `lines` (refs of the route
   relations using the stop, plus `route_ref`), `mode` (`bus`, `tram`, `bus;tram`), `timetable`,
   `departures_board`, `kerb`, `bay`, `tactile_paving`, and `stop` (i64 OSM id) when the stop is one of
-  `tile.json` `stops` (that pole goes to the same tile). One pole per stop: `highway=bus_stop`,
-  `public_transport=platform` and tram platforms merge (same name within 30 m, any within 8 m; the
-  platforms of the two directions stay apart). Mapped on the carriageway → moved to the kerb.
+  `tile.json` `stops` (that pole goes to the same tile as the first). Several lines' route stops at
+  one physical stop link its one pole; `stops` (str `"id;id"`) then lists all of them (the game
+  draws no fallback pole for any). One pole per stop: `highway=bus_stop`, `public_transport=platform`
+  and tram platforms merge (same name within 30 m on the same side of the same road, any within 8 m;
+  the platforms of the two directions, and of parallel roads, stay apart); a stop position joins the
+  platform its route relation lists with it (within 40 m, names aside). Route stops of one name
+  without a platform share a pole per side within 20 m. Mapped on the carriageway → moved to the kerb.
 - Generated from the stop's tags where nothing is mapped within 12 m: `bus_stop.shelter`
   (`shelter=yes`; `length`, `depth`, 4 m upstream of the pole), else `bench` (`bench=yes`), and
   `waste_basket` (`bin=yes`).
