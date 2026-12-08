@@ -1,11 +1,12 @@
 """Plan a tile build run (ADR 0019 §3): build areas, tile ranges and lines -> chunks.
 
 `ci/build-areas.toml` names rectangles; a run builds every z14 tile that intersects the chosen
-areas, plus an explicit tile range, plus the route + 1 ring tiles of a line. Each tile is
-assigned to the first area (file order) that contains it, which decides its sources (OSM
-extracts, DEM, geoid, countries). Tiles are cut into chunks of at most 120 tiles, compact
-blocks inside one z8 cell, which the build matrix builds in parallel. The weekly run skips a
-tile whose live entry was built by the same importer from the same inputs.
+areas, plus an explicit tile range, plus the route + 1 ring tiles of a line. Each z11 cell
+belongs to the first area (file order) that contains any of its tiles, which decides its
+sources (OSM extracts, DEM, geoid, countries). Every chunk is exactly one z11 cell (≤ 64
+tiles; `build-tiles` decides whole cells, docs/routes.md); the build matrix builds them in
+parallel. The weekly run skips a tile whose live entry was built by the same importer from the
+same inputs.
 """
 
 from __future__ import annotations

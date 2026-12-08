@@ -42,6 +42,8 @@ def test_fixture_trees(fixture_dir):
     assert i3["tiles"][t["too_new"]]["v"] == 2 and i3["tiles"][t["too_new"]]["min_game"] == "99.0.0"
     assert i3["retired"] == {t["retired"]: 1} and t["retired"] not in i3["tiles"]
     assert i3["tiles"][t["new"]]["v"] == 1
+    # build-tiles decides the cell from the same inputs: only the two tiles that changed change.
+    assert t["all_changed_in_g3"] == sorted([t["changed"], t["too_new"]])
     assert info["line"]["id"] == "r600" and info["line"]["variants"] == [500, 501]
     cat = wi.read_catalogue_index(r3, h3)
     assert [c["cc"] for c in cat["countries"]] == ["AT"]

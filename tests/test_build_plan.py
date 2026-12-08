@@ -81,7 +81,7 @@ def test_chunks_are_compact_bounded_and_deterministic():
     assert [c.id for c in p.chunks] == [f"c{i:03d}" for i in range(len(p.chunks))]
     w, s, e, n = p.chunks[0].bbox()
     tw, _ts, _te, tn = TileId.parse(p.chunks[0].tiles[0]).bounds()
-    assert w < tw and n > tn  # 2 km buffer
+    assert w < tw and n > tn  # the cut covers the decided tiles + TRANSIT_MARGIN
     with pytest.raises(bp.PlanError, match="more than 1"):
         bp.plan(cfg, areas=["linz"], max_chunks=1)
     # Exactly one z11 decision cell per chunk, never split.
