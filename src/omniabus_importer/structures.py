@@ -1514,7 +1514,9 @@ def _pylon_tops(decks: list[Deck]) -> None:
     decks between its legs, so the girder passes under all of them; super_height grows by as
     much, so the pylon top (y_top + the game's max(super_height, GAME_MIN_PYLON)) stays where it
     was above the main deck. super_height is one per deck: of two pylons (suspension) with
-    different drops, the one that dropped less ends up taller by the difference."""
+    different drops, the one that dropped less ends up taller by the difference; and the game's
+    cable fan (reaching 2.2 x that height along the deck) gets longer by 2.2 x the drop, within
+    the deck."""
     lines = [LineString(o.pts) for o in decks]
     for d in decks:
         drop = 0.0
