@@ -44,7 +44,7 @@ import shutil
 import tempfile
 import struct
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
@@ -58,7 +58,7 @@ import zstandard
 from scipy.ndimage import distance_transform_edt
 from shapely.geometry import LineString, Polygon, box
 
-from . import __version__, heightfield, objects, rail
+from . import __version__, heightfield, objects, parallel, rail
 from . import structures
 from .buildings import (SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours, facade_uv, is_passage,
                         is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
@@ -137,6 +137,8 @@ class RegionConfig:
     # valid height. A tile with no coverage at all is always rejected.
     min_dem_coverage: float = 1.0
     samples: int = HEIGHTFIELD_SAMPLES  # heightfield samples per tile edge (odd)
+    # Worker processes for the per-tile passes (parallel.py; the output does not depend on it).
+    jobs: int = field(default_factory=parallel.default_jobs)
     max_tiles: int = MAX_TILES
     dem_attribution: str = "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0"
     geoid_attribution: str = "Geoid: BEV – Bundesamt für Eich- und Vermessungswesen, GEOID_GRS80_Oesterreich, CC BY 4.0"
@@ -177,6 +179,8 @@ class RegionConfig:
             raise RegionError("ground_preview needs ground")
         if not 5 <= self.samples <= MAX_SAMPLES or self.samples % 2 == 0:
             raise RegionError(f"samples must be odd and within 5..{MAX_SAMPLES}, got {self.samples}")
+        if self.jobs < 1:
+            raise RegionError(f"jobs must be at least 1, got {self.jobs}")
 
 
 def ground_set(cfg: RegionConfig) -> frozenset[TileId]:
@@ -1910,9 +1914,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
     axis = (np.arange(cfg.samples) - half)
     conform_inputs = _conform_inputs(cfg, carriageway, sidewalks, elevated, paths, path_lift)
-    for ti, t in enumerate(tiles):
-        if t.id not in need:
-            continue  # decided with the others, no terrain needed in this build
+
+    def tile_terrain(ti: int) -> tuple[list[str], dict]:
+        """The terrain of tile `ti` (carves, ground conform, quantised): its progress notes and the
+        tile fields it sets (a forked worker sends them back to the parent; see parallel.py)."""
+        t = tiles[ti]
+        notes: list[str] = []
         s = t.spacing
         gx, gz = np.meshgrid(axis * s, axis * s)
         tsurf = Surface(t.frame, dem, geoid, h_ref)
@@ -1934,7 +1941,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             # Documented fallback: copy the height of the nearest covered grid sample.
             _, (ri, ci) = distance_transform_edt(~covered, return_indices=True)
             heights = heights[ri, ci]
-            say(f"warning: {(1 - t.covered_fraction) * 100:.1f}% of tile {t.id} lies outside the elevation model "
+            notes.append(f"warning: {(1 - t.covered_fraction) * 100:.1f}% of tile {t.id} lies outside the elevation model "
                 f"(or on nodata); filled with the nearest valid height")
         t.terrain = Terrain(heights, s, -half * s, -half * s)
         g = half * s + reach
@@ -1977,7 +1984,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             stats = _conform_ground(t, quads_w[ti], dem_h, before_water, conform_inputs,
                                     [_deck_in(t, decks[k]) for k in near(deck_box)],
                                     open_sides=tuple(ground_seams.shared_edges(t.id, edge_tiles)))
-            say(f"tile {t.id}: ground conform {stats}")
+            notes.append(f"tile {t.id}: ground conform {stats}")
         # Quantise now: everything placed on the terrain from here on (buildings, trees, lamps,
         # stops) stands on exactly the heights the game decodes.
         q, t.offset, t.step = heightfield.encode(t.terrain.h)
@@ -1985,6 +1992,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         t.stats["terrain"] = heightfield.residual_bytes(q)
         if dem_h is not None:
             t.road_terrain = Terrain(heightfield.decode(*heightfield.encode(carved_h)), s, t.terrain.min_x, t.terrain.min_z)
+        return notes, {f.name: getattr(t, f.name) for f in fields(_Tile)}  # all of them: none is forgotten
+
+    todo = [ti for ti, t in enumerate(tiles) if t.id in need]  # the others: no terrain needed in this build
+    for ti, (notes, decided) in zip(todo, parallel.fork_map(tile_terrain, todo, cfg.jobs)):
+        for m in notes:
+            say(m)
+        for k, v in decided.items():
+            setattr(tiles[ti], k, v)
 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles

@@ -222,3 +222,29 @@ def test_a_street_tram_lies_at_the_buses_height(transit_town, flat_dem, tmp_path
                 assert abs(near[1] - q[1]) < 0.03, (k, q, near)
                 checked += 1
     assert checked >= 3
+
+
+def test_tiles_do_not_depend_on_the_worker_count(transit_town, flat_dem, tmp_path):
+    """The per-tile passes run in forked workers (parallel.py): every file is byte-identical to a
+    build in a single process."""
+    tiles = tiles_covering(BOX, Z)
+    for jobs in (1, 3):
+        build_tiles(RegionConfig("x", transit_town, flat_dem, tiles, geoid=48.0, samples=33, jobs=jobs),
+                    str(tmp_path / f"j{jobs}"))
+    files = {p.relative_to(tmp_path / "j1"): p.read_bytes() for p in sorted((tmp_path / "j1").rglob("*")) if p.is_file()}
+    assert len(files) > len(tiles)
+    for rel, raw in files.items():
+        assert (tmp_path / "j3" / rel).read_bytes() == raw, rel
+    assert sorted(p.relative_to(tmp_path / "j3") for p in (tmp_path / "j3").rglob("*") if p.is_file()) == list(files)
+
+
+def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch):
+    from omniabus_importer import parallel
+    from omniabus_importer.tile_build import RegionError
+    with pytest.raises(RegionError, match="jobs"):
+        RegionConfig("x", transit_town, flat_dem, [TileId(Z, 0, 0)], jobs=0)
+    monkeypatch.setenv(parallel.ENV_JOBS, "2")
+    assert RegionConfig("x", transit_town, flat_dem, [TileId(Z, 0, 0)]).jobs == 2
+    monkeypatch.setenv(parallel.ENV_JOBS, "zero")
+    with pytest.raises(ValueError, match=parallel.ENV_JOBS):
+        parallel.default_jobs()

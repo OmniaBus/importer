@@ -20,7 +20,7 @@ class ElevationModel:
 
     def __init__(self, path: str):
         self._ds = rasterio.open(path)
-        self._setup(self._ds.read(1), self._ds.transform, self._ds.crs, self._ds.nodata)
+        self._setup(self._ds.read(1), self._ds.transform, self._ds.crs, self._ds.nodata, owned=True)
 
     @classmethod
     def from_array(cls, data: np.ndarray, transform, crs, nodata=None) -> "ElevationModel":
@@ -30,22 +30,37 @@ class ElevationModel:
         m._setup(data, transform, crs, nodata)
         return m
 
-    def _setup(self, data: np.ndarray, transform, crs, nodata) -> None:
-        self._data = np.asarray(data).astype(np.float64)
+    def _setup(self, data: np.ndarray, transform, crs, nodata, owned: bool = False) -> None:
+        data = np.asarray(data)
+        # A float32 raster stays float32 (a 1 m DEM window of a dense build cell is ~300 M cells):
+        # `sample()` mixes it with float64 weights, so the heights are the same as from a float64
+        # copy (float32 -> float64 is exact). Other types become float64, as before.
+        if data.dtype == np.float32:
+            self._data = data if owned else data.copy()
+        else:
+            self._data = data.astype(np.float64)
         self._inv = ~transform
         epsg = crs.to_epsg() if crs else 4326
         self._to_raster = None if epsg == 4326 else Transformer.from_crs("EPSG:4326", crs, always_xy=True)
         self.nodata = nodata
         bad = ~np.isfinite(self._data)
         if self.nodata is not None:
-            bad |= self._data == self.nodata
+            # Exactly the cells whose float64 value equals the marker: a marker no float32 holds
+            # matches none of a float32 raster.
+            with np.errstate(over="ignore"):
+                exact = self._data.dtype != np.float32 or float(np.float32(self.nodata)) == float(self.nodata)
+            if exact:
+                bad |= self._data == self._data.dtype.type(self.nodata)
         ok = ~bad
         # Per cell: all four corners of the bilinear stencil starting here are valid data.
         self._valid_cells = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
-        if bad.any() and ok.any():
+        del ok
+        if bad.any() and not bad.all():
             from scipy.ndimage import distance_transform_edt
-            _, (ri, ci) = distance_transform_edt(bad, return_indices=True)
-            self._data = self._data[ri, ci]
+            # Only the nearest-valid-cell indices (no distance array), and only the bad cells
+            # are written: the same heights as a full fancy-indexed copy, in a fraction of the memory.
+            ri, ci = distance_transform_edt(bad, return_distances=False, return_indices=True)
+            self._data[bad] = self._data[ri[bad], ci[bad]]
 
     def close(self) -> None:
         if self._ds is not None:

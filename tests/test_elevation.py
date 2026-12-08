@@ -104,3 +104,35 @@ def test_covered_handles_non_finite_coordinates_and_nan_nodata(tmp_path):
     got = m.covered([float("nan"), float("inf"), 14.0045, 14.0005], [48.05, 48.05, 48.0955, 48.0995])
     assert got.tolist() == [False, False, True, False]
     m.close()
+
+
+def _float64_reference(data: np.ndarray, nodata) -> np.ndarray:
+    """The heights the model held before it kept float32 rasters: a float64 copy, every nodata/NaN
+    cell replaced by its nearest valid cell (scipy's tie-break)."""
+    from scipy.ndimage import distance_transform_edt
+    d = data.astype(np.float64)
+    bad = ~np.isfinite(d) | ((d == nodata) if nodata is not None else False)
+    _, (ri, ci) = distance_transform_edt(bad, return_indices=True)
+    return d[ri, ci]
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, None, float(np.finfo(np.float32).min), 1e39])
+def test_float32_raster_samples_like_the_float64_copy(tmp_path, nodata):
+    rng = np.random.default_rng(7)
+    data = (300.0 + rng.random((40, 50)) * 50.0).astype(np.float32)
+    data[5:12, 3:9] = np.nan
+    if nodata is not None and nodata != 1e39:
+        data[20:31, 30:47] = nodata
+        data[0, :] = nodata
+    m = ElevationModel.from_array(data, from_origin(14.0, 48.1, 0.001, 0.001), rasterio.crs.CRS.from_epsg(4326),
+                                  nodata)
+    assert m._data.dtype == np.float32
+    assert np.isnan(data[5, 3])  # from_array leaves the caller's array alone
+    ref = _float64_reference(data, None if nodata == 1e39 else nodata)
+    assert np.array_equal(m._data.astype(np.float64), ref)
+    lon = 14.0 + rng.random(5000) * 0.05
+    lat = 48.1 - rng.random(5000) * 0.04
+    ref_m = ElevationModel.from_array(ref, from_origin(14.0, 48.1, 0.001, 0.001), rasterio.crs.CRS.from_epsg(4326))
+    got = m.sample(lon, lat)
+    assert got.dtype == np.float64
+    assert np.array_equal(got, ref_m.sample(lon, lat))
