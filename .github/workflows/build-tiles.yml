@@ -242,6 +242,7 @@ jobs:
       - name: Publish into the local bucket (same steps as publish, as a first publish)
         run: |
           mkdir -p bucket
+          ls -d regions/*/ > /dev/null 2>&1 || { echo "::error title=No chunk built::every build job failed"; exit 1; }
           python -I ci/world_stage.py build --live bucket --region regions/* --build-id b00000000-sim \
             --importer "sim+${GITHUB_SHA::7}" --inputs inputs/inputs.json --first --out out
           python -I ci/world_stage.py check-live --live bucket --plan out/plan.json
@@ -353,6 +354,7 @@ jobs:
           # and everything under sources/…/b/<build>/ is immutable.
           build=$(python -I -c 'import json; print(json.load(open("plan/plan.json"))["build_id"])')-a$GITHUB_RUN_ATTEMPT
           importer=$(python -I -c 'import json; print(json.load(open("plan/plan.json"))["importer"])')
+          ls -d regions/*/ > /dev/null 2>&1 || { echo "::error title=No chunk built::every build job failed"; exit 1; }
           set --
           [ "$FIRST" != true ] || set -- --first
           python -I ci/world_stage.py build --live "$CDN_BASE" --region regions/* --build-id "$build" \
