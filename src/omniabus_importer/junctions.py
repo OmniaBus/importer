@@ -77,6 +77,28 @@ def is_marked_crossing(tags, way: bool = False) -> bool:
     return crossing_marking(tags, way) is True
 
 
+# traffic_signals=* values that stop no general traffic: dark emergency-vehicle signals, flashing
+# amber, tram-only signals and railway level-crossing lights.
+NOT_FOR_TRAFFIC = ("emergency", "blinker", "tram_priority", "level_crossing")
+
+
+def is_vehicle_signal(tags) -> bool:
+    """A highway=traffic_signals node that stops road traffic."""
+    return tags.get("highway") == "traffic_signals" and tags.get("traffic_signals") not in NOT_FOR_TRAFFIC
+
+
+def signal_direction(tags) -> str | None:
+    """The direction of travel along the way a traffic signal applies to: "forward",
+    "backward", or None (both, or not tagged)."""
+    d = tags.get("traffic_signals:direction") or tags.get("direction")
+    return d if d in ("forward", "backward") else None
+
+
+def applies_to(direction: str | None, travel: int) -> bool:
+    """Whether a signal tagged `direction` stops traffic travelling `travel` (+1 along the way)."""
+    return direction is None or (1 if direction == "forward" else -1) == travel
+
+
 def _left(d: np.ndarray) -> np.ndarray:
     return np.array([d[1], -d[0]])
 
@@ -344,15 +366,43 @@ def _limit(lines: list[RoadLine], arm: Arm, node: int, k: int, is_junction) -> f
     return max(end - 0.5, 0.0)
 
 
-def _signal(ln: RoadLine, arm: Arm, k: int, signals, is_junction) -> float | None:
+def walk_out(lines: list[RoadLine], occ: dict[int, list[tuple[int, int]]], li: int, k: int, forward: bool,
+             reach: float, is_junction):
+    """The nodes out along a road from node `k` of line `li` (`forward`: in the line direction),
+    up to `reach` metres and before the next junction, continuing through way joins (a node
+    where exactly one other way starts or ends): (distance, node id, travel sign along the
+    node's way of the traffic driving back in towards the start, (line index, distance along
+    that line) of the node)."""
+    total, seen = 0.0, {li}
+    while True:
+        ln = lines[li]
+        base = float(ln.node_dist[k])
+        ks = range(k + 1, len(ln.nodes)) if forward else range(k - 1, -1, -1)
+        inbound = -1 if forward else 1
+        d = total
+        for k2 in ks:
+            d = total + abs(float(ln.node_dist[k2]) - base)
+            nid = ln.nodes[k2]
+            if d > reach or is_junction(nid):
+                return
+            yield d, nid, inbound, (li, float(ln.node_dist[k2]))
+        end = ln.nodes[-1] if forward else ln.nodes[0]
+        here = occ.get(end, [])
+        nxt = [(l2, k2) for l2, k2 in here if l2 not in seen and k2 in (0, len(lines[l2].nodes) - 1)]
+        if len(here) != 2 or len(nxt) != 1 or lines[nxt[0][0]].bridge != ln.bridge:
+            return
+        li, k = nxt[0]
+        forward, total = k == 0, d
+        seen.add(li)
+
+
+def _signal(lines: list[RoadLine], occ, arm: Arm, k: int, signals, is_junction, directions) -> float | None:
     """Distance out along the arm to the first traffic-signal node before the next junction
-    (OSM often maps the lights on the approach, not on the junction node)."""
-    ks = range(k + 1, len(ln.nodes)) if arm.forward else range(k - 1, -1, -1)
-    for k2 in ks:
-        d = abs(float(ln.node_dist[k2]) - arm.d0)
-        if d > SIGNAL_REACH or is_junction(ln.nodes[k2]):
-            return None
-        if ln.nodes[k2] in signals:
+    that stops the traffic driving in towards the junction (OSM often maps the lights on the
+    approach, not on the junction node, and often on the next way; a light tagged for the
+    other direction stops the traffic leaving the junction)."""
+    for d, nid, inbound, _ in walk_out(lines, occ, arm.line, k, arm.forward, SIGNAL_REACH, is_junction):
+        if nid in signals and applies_to(directions.get(nid), inbound):
             return d
     return None
 
@@ -596,11 +646,13 @@ def _inbound(line: RoadLine, forward: bool) -> tuple[float, float] | None:
 
 
 def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
-                    signals: set[int] = frozenset()) -> Layout:
+                    signals: set[int] = frozenset(), signal_directions: dict[int, str] | None = None) -> Layout:
     """Junction polygons, road cuts and paint for a road network.
 
-    `crossings`: node ids of marked pedestrian crossings; `signals`: node ids with traffic lights.
+    `crossings`: node ids of marked pedestrian crossings; `signals`: node ids with traffic lights;
+    `signal_directions`: "forward"/"backward" (along its way) of the signals tagged with one.
     """
+    signal_directions = signal_directions or {}
     occ: dict[int, list[tuple[int, int]]] = {}
     for li, ln in enumerate(lines):
         for k, nid in enumerate(ln.nodes):
@@ -633,7 +685,7 @@ def build_junctions(lines: list[RoadLine], crossings: set[int] = frozenset(),
         for arm in arms:
             kk = next(k2 for l2, k2 in occ[nid] if l2 == arm.line and abs(lines[l2].node_dist[k2] - arm.d0) < 1e-9)
             arm.limit = _limit(lines, arm, nid, kk, node_arms.__contains__)
-            arm.signal = _signal(lines[arm.line], arm, kk, signals, node_arms.__contains__)
+            arm.signal = _signal(lines, occ, arm, kk, signals, node_arms.__contains__, signal_directions)
         _, y, _ = ln.at(float(ln.node_dist[k]))
         j = Junction(nid, ln.xz[k].astype(float), y, arms,
                      nid in signals or any(a.signal is not None for a in arms),

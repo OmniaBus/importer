@@ -4,9 +4,11 @@ OSM maps traffic lights as `highway=traffic_signals` nodes, on the junction node
 approaches (junctions.py already finds the signal of every arm), and signalised pedestrian
 crossings as `crossing=traffic_signals`. From those:
 
-- A **signalised junction** gets one controller. Every arm with inbound lanes gets a vehicle
-  group and a 3-aspect head at its stop line, on the right-hand kerb of the inbound traffic,
-  facing it (on a mast arm over the lanes when they are wider than MAST_ARM_WIDTH). Every
+- A **signalised junction** gets one controller. If the junction node itself carries the
+  signal, every arm with inbound lanes gets a vehicle group; if the lights are mapped on the
+  approaches, only the arms with a light for their inbound traffic (`traffic_signals:direction`
+  honoured) do. Each gets a 3-aspect head at its stop line, on the right-hand kerb of the inbound
+  traffic, facing it (on a mast arm over the lanes when they are wider than MAST_ARM_WIDTH). Every
   signalised crossing on an arm (up to SIGNAL_REACH out) gets a pedestrian group with a head
   on each side of the road, facing across.
 - Signals and signalised crossings away from junctions form **crossing controllers**: nodes of
@@ -24,7 +26,7 @@ import math
 
 import numpy as np
 
-from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound
+from .junctions import SIGNAL_REACH, ZEBRA_LENGTH, Layout, RoadLine, _inbound, applies_to, walk_out
 from .objects import MAX_GROUPS, Controller, GroupRef, Placed, heading_of
 from .roadside import POLE_INSET, on_deck, right_side, roadside, tangent
 
@@ -148,36 +150,38 @@ def place_signals(lines: list[RoadLine], layout: Layout, signals: set[int], cros
             outward = arm.direction
             # Walk out along the arm: its signals and signalised crossings belong to this junction.
             k0 = next(k for l2, k in occ[j.node] if l2 == arm.line and abs(ln.node_dist[k] - arm.d0) < 1e-9)
-            ks = range(k0 + 1, len(ln.nodes)) if arm.forward else range(k0 - 1, -1, -1)
-            peds = []
-            for k in ks:
-                t = abs(float(ln.node_dist[k]) - arm.d0)
-                if t > arm.setback + SIGNAL_REACH or ln.nodes[k] in junction_nodes:
-                    break
-                nid = ln.nodes[k]
+            # Lights for the outbound traffic are absorbed too (far-side heads, or the direction
+            # tag is off): a light of its own just past the junction would be a phantom.
+            peds = []  # (line, distance along it) of the signalised crossings
+            inbound_light = False
+            for _, nid, travel, at in walk_out(lines, occ, arm.line, k0, arm.forward, arm.setback + SIGNAL_REACH,
+                                               junction_nodes.__contains__):
                 if nid in signals:
                     used.add(nid)
+                    inbound_light = inbound_light or applies_to(directions.get(nid), travel)
                 if nid in crossings:
                     used.add(nid)
-                    peds.append(t)
+                    peds.append(at)
             lanes = _inbound(ln, arm.forward)
             inbound = -outward
             stop_d = float(np.clip(arm.along(arm.stop), 0.0, ln.length)) if arm.stop is not None else 0.0
             # Heads on the elevated span of a bridge would stand on the ground below it.
-            if arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS and not on_deck(ln, stop_d):
+            signalised = j.node in signals or arm.signal is not None or inbound_light
+            if signalised and arm.stop is not None and lanes is not None and len(groups) < MAX_GROUPS \
+                    and not on_deck(ln, stop_d):
                 gid = f"g{sum(1 for g in groups if g[0] == 'g') + 1}"
-                d = float(np.clip(arm.along(arm.stop), 0.0, ln.length))
-                travel = 1 if not arm.forward else -1
+                # A light mapped on the next way (past a join) puts the head there.
+                hl, d, travel = _approach(lines, occ, arm.line, arm.along(arm.stop), 1 if not arm.forward else -1)
                 groups[gid] = ("vehicle", heading_of(inbound))
-                heads.append(_vehicle_head(ln, d, travel, lanes[1] - lanes[0], GroupRef(ci, gid), own))
-            for t in peds:
+                heads.append(_vehicle_head(hl, d, travel, lanes[1] - lanes[0], GroupRef(ci, gid), own))
+            for pl, pd in peds:
                 if len(groups) >= MAX_GROUPS:  # the game refuses bigger controllers
                     break
-                if on_deck(ln, float(arm.along(t))):
+                if on_deck(lines[pl], pd):
                     continue
                 pid = f"p{sum(1 for g in groups if g[0] == 'p') + 1}"
                 groups[pid] = ("pedestrian", heading_of(inbound))
-                heads += _pedestrian_heads(ln, float(arm.along(t)), GroupRef(ci, pid), own)
+                heads += _pedestrian_heads(lines[pl], pd, GroupRef(ci, pid), own)
         if groups:
             controllers.append(Controller("junction", own[0], own[1], groups, program(groups, JUNCTION_CYCLE)))
             placed += heads
