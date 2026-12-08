@@ -101,6 +101,7 @@ TRANSIT_MARGIN = 0.02  # degrees around the region in which transit relations ar
 # at least one), in the frame of its z(z-FRAME_CELL_LEVELS) cell; see decision_plan.
 DECISION_MARGIN = 1000.0  # m
 PROFILE_SNAP = 0.5  # m, a route split point this close to a way's decided centre line takes its height
+RAIL_SNAP = 3.0  # m, the same for a track of a rail way (parallel tracks lie beside the OSM line)
 FRAME_CELL_LEVELS = 3  # z14 tiles -> z11 cells (8 x 8 tiles, ~13 km at Linz)
 MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
 MAX_PART_RAW_SIZE = 512 * 1024 * 1024  # bytes; the game refuses bigger parts (contract tile-0.7)
@@ -1199,20 +1200,19 @@ def _heading_in(m: np.ndarray, heading: np.ndarray) -> np.ndarray:
 
 
 def _profile_height(q: np.ndarray, ways: list[int], centre_profiles) -> float | None:
-    """Height of the decided centre line (working frame) at the point q (x, z): the nearest of the
-    candidate ways' densified profiles, if one passes within PROFILE_SNAP."""
+    """Height of the decided line (working frame) at the point q (x, z): the nearest of the
+    candidate ways' lines (road centre-line profiles, else rail tracks: `centre_profiles` maps a
+    way id to [(points, heights, snap distance)]), if one passes within its snap distance."""
     best = None
-    for w in dict.fromkeys(ways):
-        prof = centre_profiles.get(w)
-        if prof is None or len(prof[0]) < 2:
+    for pts, ys, snap in (line for w in dict.fromkeys(ways) for line in centre_profiles.get(w, [])):
+        if len(pts) < 2:
             continue
-        pts, ys = prof
         a, ab = pts[:-1], np.diff(pts, axis=0)
         ll = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
         t = np.clip(np.einsum("ij,ij->i", q - a, ab) / ll, 0.0, 1.0)
         d = np.linalg.norm(a + ab * t[:, None] - q, axis=1)
         k = int(np.argmin(d))
-        if d[k] <= PROFILE_SNAP and (best is None or d[k] < best[0]):
+        if d[k] <= snap and (best is None or d[k] < best[0]):
             best = (float(d[k]), float(ys[k] + (ys[k + 1] - ys[k]) * t[k]))
     return None if best is None else best[1]
 
@@ -1231,7 +1231,7 @@ def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre
     for m, i in enumerate(src):
         if i < len(point_ways) and point_ways[i] in struct_ways:
             q = pw[m]
-            sp = centre_profiles[point_ways[i]]
+            sp = centre_profiles[point_ways[i]][0]
             y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
             p[m] = apply(t.from_w, np.array([[q[0], y, q[2]]]))[0]
     for m in [k for k, edge in ((0, piece.edge_start), (len(p) - 1, piece.edge_end)) if edge]:
@@ -2009,7 +2009,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     stop_w = {k: (name, p, o) for k, (name, p, o, role) in stop_all.items() if role == "stop" and k > 0}
     route_pieces: dict[int, list[dict]] = {i: [] for i in range(len(tiles))}
     tile_index = {t.id: i for i, t in enumerate(tiles)}
-    centre_profiles = {nw.way_id: (pts, ys) for nw, _, pts, ys in profiles}
+    # Decided heights for the split points: road centre lines; ways off the road network (a tram
+    # on its own track) take their tracks' rail top.
+    centre_profiles: dict[int, list] = {}
+    for tr in rail_plan.tracks:
+        if tr.y is not None:
+            centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, tr.y, RAIL_SNAP))
+    centre_profiles.update({nw.way_id: [(pts, ys, PROFILE_SNAP)] for nw, _, pts, ys in profiles})
     struct_ways = {nw.way_id for nw, _, _, _ in profiles if nw.bridge or nw.tunnel}
     pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
     for r in transit:
