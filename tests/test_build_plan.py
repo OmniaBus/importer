@@ -30,7 +30,7 @@ def test_repository_build_areas():
     assert len(linz.tiles()) == 90  # x8838-8847 y5670-5678 (ADR 0019 §1)
     assert linz.tiles()[0] == "14/8838/5670" and linz.cc == ("AT",) and linz.weekly
     p = bp.plan(cfg, areas=["linz"])
-    assert [len(c.tiles) for c in p.chunks] == [90]
+    assert [len(c.tiles) for c in p.chunks] == [4, 16, 14, 56]  # one chunk per z11 cell
 
 
 def test_area_validation():
@@ -84,10 +84,9 @@ def test_chunks_are_compact_bounded_and_deterministic():
     assert w < tw and n > tn  # 2 km buffer
     with pytest.raises(bp.PlanError, match="more than 1"):
         bp.plan(cfg, areas=["linz"], max_chunks=1)
-    # A z11 decision cell is never split across chunks; a chunk can hold several.
+    # Exactly one z11 decision cell per chunk, never split.
     cells = [{bp.decision_cell(t) for t in c.tiles} for c in p.chunks]
-    assert all(not (a & b) for i, a in enumerate(cells) for b in cells[i + 1:])
-    assert any(len(c) > 1 for c in cells)
+    assert all(len(c) == 1 for c in cells) and len({next(iter(c)) for c in cells}) == len(cells)
     with pytest.raises(bp.PlanError, match="smaller than one z11 cell"):
         bp.plan(cfg, areas=["linz"], chunk_tiles=7)
 
@@ -222,23 +221,15 @@ def test_decision_cells_and_context():
     ctx = bp.decision_tiles(["14/8838/5670", "14/8839/5670"])
     assert len(ctx) == 100 and ctx[0] == "14/8831/5663" and ctx[-1] == "14/8840/5672"
     assert len(bp.decision_tiles(["14/8838/5670", "14/8840/5670"])) == 180  # two neighbouring cells
-    assert bp.decision_tiles(["14/0/0"])[0] == "14/0/0" and len(bp.decision_tiles(["14/0/0"])) == 81  # grid edge
+    # At the grid edge (85° N) tiles are tiny: more margin rings for 1000 m, clipped at the edge.
+    assert bp.decision_tiles(["14/0/0"])[0] == "14/0/0" and len(bp.decision_tiles(["14/0/0"])) == 13 * 13
     cfg = areas(area())
-    p = bp.plan(cfg, areas=["linz"])  # Linz: 90 tiles in 4 z11 cells, 1 chunk (≤ 120)
-    assert len(p.chunks) == 1 and len({bp.decision_cell(t) for t in p.chunks[0].tiles}) == 4
-
-
-def test_chunks_only_join_touching_cells():
-    cfg = areas(area(bbox="[13.60, 48.00, 14.60, 48.55]"))
-    p = bp.plan(cfg, areas=["linz"])
-    for c in p.chunks:
-        cells = sorted({bp.decision_cell(t) for t in c.tiles})
-        # every cell touches another cell of its chunk: the decided area stays compact
-        assert len(cells) == 1 or all(any(abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1 for b in cells if b != a)
-                                      for a in cells)
-        xs = [x for x, _ in cells]
-        ys = [y for _, y in cells]
-        assert max(xs) - min(xs) <= 2 and max(ys) - min(ys) <= 2
+    p = bp.plan(cfg, areas=["linz"])  # Linz: 90 tiles in 4 z11 cells -> 4 chunks
+    assert len(p.chunks) == 4
+    # The cut depends on the cell only: the same for a single tile and for the whole area.
+    one = bp.plan(cfg, tile_range="14/8838/5670").chunks[0]
+    same = next(c for c in p.chunks if "14/8838/5670" in c.tiles)
+    assert one.bbox() == same.bbox() and one.context() == same.context()
 
 
 def test_a_z11_cell_has_one_area():
@@ -252,16 +243,14 @@ def test_a_z11_cell_has_one_area():
     assert {p.assignment[t] for t in p.assignment if bp.decision_cell(t) == (1104, 708)} == {"linz"}
 
 
-def test_diagonal_line_chunks_stay_small():
+def test_diagonal_line_chunks_are_single_cells():
     cfg = areas(area(bbox="[13.60, 48.00, 14.60, 48.55]"))
     line = [f"14/{8800 + i}/{5650 + i + d}" for i in range(26) for d in (0, 1, 2)]  # ~40 km diagonal
     p = bp.plan(cfg, line=("linz", line))
     for c in p.chunks:
-        cells = {bp.decision_cell(t) for t in c.tiles}
-        assert max(x for x, _ in cells) - min(x for x, _ in cells) < bp.MAX_CHUNK_CELLS
-        assert max(y for _, y in cells) - min(y for _, y in cells) < bp.MAX_CHUNK_CELLS
+        assert len({bp.decision_cell(t) for t in c.tiles}) == 1
         w, s, e, n = c.bbox()
-        assert (e - w) * 74 < 35 and (n - s) * 111 < 35  # km
+        assert (e - w) * 74 < 22 and (n - s) * 111 < 22  # km: one cell + ring + margin
 
 
 def test_cell_area_does_not_depend_on_the_request():

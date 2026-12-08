@@ -39,12 +39,12 @@ from .catalogue import build_catalogue, write_catalogue
 from .catalogue_scan import scan_extract
 from .grid import TileId
 from .osm_routes import find_routes
-from .tile_build import ATTRIBUTION_OSM, RegionConfig, build_region, region_tiles_for_routes
+from .tile_build import ATTRIBUTION_OSM, RegionConfig, build_tiles, region_tiles_for_routes
 
 Progress = Callable[[str], None]
 
-# Origin of the synthetic town: inside z14 tile 14/8841/5674 (Linz), close to its eastern edge,
-# so the line crosses into 14/8842/5674.
+# Origin of the synthetic town: inside z14 tile 14/8842/5674 (Linz), ~580 m east of its western
+# edge, so the line runs from 14/8841/5674 across 14/8842/5674 into 14/8843/5674.
 LON0, LAT0 = 14.2900, 48.3100
 M_PER_DEG_LON, M_PER_DEG_LAT = 74_100.0, 111_200.0
 SNAPSHOT = "20261201T000000Z"
@@ -52,9 +52,10 @@ TIMES = {1: "2026-12-01T03:00:00Z", 2: "2026-12-01T04:00:00Z", 3: "2026-12-08T03
 SAMPLES = 33  # heightfield samples per tile edge: small and fast; the format is the real one
 FIXTURE_FORMAT = "omniabus-cdn-fixture"
 COMPAT = """format = 1
-head_min_game = "0.1.0"
+head_min_game = "0.2.0"
 [fmt]
 "0.8" = "0.1.0"
+"0.9" = "0.2.0"
 [parts."surface.bin"]
 1 = "0.1.0"
 [parts."objects.bin"]
@@ -127,8 +128,8 @@ def town(changed: bool = False) -> _Osm:
     b.node(40, -400, 6, highway="street_lamp")
     b.node(41, 300, -6, natural="tree")
     if changed:
-        b.box(115, 250, -200, 30, -170, 55, building="yes")       # tile A (14/8841/5674)
-        b.box(116, 260, 1400, 30, 1440, 60, building="yes")       # tile B (14/8842/5674)
+        b.box(115, 250, -800, 40, -770, 70, building="yes")       # tile A (14/8841/5674; its east edge is at dx ≈ -578)
+        b.box(116, 260, 500, 40, 540, 70, building="yes")         # tile B (14/8842/5674: dx -578 .. 1049)
     east = [("n", 30, "stop"), ("n", 20, "platform"), ("n", 31, "stop"), ("n", 21, "platform"),
             ("n", 32, "stop"), ("n", 22, "platform"), ("n", 33, "stop"), ("n", 23, "platform"),
             ("w", 100, ""), ("w", 101, "")]
@@ -144,10 +145,12 @@ def town(changed: bool = False) -> _Osm:
     return b
 
 
-def write_dem(path: Path) -> str:
-    """A gentle slope with a low hill, EPSG:4326, ~11 m pixels, covering every fixture tile."""
-    w, h, px = 2000, 1000, 0.0001
-    x0, y1 = LON0 - w * px / 2, LAT0 + h * px / 2
+def write_dem(path: Path, bbox: tuple[float, float, float, float]) -> str:
+    """A gentle slope with a low hill, EPSG:4326, ~11 m pixels, covering `bbox` (w, s, e, n) —
+    everything build-tiles decides for the fixture tiles."""
+    px = 0.0001
+    x0, y1 = round(bbox[0] - 0.005, 4), round(bbox[3] + 0.005, 4)
+    w, h = int((bbox[2] + 0.005 - x0) / px) + 1, int((y1 - bbox[1] + 0.005) / px) + 1
     lon = x0 + (np.arange(w) + 0.5) * px
     lat = y1 - (np.arange(h) + 0.5) * px
     dx = (lon[None, :] - LON0) * M_PER_DEG_LON
@@ -163,11 +166,10 @@ def _build(work: Path, name: str, osm: _Osm, dem: str, tiles: list[TileId], say:
     src = work / name
     src.mkdir()
     pbf = osm.write(src / "town.osm.pbf")
-    routes = find_routes(pbf, ["99"])
     cfg = RegionConfig(region_id="fixture", name="Fixture", pbf=pbf, dem=dem, tiles=tiles, geoid=48.0,
                        samples=SAMPLES, region_keys=["at", "at.ooe", "at.ooe.linz"])
     out = work / f"{name}-region"
-    build_region(cfg, routes, str(out), progress=say)
+    build_tiles(cfg, str(out), progress=say)  # the production path (build-tiles, ADR 0019 §3)
     (out / "town.osm.pbf").write_bytes(Path(pbf).read_bytes())
     (out / wp.CHUNK_FILE).write_text(json.dumps({"chunk": name, "cc": ["AT"], "sources": ["town.osm.pbf"]}))
     return out
@@ -183,7 +185,6 @@ def write_fixture(out: str | Path, progress: Progress | None = None) -> dict:
     compat = wi.parse_compat(COMPAT)
     with tempfile.TemporaryDirectory(prefix="omniabus-fixture-") as tmp:
         work = Path(tmp)
-        dem = write_dem(work / "dem.tif")
         base = town()
         pbf0 = base.write(work / "town0.osm.pbf")
         ring = region_tiles_for_routes(find_routes(pbf0, ["99"]), 14, 1)
@@ -195,6 +196,10 @@ def write_fixture(out: str | Path, progress: Progress | None = None) -> dict:
         xs = [wi.check_tile_key(k)[1] for k in ring_keys]
         tile_d = f"14/{max(xs) + 1}/5674"  # one tile east of the ring, new in g3
         say(f"fixture: {len(ring)} ring tiles, A {tile_a}, B {tile_b}, C {tile_c}, D {tile_d}")
+        from .build_plan import decision_tiles
+        bounds = [TileId.parse(k).bounds() for k in decision_tiles(ring_keys + [tile_d])]
+        dem = write_dem(work / "dem.tif", (min(b[0] for b in bounds), min(b[1] for b in bounds),
+                                           max(b[2] for b in bounds), max(b[3] for b in bounds)))
 
         r1 = _build(work, "g1", base, dem, ring, say)
         r3 = _build(work, "g3", town(changed=True), dem, ring + [TileId.parse(tile_d)], say)

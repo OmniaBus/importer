@@ -3,10 +3,11 @@
 
     python3 ci/build_chunk.py --plan PLAN.json --sources DIR --chunk c000 --out REGION
 
-For the chunk: cut its bbox (its z11 decision cells + 1 ring + 2 km) out of every extract its
-area uses and merge the cuts, cut the DEM window of the decided tiles, build them (`omniabus-import build-tiles`) into a region dir,
-and put the cut extract (published as the build's ODbL source) and `chunk.json` (chunk id,
-countries, source files) beside the manifest.
+For the chunk (one z11 cell): cut its bbox (the decided tiles + TRANSIT_MARGIN, the same for
+every build of the cell) out of every extract its area uses and merge the cuts, cut the DEM
+window of the decided tiles, build the requested tiles (`omniabus-import build-tiles`) into a
+region dir, and put the cut extract (published as the build's ODbL source) and `chunk.json`
+(chunk id, countries, source files) beside the manifest.
 """
 
 from __future__ import annotations
@@ -87,7 +88,7 @@ def _build(a: argparse.Namespace, plan: dict, chunk: dict, work: Path) -> int:
     else:
         merge_pbfs(cuts, pbf)
     dem = work / "dem.tif"
-    # The DEM window covers everything build-tiles decides: the chunk's z11 cells + 1 ring.
+    # The DEM window covers everything build-tiles decides: the chunk's z11 cell + margin rings.
     run("dem-window", "--tile", *chunk.get("context", chunk["tiles"]).split(), "--src", *chunk["dem"].split(),
         "--out", str(dem))
     out = Path(a.out)

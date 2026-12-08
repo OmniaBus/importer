@@ -121,10 +121,10 @@ def test_plan_build_script(tmp_path, monkeypatch, capsys):
     assert pb.main(["--out", str(tmp_path / "p"), "--areas", "linz", "--live", str(tmp_path / "nolive"),
                     "--importer", "0+t", "--build-id", "b1", "--github-output", str(gh)]) == 0
     plan = json.loads((tmp_path / "p/plan.json").read_text())
-    assert plan["first"] is True and len(plan["chunks"]) == 1 and plan["chunks"][0]["count"] == 90
+    assert plan["first"] is True and len(plan["chunks"]) == 4 and sum(c["count"] for c in plan["chunks"]) == 90
     assert plan["inputs"]["linz"]["osm"][0]["md5"] == "abc" and plan["area_names"]["linz"] == "Linz"
     out = gh.read_text()
-    assert "chunks=1\n" in out and "tiles=90\n" in out and "first=true\n" in out
+    assert "chunks=4\n" in out and "tiles=90\n" in out and "first=true\n" in out
     assert json.loads(out.split("matrix=", 1)[1].split("\n", 1)[0])[0]["chunk"] == "c000"
     assert pb.main(["--out", str(tmp_path / "q"), "--live", ""]) == 2  # nothing to build
     assert pb.main(["--out", str(tmp_path / "q"), "--live", "", "--range", "14/1/1"]) == 2

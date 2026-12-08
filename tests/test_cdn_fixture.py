@@ -38,7 +38,7 @@ def test_fixture_trees(fixture_dir):
     assert "catalogue" not in h1 and "overview" not in h1
     assert "catalogue" in h2 and "overview" in h2 and h3["catalogue"] == h2["catalogue"]
     assert i1["tiles"] == i2["tiles"] and sorted(i1["tiles"]) == sorted(t["ring"])
-    assert i3["tiles"][t["changed"]]["v"] == 2 and i3["tiles"][t["changed"]]["min_game"] == "0.1.0"
+    assert i3["tiles"][t["changed"]]["v"] == 2 and i3["tiles"][t["changed"]]["min_game"] == "0.2.0"
     assert i3["tiles"][t["too_new"]]["v"] == 2 and i3["tiles"][t["too_new"]]["min_game"] == "99.0.0"
     assert i3["retired"] == {t["retired"]: 1} and t["retired"] not in i3["tiles"]
     assert i3["tiles"][t["new"]]["v"] == 1
@@ -58,7 +58,7 @@ def test_fixture_trees(fixture_dir):
 def test_fixture_tiles_are_real_tiles(fixture_dir):
     read, _h, idx = _state(fixture_dir / "g2")
     e = idx["tiles"]["14/8841/5674"]
-    assert e["fmt"] == "0.8" and {"tile.json", "terrain.bin", "meshes.glb"} <= set(e["parts"])
+    assert e["fmt"] == "0.9" and {"tile.json", "terrain.bin", "meshes.glb"} <= set(e["parts"])
     p = e["parts"]["tile.json"]
     meta = json.loads(wi.zstd_decompress(read(wi.part_key("14/8841/5674", p["sha256"], "tile.json"))))
     assert meta["terrain"]["width"] == cdn_fixture.SAMPLES

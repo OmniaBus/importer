@@ -29,14 +29,14 @@ The release-2 chain (`latest/world-1.json` → release index → region manifest
 - `world_publish.py` — plans a publish against the live state (`prepare_build`,
   `prepare_catalogue`, `prepare_retire` → `Plan`), stages it for the upload scripts
   (`write_plan`) or applies it to a local tree (`apply_local`). Also standard library only.
-- `build_plan.py` — areas / tile range / line → chunks of ≤ 120 tiles, weekly skip. A chunk is
-  made of whole z11 cells (8 × 8 tiles), never a split one: `build-tiles` decides a whole cell +
-  1 ring (docs/routes.md) and writes only the requested tiles, so the extract cut and the DEM
-  window cover the chunk's cells + 1 ring (+ 2 km for the cut). Even a single-tile rebuild costs
-  one whole-cell decision. Cells join a chunk only if they touch one of its cells and the chunk
-  stays within 2 × 2 cells (a bounded DEM window). Each cell has one area, fixed by the
-  configuration: the first area in file order that contains any of its tiles (a line's cells
-  outside every area take the line's area); that area's extract must cover the cell + 1 ring.
+- `build_plan.py` — areas / tile range / line → chunks, weekly skip. A chunk is exactly one z11
+  cell (≤ 64 tiles): `build-tiles` decides a whole cell + margin rings (docs/routes.md), and every
+  build of a cell must read the same inputs, so a chunk's extract cut (the decided tiles +
+  `TRANSIT_MARGIN`, ~4 km) and DEM window (the decided tiles) depend on its cell alone, never on
+  the request. A cell build takes about an hour on a runner, even for one tile. Each cell has one
+  area, fixed by the configuration: the first area in file order that contains any of its tiles
+  (a line's cells outside every area take the line's area); that area's extract must cover the
+  cut.
 - `overview.py` — the overview render: water, forest, settlement, main roads on a land colour.
 - `cdn_fixture.py` — the mini CDN fixture for game tests (below).
 - `ci/compat.toml` — lowest game version per tile format and part version → `min_game` of each
@@ -104,7 +104,7 @@ python3 ci/verify_world.py https://cdn.omniabus.org/          # any time: walk +
 ```
 
 Line 38's catalogue id is `r1148642` (its route_master); `r32260` and `r1148636` (the
-variants) name the same 22 tiles. A bbox extract may drop route masters, so the planner also
+variants) name the same 22 tiles (3 z11 cells). Line 33 is `r32271` + `r1149345`. A bbox extract may drop route masters, so the planner also
 looks the id up in the live catalogue.
 
 ## Developer source and the mini CDN fixture

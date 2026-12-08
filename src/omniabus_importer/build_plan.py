@@ -26,12 +26,11 @@ MAX_RANGE_TILES = 5000
 # Tiles per run while simulate/publish download every chunk artifact at once (~2.1 MB per
 # urban tile, artifacts + staged copy on a ~14 GB runner disk). Lifted by per-chunk publishing.
 MAX_RUN_TILES = 2000
-# `build-tiles` decides a whole z11 cell (8 × 8 z14 tiles) + 1 ring of tiles around it and
-# writes only the requested tiles (docs/routes.md): chunks are whole cells, never a split one.
+# `build-tiles` decides a whole z11 cell (8 × 8 z14 tiles) + margin rings and writes only the
+# requested tiles (docs/routes.md). Its inputs are part of a tile's identity: every build of a
+# cell must get the same extract cut. So a chunk is exactly ONE cell, and its cut and DEM window
+# depend on that cell alone (the decided tiles + TRANSIT_MARGIN), never on the request.
 DECISION_ZOOM = 11
-CHUNK_BUFFER_M = 2000.0  # extract cut around the decided area (ADR 0017 §6: influence radius < buffer)
-CELL_ZOOM = 8  # chunks stay inside one z8 cell (compact extracts)
-MAX_CHUNK_CELLS = 2  # z11 cells per chunk, each way
 
 
 class PlanError(ValueError):
@@ -155,17 +154,17 @@ class Chunk:
     tiles: list[str]
 
     def context(self) -> list[str]:
-        """Every tile `build-tiles` decides for this chunk: its z11 cells + 1 ring (the DEM window)."""
+        """Every tile `build-tiles` decides for this chunk's cell (the DEM window)."""
         return decision_tiles(self.tiles)
 
-    def bbox(self, buffer_m: float = CHUNK_BUFFER_M) -> tuple[float, float, float, float]:
-        """lon/lat box of the decided tiles plus `buffer_m` (for the extract cut)."""
-        import math
+    def bbox(self) -> tuple[float, float, float, float]:
+        """lon/lat box of the extract cut: the decided tiles + TRANSIT_MARGIN (docs/routes.md).
+        A function of the cell only, so every build of a cell reads the same cut."""
+        from .tile_build import TRANSIT_MARGIN
         bs = [TileId.parse(k).bounds() for k in self.context()]
         w, s, e, n = min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs)
-        dlat = buffer_m / 111_320.0
-        dlon = buffer_m / (111_320.0 * math.cos(math.radians(max(abs(s), abs(n)))))
-        return (round(w - dlon, 6), round(s - dlat, 6), round(e + dlon, 6), round(n + dlat, 6))
+        m = TRANSIT_MARGIN
+        return (round(w - m, 6), round(s - m, 6), round(e + m, 6), round(n + m, 6))
 
 
 def decision_cell(tile: str) -> tuple[int, int]:
@@ -175,14 +174,12 @@ def decision_cell(tile: str) -> tuple[int, int]:
 
 
 def decision_tiles(tiles: Iterable[str]) -> list[str]:
-    """The z11 cells of `tiles`, all their z14 tiles plus one ring around each cell."""
-    n = 1 << (wi.TILE_ZOOM - DECISION_ZOOM)
-    top = (1 << wi.TILE_ZOOM) - 1
+    """The tiles `build-tiles` decides for `tiles`: each z11 cell + its margin rings, exactly as
+    `tile_build.decision_plan` computes them."""
+    from .tile_build import decision_plan
     out = set()
-    for cx, cy in {decision_cell(t) for t in tiles}:
-        for x in range(max(cx * n - 1, 0), min(cx * n + n, top) + 1):
-            for y in range(max(cy * n - 1, 0), min(cy * n + n, top) + 1):
-                out.add(wi.tile_key(wi.TILE_ZOOM, x, y))
+    for decide, _cell, _write in decision_plan([TileId.parse(t) for t in tiles]):
+        out.update(str(t) for t in decide)
     return wi.sort_tiles(out)
 
 
@@ -279,42 +276,15 @@ def plan(cfg: AreaConfig, *, areas: Iterable[str] = (), tile_range: str = "", li
 
 
 def _chunk(wanted: dict[str, str], chunk_tiles: int) -> list[Chunk]:
-    """Whole z11 decision cells (≤ 64 tiles each), packed in order into chunks of at most
-    `chunk_tiles` tiles inside one z8 cell and one area. A cell joins the current chunk only if
-    it touches one of its cells (8-neighbourhood) and the chunk then spans at most
-    MAX_CHUNK_CELLS cells each way, so the decided area — extract cut and DEM window (~3.4 GB of
-    1 m DEM for 2 × 2 cells + ring) — stays bounded. A cell is never split."""
+    """One chunk per z11 decision cell (≤ 64 tiles), in area, then cell row order. A chunk never
+    holds two cells: their cut would then differ from a build of either cell alone."""
     if chunk_tiles < (1 << 2 * (wi.TILE_ZOOM - DECISION_ZOOM)):
         raise PlanError(f"chunk size {chunk_tiles} is smaller than one z{DECISION_ZOOM} cell")
     cells: dict[tuple, list[str]] = {}
-    shift = DECISION_ZOOM - CELL_ZOOM
     for t in wanted:
         cx, cy = decision_cell(t)
-        cells.setdefault((wanted[t], cx >> shift, cy >> shift, cy, cx), []).append(t)
-    chunks: list[Chunk] = []
-    cur: list[str] = []
-    cur_cells: list[tuple[int, int]] = []
-    cur_key = None
-
-    def touches(c) -> bool:
-        if not any(abs(c[0] - o[0]) <= 1 and abs(c[1] - o[1]) <= 1 for o in cur_cells):
-            return False
-        xs = [o[0] for o in cur_cells] + [c[0]]
-        ys = [o[1] for o in cur_cells] + [c[1]]
-        return max(xs) - min(xs) < MAX_CHUNK_CELLS and max(ys) - min(ys) < MAX_CHUNK_CELLS
-
-    for key in sorted(cells):  # area, z8 cell, then cells row by row: deterministic
-        tiles = wi.sort_tiles(cells[key])
-        group, cell = key[:3], (key[4], key[3])
-        if cur and (cur_key != group or len(cur) + len(tiles) > chunk_tiles or not touches(cell)):
-            chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
-            cur, cur_cells = [], []
-        cur += tiles
-        cur_cells.append(cell)
-        cur_key = group
-    if cur:
-        chunks.append(Chunk(f"c{len(chunks):03d}", cur_key[0], wi.sort_tiles(cur)))
-    return chunks
+        cells.setdefault((wanted[t], cy, cx), []).append(t)
+    return [Chunk(f"c{n:03d}", key[0], wi.sort_tiles(tiles)) for n, (key, tiles) in enumerate(sorted(cells.items()))]
 
 
 def area_inputs(area: Area, md5s: dict[str, str], geoids: dict[str, dict]) -> dict:

@@ -2,7 +2,7 @@
 #
 #   plan      no secrets. Tiles = areas ∪ range ∪ line of ci/build-areas.toml, minus tiles whose
 #             live entry has the same importer and inputs (weekly; unless force); chunks of
-#             ≤ 120 tiles. Reads the live head/index over HTTPS.
+#             one z11 cell each (≤ 64 tiles). Reads the live head/index over HTTPS.
 #   sources   no secrets. Downloads every distinct OSM extract once (md5 as planned) and the
 #             geoids (sha256-pinned); records sha256 + snapshot of each extract.
 #   build     no secrets. Matrix over the chunks: cut, DEM window, `omniabus-import build-tiles`.
@@ -174,7 +174,8 @@ jobs:
   build:
     needs: [plan, sources]
     runs-on: ubuntu-24.04
-    # 60 s per tile budgeted on 4 vCPUs, ≤ 120 tiles per chunk (~2 h), a factor of 3 below the 6 h limit.
+    # One z11 cell per chunk: ~1 h measured (3572 s for 9 tiles in 2 cells, docs/routes.md); 300 min
+    # leaves a wide margin below the 6 h job limit.
     timeout-minutes: 300
     strategy:
       fail-fast: false
