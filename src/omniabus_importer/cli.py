@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
+
+try:
+    import resource
+except ImportError:  # not on Windows
+    resource = None
 
 from . import __version__, cli_catalogue, cli_cdn, cli_world
 from .elevation import ElevationModel, profile_along
@@ -106,6 +112,35 @@ def _tile_range(text: str) -> tuple[int, int, int, int, int]:
                                          f"{MAX_RANGE_TILES} tiles, got {text!r}") from None
 
 
+class _StageTimer:
+    """Progress printer of build-tiles that also times the stages (each progress line that is not
+    about a single tile or a warning starts one) and reports them with the peak memory at the end,
+    so a CI log shows where a chunk's time and memory went."""
+
+    def __init__(self):
+        self.start = self.mark = time.monotonic()
+        self.stage = "start"
+        self.times: dict[str, float] = {}
+
+    def __call__(self, m: str) -> None:
+        print(m, file=sys.stderr)
+        if m.startswith(("tile ", "warning")):
+            return
+        now = time.monotonic()
+        self.times[self.stage] = self.times.get(self.stage, 0.0) + now - self.mark
+        self.stage, self.mark = m.split(":")[0], now
+
+    def report(self, jobs: int) -> None:
+        self("done")
+        top = sorted(self.times.items(), key=lambda kv: -kv[1])[:8]
+        print(f"build-tiles: {time.monotonic() - self.start:.0f} s with {jobs} worker(s); slowest stages: " +
+              ", ".join(f"{k} {v:.0f} s" for k, v in top), file=sys.stderr)
+        if resource is not None:  # ru_maxrss is in KiB on Linux
+            own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+            workers = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20
+            print(f"build-tiles: peak RSS {own:.1f} GiB, largest worker {workers:.1f} GiB", file=sys.stderr)
+
+
 def _cmd_build_tiles(args: argparse.Namespace) -> int:
     if not 0.0 <= args.min_dem_coverage <= 1.0:
         print("error: --min-dem-coverage must be within 0..1", file=sys.stderr)
@@ -125,7 +160,9 @@ def _cmd_build_tiles(args: argparse.Namespace) -> int:
         cfg = RegionConfig(region_id=args.id, name=args.name or "", pbf=args.pbf, dem=args.dem, geoid=geoid,
                            tiles=tiles, min_dem_coverage=args.min_dem_coverage, max_tiles=args.max_tiles,
                            region_keys=keys, water_polygons=args.water_polygons, ground=not args.no_ground)
-        stats = build_tiles(cfg, args.out, progress=lambda m: print(m, file=sys.stderr))
+        timer = _StageTimer()
+        stats = build_tiles(cfg, args.out, progress=timer)
+        timer.report(cfg.jobs)
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
         return 2

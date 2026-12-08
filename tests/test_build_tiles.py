@@ -248,3 +248,16 @@ def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch):
     monkeypatch.setenv(parallel.ENV_JOBS, "zero")
     with pytest.raises(ValueError, match=parallel.ENV_JOBS):
         parallel.default_jobs()
+
+
+def test_cli_build_tiles_reports_stage_times_and_peak_memory(transit_town, flat_dem, tmp_path, capsys, monkeypatch):
+    from omniabus_importer import cli
+    monkeypatch.setattr(cli, "build_tiles", lambda cfg, out, progress: build_tiles(replace(cfg, samples=33), out,
+                                                                                    progress=progress))
+    t = tiles_covering(BOX, Z)[0]
+    assert main(["build-tiles", "--pbf", transit_town, "--dem", flat_dem, "--geoid-constant", "48",
+                 "--out", str(tmp_path / "r"), "--tile", str(t)]) == 0
+    err = capsys.readouterr().err
+    assert "\nbuildings\n" in err
+    assert "build-tiles: " in err and "slowest stages: " in err and " worker(s)" in err
+    assert "peak RSS" in err
