@@ -119,6 +119,8 @@ class ClimbDem:
         """(model, factor, width, height, sample indices) of the raster `src` averaged down, or
         model None when none of the samples `todo` lies inside it (then it is not read)."""
         with rasterio.open(src) as ds:
+            if ds.crs is None:
+                raise ClimbError(f"terrain raster {src} has no CRS")
             key = ds.crs.to_wkt()
             if key not in projected:
                 projected[key] = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform(lon, lat)

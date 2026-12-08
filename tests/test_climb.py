@@ -160,6 +160,7 @@ def decode_country(cat) -> dict:
     return json.loads(zstandard.ZstdDecompressor().decompress(cat.files[name]))
 
 
+@pytest.mark.filterwarnings("ignore::rasterio.errors.NotGeoreferencedWarning")
 def test_cli_dem(tmp_path, capsys):
     b = OsmBuilder()
     town(b)
@@ -177,3 +178,8 @@ def test_cli_dem(tmp_path, capsys):
     assert main(["catalogue", "--pbf", pbf, "--out", str(out), "--snapshot", SNAP,
                  "--dem", str(tmp_path / "missing.tif")]) == 2
     assert "error: terrain raster" in capsys.readouterr().err
+    nocrs = tmp_path / "nocrs.tif"
+    with rasterio.open(nocrs, "w", driver="GTiff", width=4, height=4, count=1, dtype="float32") as ds:
+        ds.write(np.zeros((4, 4), np.float32), 1)
+    assert main(["catalogue", "--pbf", pbf, "--out", str(out), "--snapshot", SNAP, "--dem", str(nocrs)]) == 2
+    assert "has no CRS" in capsys.readouterr().err
