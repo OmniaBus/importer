@@ -450,6 +450,23 @@ def test_tagged_direction_is_the_entering_traffic():
     assert {s.cls for s in _city({"traffic_sign": "AT:53.17b", "name": "Linz"})} == {"sign.info.city_limit_end"}
 
 
+def test_city_limit_begin_or_end_on_a_lone_spot_is_that_sign():
+    # Without a direction, city_limit=begin|end is the one sign there is when there is only one spot:
+    # a sign beside the road (facing the traffic on its side) or on a one-way road, whatever the
+    # buildings say (here the eastbound traffic drives towards them).
+    two_way = [line([10, 11], [[-400, 0], [400, 0]], "secondary")]
+    one_way = [line([10, 5, 11], [[-400, 0], [0, 0], [400, 0]], "secondary", oneway="yes")]  # eastbound
+    for value, cls, code in (("end", "sign.info.city_limit_end", "AT:53.17b"),
+                             ("begin", "sign.info.city_limit", "AT:53.17a")):
+        tags = {"traffic_sign": "city_limit", "city_limit": value, "name": "Linz"}
+        for lines, nid, xz in ((two_way, 99, np.array([0.0, 7.0])), (one_way, 5, np.array([0.0, 0.0]))):
+            signs = place_signs(lines, build_junctions(lines, set(), set()), [""], [(nid, xz, tags)], None,
+                                town_east())
+            sign, = [s for s in signs if s.cls.startswith("sign.info.city_limit")]
+            assert (sign.cls, sign.params["code"]) == (cls, code), (value, nid)
+            assert facing(sign.heading) @ np.array([-1.0, 0.0]) > 0.99  # faces the eastbound traffic
+
+
 def test_the_named_place_decides_before_the_buildings():
     # Where two towns meet, both sides are built up: the place of the sign's name decides.
     lines = [line([10, 5, 11], [[-400, 0], [0, 0], [400, 0]], "secondary")]
