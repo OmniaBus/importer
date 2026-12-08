@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import zstandard
 
 from omniabus_importer import world_index as wi
 from test_world_index import _catalogue_dir, _overview_dir, make_region
@@ -256,6 +257,24 @@ def test_catalogue_build_script(tmp_path):
     assert [c["cc"] for c in idx["countries"]] == ["AT"]
     ov = json.loads((tmp_path / "o/overview/index.json").read_text())
     assert set(ov["levels"]) == {"6", "10"}
+
+    def climbs(out):
+        cat = out / "catalogue"
+        doc = json.loads(zstandard.ZstdDecompressor().decompress(
+            (cat / json.loads((cat / "index.json").read_text())["countries"][0]["file"]).read_bytes()))
+        return [v.get("climb_m") for line in doc["lines"] for v in line["variants"]]
+
+    assert set(climbs(tmp_path / "o")) == {None}, "no dem, no climb_m"
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    dem = tmp_path / "flat.tif"
+    with rasterio.open(dem, "w", driver="GTiff", width=100, height=100, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=from_origin(14.2, 48.4, 0.002, 0.002)) as ds:
+        ds.write(np.full((100, 100), 300.0, np.float32), 1)
+    cfg.write_text(cfg.read_text() + f'dem = ["{dem}"]\n')
+    assert cb.main(["--config", str(cfg), "--out", str(tmp_path / "d"), "--osm", f"{url}={stamped}"]) == 0
+    assert set(climbs(tmp_path / "d")) == {0}, "the countries' dem rasters reach the catalogue"
     cfg.write_text("format = 1\n")
     with pytest.raises(SystemExit, match="country"):
         cb.main(["--config", str(cfg), "--out", str(tmp_path / "p")])

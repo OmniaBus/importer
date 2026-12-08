@@ -28,6 +28,7 @@ from pathlib import Path
 import zstandard
 
 from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES, valid_snapshot
+from .climb import ClimbDem, variant_climbs
 
 FORMAT_VERSION = "0.1"
 MAJOR = FORMAT_VERSION.split(".")[0]
@@ -252,6 +253,7 @@ class Variant:
     tiles: list[tuple[int, int]]
     issues: list[str]
     bbox: tuple[int, int, int, int] | None = None  # (south, west, north, east) of ways + stops
+    climb_m: int | None = None  # metres climbed (climb.py); None = unknown
 
 
 @dataclass
@@ -480,15 +482,19 @@ class CatalogueFiles:
     countries: list[dict]
     line_count: int
     skipped_unknown: int = 0  # lines without any known country (and no fallback given)
+    variant_count: int = 0  # variants of the kept lines
+    climbed: int = 0  # of them with a climb_m
 
 
-def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc: str | None = None) -> CatalogueFiles:
+def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc: str | None = None,
+                    dem: ClimbDem | None = None) -> CatalogueFiles:
     """Build every catalogue file in memory (relative path -> bytes).
 
     All scans must come from the same OSM snapshot and use the same modes. `fallback_cc` is the
     country of stops outside every complete country boundary; without it, lines with no known
     country at all (typically the truncated foreign lines a country extract carries along its
-    border) are left out and counted in `skipped_unknown`."""
+    border) are left out and counted in `skipped_unknown`. With `dem`, every variant the
+    terrain covers gets its `climb_m` (ADR 0019 §2, climb.py)."""
     if len({tuple(s.get("modes") or ()) for s in scans}) > 1:
         raise CatalogueError("the scans were made for different route modes")
     snapshots = {s["snapshot"] for s in scans if s.get("snapshot")}
@@ -521,6 +527,12 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
             per_country.setdefault(cc, []).append((line, paths))
         files[f"{snapshot}/lines/{line.id}.json"] = _json_bytes(_line_object(line, ccs, snapshot))
 
+    kept_variants = list({id(v): v for entries in per_country.values() for line, _p in entries
+                          for v in line.variants}.values())
+    if dem is not None:
+        for v, climb in zip(kept_variants, variant_climbs([v.chains for v in kept_variants], dem)):
+            v.climb_m = climb
+
     countries = []
     for cc in sorted(per_country):
         doc = _country_doc(cc, per_country[cc], merged, snapshot)
@@ -539,7 +551,8 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
     files[f"{hashlib.sha256(index).hexdigest()}.index.json"] = index
     files["index.json"] = index
     return CatalogueFiles(snapshot=snapshot, files=files, countries=countries, line_count=kept,
-                          skipped_unknown=skipped)
+                          skipped_unknown=skipped, variant_count=len(kept_variants),
+                          climbed=sum(v.climb_m is not None for v in kept_variants))
 
 
 def _line_object(line: Line, ccs: list[str], snapshot: str) -> dict:
@@ -596,6 +609,8 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
             variants.append({"relation": v.relation, "name": t.get("name", ""), "from": t.get("from", ""),
                              "to": t.get("to", ""), "length_m": v.length_m, "stops": idxs,
                              "tiles": delta_code(v.tiles), "issues": v.issues})
+            if v.climb_m is not None:
+                variants[-1]["climb_m"] = v.climb_m
         # The municipality with most stops; the state only for lines without any municipality.
         counts = muni_count or state_count
         ranked = sorted(counts, key=lambda m: (-counts[m], first_seen[m]))
