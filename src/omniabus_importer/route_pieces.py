@@ -77,6 +77,8 @@ def split_lonlat(lonlat, z: int) -> list[Piece]:
     raw: list[list] = []  # [tile xy, points, src]
     for i in range(len(pts) - 1):
         a, b = pts[i], pts[i + 1]
+        if abs(b[0] - a[0]) > 180.0:
+            raise ValueError("a route segment crosses the antimeridian; split the chain there first")
         cuts = [(0.0, *a), *_crossings(a, b, z), (1.0, *b)]
         for (t0, lo0, la0), (t1, lo1, la1) in zip(cuts, cuts[1:]):
             if t1 - t0 <= 0.0:

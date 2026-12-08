@@ -24,7 +24,8 @@ tile:
   first way and roundabouts are handled), in the tile frame (`enu-v1`, Godot axes), metres,
   rounded to 1 mm. Heights as in 0.8: the terrain carved under the road plus `ROAD_LIFT`, that is
   `GROUND_BELOW_ROAD` (0.15 m) below the decided road surface. On a bridge or in a tunnel the
-  points lie at the way's decided level; on a tram's own track, at the rail top.
+  points lie at the way's decided level. A tram way that is no road takes its rail top (embedded in
+  a street: the rail top less `GROUND_BELOW_ROAD`, i.e. where a bus there lies).
 - `lane_offsets` (one per point): the centre of the rightmost lane, metres right of the line,
   for the segment starting at that point. The bus drives `points` shifted right by it.
 - `seq`: the relation's separate passes through this tile, numbered from 0 in the relation's way

@@ -2026,8 +2026,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # the rail top of its tracks at every point (`rail_ways`).
     centre_profiles: dict[int, list] = {}
     for tr in rail_plan.tracks:
-        if tr.y is not None:
-            centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, tr.y, RAIL_SNAP))
+        if tr.y is not None:  # street-embedded points: the rail top is the road surface, less GROUND_BELOW_ROAD
+            y = tr.y - np.where(tr.bed == rail.EMBEDDED, GROUND_BELOW_ROAD, 0.0)
+            centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, y, RAIL_SNAP))
     rail_ways = set(centre_profiles) - {nw.way_id for nw, _, _, _ in profiles}
     centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if nw.bridge or nw.tunnel else GROUND_BELOW_ROAD),
                                          PROFILE_SNAP)] for nw, _, pts, ys in profiles})
@@ -2072,11 +2073,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         joined = [k == 0 or float(np.linalg.norm(placed[k][1][0] - placed[k - 1][1][-1])) > OWNER_TOLERANCE
                   for k in range(len(placed))]
         allpts = np.vstack([pw_k if j else pw_k[1:] for (_, pw_k, _, _), j in zip(placed, joined)])
+        # Run (pieces that continue each other) of every point: the heading stays inside one run.
+        run = np.concatenate([np.full(len(pw_k) - (0 if new else 1), r_)
+                              for r_, ((_, pw_k, _, _), new) in zip(np.cumsum(joined), zip(placed, joined))])
         allsrc = [s for (_, _, src, _), j in zip(placed, joined) for s in (src if j else src[1:])]
         start = stop_w[owned_stops[0].key][1]
         i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
-        j = min(i + 5, len(allpts) - 1)
-        d = allpts[j] - allpts[i]
+        same = np.nonzero(run == run[i])[0]
+        j = min(i + 5, int(same[-1]))
+        d = allpts[j] - allpts[i] if j > i else allpts[i] - allpts[max(i - 5, int(same[0]))]
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))

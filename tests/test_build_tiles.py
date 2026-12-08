@@ -39,6 +39,8 @@ def _transit_town(osm):
         osm.node(70 + i, dx, -60)
     osm.way(130, [70, 71, 72, 73], railway="tram")
     osm.relation(603, [("w", 130, "")], type="route", route="tram", ref="S")
+    osm.way(131, [1, 2, 3, 4, 5], railway="tram")  # embedded in the main road
+    osm.relation(604, [("w", 131, "")], type="route", route="tram", ref="E")
     return osm
 
 
@@ -54,7 +56,7 @@ def _build(pbf, dem, tiles, out):
 
 def test_routes_in_bbox_reads_every_transit_relation(transit_town):
     routes = {r.relation_id: r for r in routes_in_bbox(transit_town, BOX)}
-    assert sorted(routes) == [500, 600, 601]  # not the hiking route, not tram S (60 m south of BOX)
+    assert sorted(routes) == [500, 600, 601, 604]  # not the hiking route, not tram S (60 m south of BOX)
     tram = routes[600]
     assert tram.gaps == 0 and tram.breaks == [] and tram.point_ways[0] == 101  # 101 first, reversed to meet 100
     assert [(s.osm_type, s.osm_id, s.role) for s in tram.stops] == [("n", 20, "platform"), ("w", 120, "platform")]
@@ -96,7 +98,7 @@ def test_route_pieces_and_stops_of_every_relation(transit_town, flat_dem, tmp_pa
     assert m["lines"] == [] and "spawn" in m and m["format_version"] == "0.9"
     metas = {k: read_meta(tmp_path / "t", k) for k in m["tiles"]}
     pieces = [r for meta in metas.values() for r in meta["routes"]]
-    assert {r["osm_relation"] for r in pieces} == {500, 600, 601, 603}
+    assert {r["osm_relation"] for r in pieces} == {500, 600, 601, 603, 604}
     for r in pieces:
         assert set(r) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
         assert len(r["points"]) == len(r["lane_offsets"]) >= 2
@@ -173,3 +175,33 @@ def test_split_points_lie_in_line_with_the_route(transit_town, flat_dem, tmp_pat
         p, q, r = a["points"][-2], a["points"][-1], b["points"][1]
         t = np.hypot(*(q - p)[[0, 2]]) / np.hypot(*(r - p)[[0, 2]])
         assert abs(q[1] - (p[1] + t * (r[1] - p[1]))) < 0.03, (a["tile"], b["tile"], q, p, r)
+
+
+def test_routes_break_at_the_antimeridian(osm, tmp_path):
+    osm.node(1, 0, 0)
+    from osmium.osm.mutable import Node
+    osm.nodes = [Node(id=1, location=(179.9995, 0.1)), Node(id=2, location=(-179.9995, 0.1)),
+                 Node(id=3, location=(-179.999, 0.1))]
+    osm.way(10, [1, 2, 3], highway="primary")
+    osm.relation(1, [("w", 10, "")], type="route", route="bus", ref="X")
+    (r,) = routes_in_bbox(osm.write(tmp_path / "am.osm.pbf"), (-180.0, -1.0, 180.0, 1.0))
+    assert r.breaks == [1] and [len(c) for c in r.chains()] == [1, 2]
+
+
+def test_a_street_tram_lies_at_the_buses_height(transit_town, flat_dem, tmp_path):
+    """Tram track embedded in a road: its route lies where the bus route on that road lies."""
+    tiles = tiles_covering(BOX, Z)
+    m = _build(transit_town, flat_dem, tiles, tmp_path / "t")
+    checked = 0
+    for k in m["tiles"]:
+        routes = read_meta(tmp_path / "t", k)["routes"]
+        bus = [np.asarray(r["points"]) for r in routes if r["osm_relation"] == 500]
+        tram = [np.asarray(r["points"]) for r in routes if r["osm_relation"] == 604]
+        if not bus or not tram:
+            continue
+        for q in tram[0]:
+            near = bus[0][np.argmin(np.linalg.norm((bus[0] - q)[:, [0, 2]], axis=1))]
+            if np.hypot(*(near - q)[[0, 2]]) < 0.01:
+                assert abs(near[1] - q[1]) < 0.03, (k, q, near)
+                checked += 1
+    assert checked >= 3

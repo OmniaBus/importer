@@ -164,3 +164,8 @@ def test_variant_starts_a_circular_line_at_its_beginning():
     tiles[key]["stops"] = [{"osm_id": 1, "name": "A", "position": f.to_godot(stop[0][0], stop[1][0]).tolist()}]
     v = variant(tiles, 9, [1])
     assert v["length_m"] == pytest.approx(140 * 3 + 138, abs=1)
+
+
+def test_a_segment_over_the_antimeridian_is_refused():
+    with pytest.raises(ValueError, match="antimeridian"):
+        split_lonlat([(179.999, 0.1), (-179.999, 0.1)], 14)

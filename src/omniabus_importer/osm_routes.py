@@ -205,10 +205,12 @@ def routes_in_bbox(pbf_path: str, bbox: tuple[float, float, float, float],
         route = Route(relation_id=rid, ref=c["tags"].get("ref", ""), name=c["tags"].get("name", ""), tags=c["tags"],
                       way_ids=[w for w in members if str(w) in ways], gaps=gaps)
         for chain in chains:
-            if route.points:
-                route.breaks.append(len(route.points))
-            route.points.extend((n[1], n[2]) for n in chain)
-            route.point_ways.extend(n[3] for n in chain)
+            for k, n in enumerate(chain):
+                # A new chain, or a segment over the antimeridian (a jump of ~360° in lon/lat).
+                if route.points and (k == 0 or abs(n[1] - route.points[-1][0]) > 180.0):
+                    route.breaks.append(len(route.points))
+                route.points.append((n[1], n[2]))
+                route.point_ways.append(n[3])
         seen = set()
         for typ, ref, role in c["members"]:
             kind = "stop" if role in STOP_ROLES else "platform" if role in PLATFORM_ROLES else None
