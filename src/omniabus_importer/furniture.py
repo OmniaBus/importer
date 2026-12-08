@@ -25,7 +25,7 @@ import osmium
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 
-from .junctions import RoadLine
+from .junctions import RoadLine, signal_direction
 from .objects import GROUND, I64, Placed, heading_of
 from .road_profile import int_tag
 from .roadside import POLE_INSET, LineIndex, kerb_surface, roadside, travel_sign
@@ -34,6 +34,8 @@ MERGE_DIST = 30.0  # m: elements of a stop with the same name this close are one
 MERGE_NEAR = 8.0  # m: any two stop elements this close are one stop
 ROAD_REACH = 25.0  # m: a stop further from any road keeps its mapped orientation
 LINK_DIST = 40.0  # m: a route stop links to a mapped pole of the same name this close
+SAME_SIDE_ANGLE = math.radians(45)  # platforms facing their road more differently are at different roads
+SHARE_DIST = 20.0  # m: route stops of one name without a platform share a pole this close (same side)
 POSITION_DIST = 40.0  # m: a stop position joins a platform of the same name this close
 POSITION_RANK = 4  # rank of stop positions (on the carriageway): only a pole if nothing else is mapped
 FURNITURE_NEAR = 12.0  # m: mapped furniture this close to a stop replaces the generated one
@@ -72,6 +74,7 @@ class OsmFurniture:
     post_boxes: list[np.ndarray] = field(default_factory=list)
     bicycle_parking: list[tuple[np.ndarray, dict]] = field(default_factory=list)
     shelters: list[tuple[np.ndarray, float, float, np.ndarray | None]] = field(default_factory=list)  # pos, len, depth, axis
+    places: dict[str, list[np.ndarray]] = field(default_factory=dict)  # named place nodes (city-limit signs)
 
 
 _KEEP = ("name", "highway", "public_transport", "bus", "tram", "trolleybus", "train", "railway", "shelter", "bench", "bin",
@@ -114,11 +117,14 @@ def is_ped_signal(tags) -> bool:
 
 
 _AMENITIES = ("bench", "waste_basket", "post_box", "bicycle_parking", "shelter")
+# Places a city-limit sign may name (anywhere in the extract: the town may lie outside the region).
+PLACES = ("city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood", "isolated_dwelling")
 
 
 def _relevant_node(t) -> bool:
     """Whether a node can contribute anything to the placers (cheap tag test)."""
     return (t.get("highway") in ("traffic_signals", "crossing", "stop", "give_way", "bus_stop")
+            or t.get("place") in PLACES and "name" in t
             or "traffic_sign" in t or t.get("amenity") in _AMENITIES or t.get("barrier") == "bollard"
             or is_stop(t))
 
@@ -150,12 +156,12 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
                 continue  # classify by tags first: projecting every tagged node is the slow part
             x, z = to_w(o.location.lon, o.location.lat)
             xz = np.array([float(x), float(z)])
-            if t.get("highway") == "traffic_signals":
-                d = t.get("traffic_signals:direction") or t.get("direction")
-                if d in ("forward", "backward"):
-                    out.signal_directions[o.id] = d
+            if t.get("highway") == "traffic_signals" and signal_direction(t):
+                out.signal_directions[o.id] = signal_direction(t)
             if is_ped_signal(t) and t.get("highway") in ("crossing", "traffic_signals"):
                 out.ped_signals.add(o.id)
+            if t.get("place") in PLACES and t.get("name"):
+                out.places.setdefault(t.get("name"), []).append(xz)
             if not inside(xz):
                 continue
             if "traffic_sign" in t or t.get("highway") in ("stop", "give_way"):
@@ -248,7 +254,7 @@ def _mode(tags: dict) -> str:
 @dataclass
 class _Stop:
     elements: list[StopElement]
-    route_stop: int | None = None  # linked route stop (osm node id)
+    route_stops: list[int] = field(default_factory=list)  # linked route stops (osm node ids), the first links
     own: tuple[float, float] | None = None
     travel: np.ndarray | None = None  # direction of the line's buses here (for a stop with no platform)
 
@@ -263,14 +269,21 @@ class _Stop:
         return None
 
 
-def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
+def merge_stops(elements: list[StopElement], side_of=None, same_side=None,
+                paired: dict[int, tuple[str, int]] | None = None) -> list[_Stop]:
     """Group the elements of one stop: the same name close together on the same side of the road,
     anything very close, and stop positions (on the road) with the nearest platform of their name.
 
     `side_of(xz) -> (road line, side) | None` tells the side of the road an element stands on;
-    without it, same-named elements further apart than MERGE_NEAR join only if the stop has no
-    element of their rank yet (the platforms of both directions stay apart)."""
+    `same_side(a, b) -> bool | None` whether two elements stand on the same side of the same road
+    (None: unknown); it also covers a road mapped as several ways. Without either, same-named
+    elements further apart than MERGE_NEAR join only if the stop has no element of their rank yet
+    (the platforms of both directions stay apart). `paired`: stop position (node id) -> the
+    platform a route relation lists with it; the stop position joins that platform's stop
+    within POSITION_DIST, whatever their names (OSM often leaves one of them unnamed)."""
     side_of = side_of or (lambda xz: None)
+    paired = paired or {}
+    stop_of: dict[tuple[str, int], int] = {}  # element -> index of its stop
     stops: list[_Stop] = []
     sides: list[list] = []
     cell = 2 * POSITION_DIST  # grid of the stops' elements, to skip far stops quickly
@@ -281,6 +294,10 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
         best, best_i, best_d = None, -1, math.inf
         cx, cz = int(math.floor(e.xz[0] / cell)), int(math.floor(e.xz[1] / cell))
         close = sorted({i for dx in (-1, 0, 1) for dz in (-1, 0, 1) for i in grid.get((cx + dx, cz + dz), ())})
+        pi = stop_of.get(paired.get(e.osm_id)) if e.rank == POSITION_RANK and e.kind == "n" else None
+        if pi is not None and min(float(np.linalg.norm(o.xz - e.xz)) for o in stops[pi].elements) <= POSITION_DIST:
+            close = []  # its own platform, by the route relation
+            best, best_i = stops[pi], pi
         for i in close:
             s = stops[i]
             d = min(float(np.linalg.norm(o.xz - e.xz)) for o in s.elements)
@@ -290,6 +307,14 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
             known = [x for x in sides[i] if x is not None and es is not None and x[0] == es[0]]
             if any(x[1] != es[1] for x in known):
                 continue  # across the road
+            plats = [o for o in s.elements if o.rank != POSITION_RANK]
+            if same_side is not None and e.rank != POSITION_RANK and plats:
+                o = min(plats, key=lambda o: (float(np.linalg.norm(o.xz - e.xz)), o.osm_id))
+                side = same_side(e.xz, o.xz)
+                if side is False:
+                    continue
+                if side:
+                    known = known or [side]
             if e.rank == POSITION_RANK:
                 ok = d <= MERGE_NEAR or same and d <= POSITION_DIST
             elif d <= MERGE_NEAR:
@@ -300,10 +325,12 @@ def merge_stops(elements: list[StopElement], side_of=None) -> list[_Stop]:
                 best, best_i, best_d = s, i, d
         if best is None:
             grid.setdefault((cx, cz), []).append(len(stops))
+            stop_of[(e.kind, e.osm_id)] = len(stops)
             stops.append(_Stop([e]))
             sides.append([es])
         else:
             best.elements.append(e)
+            stop_of[(e.kind, e.osm_id)] = best_i
             sides[best_i].append(es)
             cells = grid.setdefault((cx, cz), [])
             if best_i not in cells:  # a long stop stays findable from all its elements
@@ -351,6 +378,20 @@ def _free(cls: str, xz, index, lines, params=None, tags=None, axis=None, scale: 
     return Placed(cls, float(xz[0]), float(xz[1]), heading_of(facing), surface, params or {}, scale)
 
 
+def _same_side(index: LineIndex, lines: list[RoadLine], a, b) -> bool | None:
+    """Whether two stop elements stand on the same side of one road: both face their nearest road
+    the same way (within SAME_SIDE_ANGLE) and no road runs between them along it (a side street
+    joining between them does not count). None if either is far from any road."""
+    ta, tb = _facing_road(index, lines, a, ROAD_REACH), _facing_road(index, lines, b, ROAD_REACH)
+    if ta is None or tb is None:
+        return None
+    if float(ta[0] @ tb[0]) < math.cos(SAME_SIDE_ANGLE):
+        return False
+    towards = ta[0] + tb[0]
+    towards = towards / max(float(np.linalg.norm(towards)), 1e-9)
+    return all(abs(float(t @ towards)) >= math.sin(SAME_SIDE_ANGLE) for _, t in index.crossings(a, b))
+
+
 def _road_side(index: LineIndex, xz) -> tuple[int, int] | None:
     near = index.nearest(xz, ROAD_REACH)
     if near is None:
@@ -370,7 +411,8 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
     right of the travel direction), or gets a pole of its own on the right-hand kerb.
     `pole_class(tags) -> class name` applies the regional pole style."""
     index = index or LineIndex(lines)
-    stops = merge_stops(osm.stops, lambda xz: _road_side(index, xz))
+    stops = merge_stops(osm.stops, lambda xz: _road_side(index, xz), lambda a, b: _same_side(index, lines, a, b),
+                        osm.platform_of)
     by_element = {(e.kind, e.osm_id): s for s in stops for e in s.elements}
     by_name: dict[str, list[_Stop]] = {}
     for s in stops:
@@ -383,28 +425,40 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
         v = c.best.xz - xz
         return float(v @ np.array([-travel[1], travel[0]])) >= 0.0  # right of (dx, dz) is (-dz, dx)
 
+    served: list[_Stop] = []  # poles of route stops without a platform of their own
+
     for sid in sorted(route_stops):
         name, xz, travel = route_stops[sid]
+        # Several lines (route relations, each with its own stop position) share one physical stop:
+        # they all link the one pole of their platform.
         s = None
         for key in (osm.platform_of.get(sid), ("n", sid)):
             c = by_element.get(key) if key else None
-            if c is not None and c.route_stop is None and c.best.rank != POSITION_RANK:
+            if c is not None and c.best.rank != POSITION_RANK:
                 s = c
                 break
         if s is None:
-            cands = [c for c in by_name.get(name, []) if c.route_stop is None and
-                     c.best.rank != POSITION_RANK and float(np.linalg.norm(c.best.xz - xz)) <= LINK_DIST and
-                     on_right(c, xz, travel)]
+            cands = [c for c in by_name.get(name, []) if c.best.rank != POSITION_RANK and
+                     float(np.linalg.norm(c.best.xz - xz)) <= LINK_DIST and on_right(c, xz, travel)]
             s = min(cands, key=lambda c: (float(np.linalg.norm(c.best.xz - xz)), c.best.osm_id)) if cands else None
-        if s is None:  # no platform mapped: a pole at the stop position itself
+        if s is None:  # no platform mapped: the pole of another such stop of that name, same side, close by
+            t = None if travel is None else np.asarray(travel, float)
+            cands = [c for c in served if c.tag("name") == name and
+                     float(np.linalg.norm(np.asarray(c.own) - xz)) <= SHARE_DIST and
+                     (t is None or c.travel is None or float(t @ c.travel) > 0.0)]
+            s = min(cands, key=lambda c: (float(np.linalg.norm(np.asarray(c.own) - xz)), c.route_stops[0])) \
+                if cands else None
+        if s is None:  # a pole at the stop position itself
             s = by_element.get(("n", sid))
-            if s is None or s.route_stop is not None:
+            if s is None or s.route_stops:
                 s = _Stop([StopElement("n", sid, np.asarray(xz, float), {"name": name} if name else {},
                                        POSITION_RANK)])
                 stops.append(s)
             s.travel = None if travel is None else np.asarray(travel, float)
-        s.route_stop = sid
-        s.own = (float(xz[0]), float(xz[1]))
+            served.append(s)
+        if not s.route_stops:
+            s.own = (float(xz[0]), float(xz[1]))
+        s.route_stops.append(sid)
 
     mapped_benches = [p for p, _, _ in osm.benches]
     mapped_bins = list(osm.bins)
@@ -466,8 +520,10 @@ def place_furniture(lines: list[RoadLine], osm: OsmFurniture,
             params["bay"] = 1
         if tags.get("tactile_paving") in ("yes", "no"):
             params["tactile_paving"] = int(tags["tactile_paving"] == "yes")
-        if s.route_stop is not None:
-            params["stop"] = I64(s.route_stop)
+        if s.route_stops:
+            params["stop"] = I64(s.route_stops[0])
+            if len(s.route_stops) > 1:  # every tile.json stop this pole serves (the game draws no other)
+                params["stops"] = ";".join(str(r) for r in s.route_stops)
         own = s.own
         out.append(Placed(pole_class(tags), float(xz[0]), float(xz[1]), heading_of(towards_road), surface, params,
                           own=own))

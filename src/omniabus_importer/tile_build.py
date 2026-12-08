@@ -67,7 +67,8 @@ from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
-from .junctions import RoadLine, Surfaces, build_junctions, crossing_marking, offset_normals, split_line
+from .junctions import (RoadLine, Surfaces, build_junctions, crossing_marking, is_vehicle_signal, offset_normals,
+                        signal_direction, split_line)
 from .lighting import bake as bake_light
 from .osm_routes import Route, routes_in_bbox
 from . import route_pieces as route_pieces_mod
@@ -1060,13 +1061,15 @@ def _route_travel(routes: list[Route], to_w, stop_w) -> dict[int, np.ndarray]:
 
 
 def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals: set[int], road_meta, stop_w,
-                    keys: list[str], routes: list[Route], carriageways: Carriageways
+                    keys: list[str], routes: list[Route], carriageways: Carriageways, building_xz: np.ndarray
                     ) -> tuple[list[objects.Placed], list[objects.Controller]]:
-    """Traffic lights + controllers, signs, stops and street furniture (working frame, ADR 0014)."""
+    """Traffic lights + controllers, signs, stops and street furniture (working frame, ADR 0014).
+    `building_xz`: building centres (they tell a town sign from its end sign)."""
     osm = collect_furniture(cfg.pbf, to_w, region_box)
     index = LineIndex(lines)
     lights, controllers = place_signals(lines, layout, signals, osm.ped_signals, osm.signal_directions)
-    signs = place_signs(lines, layout, [m["name"] for _, m in road_meta], osm.signs, index)
+    signs = place_signs(lines, layout, [m["name"] for _, m in road_meta], osm.signs, index, building_xz,
+                        osm.places)
     travel = _route_travel(routes, to_w, stop_w)
     route_stops = {sid: (name, p[[0, 2]], travel.get(sid)) for sid, (name, p, o) in stop_w.items() if o >= 0}
     furniture = place_furniture(lines, osm, route_stops, lambda tags: pole_class(keys, tags), index)
@@ -1713,10 +1716,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     crossings: set[int] = set()
     unmarked: set[int] = set()
     signals: set[int] = set()
+    signal_dirs: dict[int, str] = {}
     for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
         if w.is_node():
-            if w.tags.get("highway") == "traffic_signals":
+            if is_vehicle_signal(w.tags):
                 signals.add(w.id)
+                if signal_direction(w.tags):
+                    signal_dirs[w.id] = signal_direction(w.tags)
             else:
                 marked = crossing_marking(w.tags)
                 if marked is not None:  # unknown nodes defer to their crossing way
@@ -1770,7 +1776,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # know where each junction plane reaches, solve the profiles, then lay it out for real.
     flat = [RoadLine(nw.nodes, nw.xz, nw.xz, np.zeros(len(nw.xz)), prof, nw.bridge or nw.tunnel)
             for nw, prof in drivable]
-    specs = junction_specs(build_junctions(flat, crossings - unmarked, signals))
+    specs = junction_specs(build_junctions(flat, crossings - unmarked, signals, signal_dirs))
     net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs)
     drivable = [(nw, prof) for nw, prof in drivable if nw.way_id not in net.dropped]
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
@@ -1778,7 +1784,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
     lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel, nw.tunnel)
              for nw, prof, pts, ys in profiles]
-    layout = build_junctions(lines, crossings - unmarked, signals)
+    layout = build_junctions(lines, crossings - unmarked, signals, signal_dirs)
     bank_ends, shift_ends = apply_planes(layout, lines, net.planes)
     # Road ends that junctions crowding together kept off their plane are moved onto it.
     for li, ends in shift_ends.items():
@@ -2105,8 +2111,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("placed objects: traffic lights, signs, stops, street furniture")
     keys = cfg.region_keys if cfg.region_keys is not None else \
         region_keys(*((west + east) / 2, (south + north) / 2) if cell is None else cell.centre())
+    building_xz = np.array([[c.x, c.y] for c in (p.centroid for p in building_polys)], float).reshape(-1, 2)
     placed, controllers = _placed_objects(cfg, to_w, region_box, lines, layout, signals, road_meta, stop_w, keys,
-                                          [*routes, *transit], carriageways)
+                                          [*routes, *transit], carriageways, building_xz)
     obj_pos, obj_owner, ctrl_pos, ctrl_owner = _ground_objects(placed, controllers, tiles, owners, h_ref)
     say(f"placed objects: {int((obj_owner >= 0).sum())} objects, {int((ctrl_owner >= 0).sum())} signal controllers")
 

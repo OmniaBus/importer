@@ -5,7 +5,14 @@ Mapped signs on a road node stand on the right-hand kerb of the traffic they app
 one applies towards the nearer junction); signs mapped beside the road stand where they are,
 facing the traffic on their side. Austrian StVO codes (`AT:52.10a[30]`, several separated by
 `,`/`;`, `54[text]` = additional panel) map to the classes of the registry; unknown codes are
-skipped. Generated signs (param `generated` = 1):
+skipped.
+
+A city-limit node (`traffic_sign=city_limit`, `AT:53.17a`) stands for the town sign facing the
+traffic entering and the end sign (`sign.info.city_limit_end`, `AT:53.17b`, the name crossed
+out) facing the traffic leaving. The entering direction is the tagged `direction` (or
+`city_limit=begin|end`); untagged, the traffic that comes closer to the OSM place of the sign's
+name enters, and without such a place the traffic towards more buildings (within CITY_RADIUS of a
+point CITY_PROBE ahead). Generated signs (param `generated` = 1):
 
 - give way at the minor arms of an unsignalised junction a priority road runs through
   (unless a priority sign is mapped on that approach);
@@ -20,6 +27,7 @@ import math
 import re
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .junctions import Layout, RoadLine, _priority
 from .objects import Placed, heading_of
@@ -32,6 +40,11 @@ ONEWAY_SIGN_DIST = 6.0  # m from the junction end of a one-way street
 FREE_SIGN_REACH = 20.0  # m: a sign mapped beside a road this close faces that road's traffic
 ONEWAY_MAX_RANK = 5  # one-way signs up to tertiary roads (divided main roads are signed otherwise)
 THROUGH_ANGLE = math.radians(45)  # a road continuing within this bend is the through road
+CITY_PROBE = 150.0  # m ahead of / behind a city-limit sign where the buildings are counted
+CITY_RADIUS = 120.0  # m around those points
+PLACE_REACH = 20000.0  # m: the place a city-limit sign names lies at most this far away
+PLACE_MARGIN = 20.0  # m: driving past the sign must bring the place this much closer (or further)
+CITY_LIMIT, CITY_LIMIT_END = "sign.info.city_limit", "sign.info.city_limit_end"
 
 # Austrian StVO numbers -> class (contract "objects" registry v1).
 AT_SIGNS = {
@@ -43,7 +56,7 @@ AT_SIGNS = {
     "52.23": "sign.priority.give_way", "52.24": "sign.priority.stop",
     "52.25a": "sign.priority.road", "52.25b": "sign.priority.road_end",
     "53.2a": "sign.info.pedestrian_crossing", "53.9a": "sign.info.residential", "53.10": "sign.info.one_way",
-    "53.11": "sign.info.dead_end", "53.17a": "sign.info.city_limit",
+    "53.11": "sign.info.dead_end", "53.17a": "sign.info.city_limit", "53.17b": "sign.info.city_limit_end",
 }
 # Generic OSM values (no country prefix) -> Austrian code.
 GENERIC = {"city_limit": "53.17a", "maxspeed": "52.10a", "give_way": "52.23", "stop": "52.24"}
@@ -91,6 +104,35 @@ def parse_signs(value: str | None, highway: str | None = None, maxspeed: str | N
                 continue
         signs.append((cls, f"AT:{num}", val))
     return signs, "; ".join(panel)
+
+
+def _entering(xz, travel_dir, town: np.ndarray | None, buildings: cKDTree | None) -> bool | None:
+    """Whether traffic driving `travel_dir` past a city-limit sign at `xz` enters the town: it
+    comes closer to the place of the sign's name (`town`, if known), else it drives towards more
+    buildings. None if neither tells."""
+    ahead, behind = np.asarray(xz) + CITY_PROBE * travel_dir, np.asarray(xz) - CITY_PROBE * travel_dir
+    if town is not None:
+        closer = float(np.linalg.norm(behind - town) - np.linalg.norm(ahead - town))
+        if abs(closer) > PLACE_MARGIN:
+            return closer > 0
+    if buildings is None:
+        return None
+    n_ahead = len(buildings.query_ball_point(ahead, CITY_RADIUS))
+    n_behind = len(buildings.query_ball_point(behind, CITY_RADIUS))
+    return None if n_ahead == n_behind else n_ahead > n_behind
+
+
+def _town(places: dict[str, list[np.ndarray]], name: str | None, xz) -> np.ndarray | None:
+    """The place named `name` nearest the sign (within PLACE_REACH)."""
+    cands = [p for p in places.get(name or "", []) if np.linalg.norm(p - xz) <= PLACE_REACH]
+    return min(cands, key=lambda p: float(np.linalg.norm(p - xz))) if cands else None
+
+
+def _city_class(cls: str, entering: bool | None) -> str:
+    """The city-limit sign traffic sees: the town sign when it enters, its end sign when it leaves."""
+    if cls == CITY_LIMIT and entering is False:
+        return CITY_LIMIT_END
+    return cls
 
 
 def _sign(cls: str, xz, facing, surface: int, code: str | None = None, value: int | None = None,
@@ -174,9 +216,14 @@ def _speed_changes(lines: list[RoadLine], li: int, at_start: bool, here: list[tu
 
 
 def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: list[tuple[int, np.ndarray, dict]],
-                index: LineIndex | None = None) -> list[Placed]:
+                index: LineIndex | None = None, buildings: np.ndarray | None = None,
+                places: dict[str, list[np.ndarray]] | None = None) -> list[Placed]:
     """All signs (working frame). `nodes`: (osm id, x z, tags) of nodes with traffic_sign=* or
-    highway=stop/give_way; `names`: street name per line."""
+    highway=stop/give_way; `names`: street name per line. `places` (name -> x z of OSM place
+    nodes) and `buildings` ((n, 2) x z of the building centres) tell a town sign (traffic
+    entering) from its end sign (leaving)."""
+    places = places or {}
+    buildings = cKDTree(buildings) if buildings is not None and len(buildings) else None
     index = index or LineIndex(lines)
     occ: dict[int, list[tuple[int, int]]] = {}
     for li, ln in enumerate(lines):
@@ -192,7 +239,8 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
             continue
         direction = tags.get("traffic_sign:direction") or tags.get("direction")
         on = [(li, k) for li, k in occ.get(nid, []) if not lines[li].bridge]
-        spots = []  # (xz, facing, surface)
+        spots = []  # (xz, facing, surface, entering town: True/False/None = ask the buildings)
+        city = any(c == CITY_LIMIT for c, _, _ in signs)
         priority = any(c in ("sign.priority.stop", "sign.priority.give_way") for c, _, _ in signs)
         if on:
             li, k = min(on)
@@ -209,10 +257,20 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
             if priority:
                 priority_on.setdefault(li, []).append(d)
             elif direction not in ("forward", "backward", "both"):
-                direction = "both" if any(c == "sign.info.city_limit" for c, _, _ in signs) else "forward"
-            for travel in _travels(ln, direction):
+                direction = "both" if city else "forward"
+            if city and direction in ("forward", "backward") and \
+                    (1 if direction == "forward" else -1) not in _travels(ln, "both"):
+                direction = "both"  # tagged against a one-way road: the place decides
+            travels = _travels(ln, direction)
+            if city and direction in ("forward", "backward"):
+                # The direction is the one entering the town; the other way leaves it past the
+                # end sign (usually on the back of the same post).
+                travels += [t for t in _travels(ln, "both") if t not in travels]
+            for travel in travels:
                 s = roadside(ln, d, right_side(ln, travel))
-                spots.append((s.xz, -travel * tangent(ln, d), s.surface))
+                entering = None if direction not in ("forward", "backward") else \
+                    travel == (1 if direction == "forward" else -1)
+                spots.append((s.xz, -travel * tangent(ln, d), s.surface, entering))
         else:
             near = index.nearest(xz, FREE_SIGN_REACH)
             if near is None:
@@ -223,13 +281,23 @@ def place_signs(lines: list[RoadLine], layout: Layout, names: list[str], nodes: 
                 priority_on.setdefault(li, []).append(d)
             side = 1 if off >= 0 else -1
             travel = travel_sign(ln, side)
+            entering = None
             if travel > 0 and direction == "backward" or travel < 0 and direction == "forward":
                 travel = -travel
-            spots.append((xz, -travel * tangent(ln, d), kerb_surface(ln, side, abs(off) - ln.prof.width / 2)))
-        for p, facing, surface in spots:
+            if direction in ("forward", "backward"):
+                entering = True  # it faces the traffic it is tagged for
+            spots.append((xz, -travel * tangent(ln, d), kerb_surface(ln, side, abs(off) - ln.prof.width / 2), entering))
+        if tags.get("city_limit") in ("begin", "end"):
+            spots = [(p, f, sf, tags["city_limit"] == "begin") for p, f, sf, _ in spots]
+        for p, facing, surface, entering in spots:
+            if city and entering is None:
+                entering = _entering(p, -facing, _town(places, tags.get("name"), p), buildings)
             for stack, (cls, code, val) in enumerate(signs):
+                cls = _city_class(cls, entering)
+                if cls == CITY_LIMIT_END:
+                    code = "AT:53.17b"
                 out.append(_sign(cls, p, facing, surface, code, val, panel, stack,
-                                 name=tags.get("name") if cls == "sign.info.city_limit" else None))
+                                 name=tags.get("name") if cls in (CITY_LIMIT, CITY_LIMIT_END) else None))
 
     # Give way at the minor arms of junctions on a priority road.
     for j in sorted(layout.junctions, key=lambda j: j.node):

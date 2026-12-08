@@ -98,6 +98,24 @@ class LineIndex:
         d, off = project(self.lines[li], np.asarray(xz, float))
         return li, d, off
 
+    def crossings(self, a, b) -> list[tuple[int, np.ndarray]]:
+        """The road centre lines the straight line from `a` to `b` crosses: (line index, unit
+        tangent of the road there)."""
+        if self.tree is None:
+            return []
+        from shapely.geometry import LineString
+        seg = LineString([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))])
+        out = []
+        for h in sorted(self.tree.query(seg, predicate="intersects")):
+            hit = seg.intersection(self.geoms[h])
+            p = hit.representative_point() if not hit.is_empty else None
+            if p is None:
+                continue
+            li = self.ids[h]
+            d, _ = project(self.lines[li], np.array([p.x, p.y]))
+            out.append((li, tangent(self.lines[li], d)))
+        return out
+
 
 KERB_CLEARANCE = 0.5  # m: placed objects stay at least this far outside every carriageway
 MESH_SLACK = 0.15  # m: the road meshes are mitred at bends, a little wider than a plain buffer
