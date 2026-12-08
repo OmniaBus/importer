@@ -25,7 +25,7 @@ In CI (signing key from env OMNIA_SIGNING_KEY, base64 32-byte seed):
   check-objects --release-index F --objects F --content DIR   .objects covers every reference
   revocations-check --list F [--published F] --root-key B64   signed, not older than published
   cert-status --cert CERT.json [--warn-days 21]    exit 1 if expiring soon or expired
-  gc-plan --listing LS.json --heads DIR --objects DIR --pin HEADKEY [--retention-days 90]
+  gc-plan --listing LS.json --heads DIR --objects DIR [--world-objects DIR] --pin HEADKEY [--retention-days 90]
 
 Root passphrase: prompted, or env OMNIA_ROOT_PASSPHRASE (tests only).
 """
@@ -48,7 +48,9 @@ SIG_VERSION = "0.1"
 MAX_CERT_DAYS = 366
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # Prefixes the garbage collector may delete from. latest/ and keys/ are never touched.
-GC_PREFIXES = ("tiles/", "manifests/", "releases/", "heads/", "packs/", "assets/", "sources/")
+GC_PREFIXES = ("tiles/", "manifests/", "releases/", "heads/", "packs/", "assets/", "sources/", "index/",
+               "catalogue/", "overview/", "attribution/")
+WORLD_HEAD = "omniabus-world-head"  # ADR 0019 index-1 heads
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MAX_RELEASE = 2_000_000_000
 MAX_RELEASE_JUMP = 100  # clients refuse a release this much above the highest they have seen
@@ -414,14 +416,23 @@ def check_objects(release_index: Path, objects: list[str], content: Path
 def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list[str]],
             now: _dt.datetime, retention_days: int, grace_days: int,
             max_fraction: float = 0.5, pinned: set[str] = frozenset()) -> list[str]:
-    """Keys under GC_PREFIXES that no retained release references.
+    """Keys under GC_PREFIXES that no retained head references.
 
     listing: `rclone lsjson -R` entries (Path, ModTime, IsDir). heads: key -> head document.
-    objects: release index sha256 -> keys that release needs (`releases/<major>/<sha>.objects`).
-    A head is retained if it is pinned (the head a live pointer names), belongs to the newest
-    release of its format major, or its release was superseded — the first head of a higher
-    release generated — inside the retention window; a retained head keeps itself, its release
-    index and everything in its objects list. Objects younger than the grace period are kept (an upload in progress has no
+    Two kinds of heads (ADR 0016 release heads, ADR 0019 index-1 heads) may be mixed:
+    - a release head (head-v0) is retained if it is pinned (the head a live pointer names),
+      belongs to the newest release of its format major, or its release was superseded — the
+      first head of a higher release generated — inside the retention window; it keeps itself,
+      its release index and everything in its objects list (`objects[<release index sha>]`,
+      from `releases/<major>/<sha>.objects`);
+    - an index-1 head (omniabus-world-head) is retained if it is pinned (latest/index-1.json,
+      required), or is below the live generation and was live within the retention window (the
+      next generation's newest head was generated inside it). Unpinned heads at or above the
+      live generation never went live (a failed switch) and are not roots; only the grace
+      period protects a publish in progress. A retained head keeps itself and everything it names transitively
+      (`objects[<head key>]`, from `omniabus-import world-objects`): keys, and prefixes ending
+      in "/" (build sources) that keep everything under them.
+    Objects younger than the grace period are kept (an upload in progress has no
     head yet) — the listing must carry upload times (`rclone lsjson --use-server-modtime`),
     and GC must not overlap a publish (same concurrency group): content that is reused by a
     new release keeps its old upload time.
@@ -433,23 +444,60 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
         raise ValueError(f"pinned head(s) not found: {sorted(missing)}: refusing to plan")
     cutoff = now - _dt.timedelta(days=retention_days)
 
+    def is_world(head: dict) -> bool:
+        return head.get("format") == WORLD_HEAD
+
+    # A failed switch leaves a newer index head that no pointer names; counted as the next
+    # generation it would age the live one out. Only the pin says which one is live.
+    if any(is_world(h) for h in heads.values()) and not any(is_world(heads[k]) for k in pinned):
+        raise ValueError("index-1 heads exist but none is pinned: pin the head latest/index-1.json names "
+                         "(--pin heads/1/<sha>.json); refusing to plan")
+
+    # Index heads above the pinned (live) generation never went live (a failed switch). A head
+    # below it was replaced when the next generation went live; an orphan of that generation was
+    # staged before the publish that succeeded (check-live forbids staging on a stale pointer),
+    # so the next generation's newest head marks the switch.
+    live_gen: dict[int, int] = {}
+    for k in pinned:  # several pins of one major (e.g. a pointer read twice): the highest is live
+        if is_world(heads[k]):
+            live_gen[heads[k]["major"]] = max(live_gen.get(heads[k]["major"], 0), heads[k]["generation"])
+
     def superseded_at(head: dict) -> _dt.datetime | None:
-        later = [parse_ts(h["generated"]) for h in heads.values()
-                 if h["major"] == head["major"] and h["release"] > head["release"]]
+        if is_world(head):
+            top = live_gen.get(head["major"])
+            nxt = [h for h in heads.values() if is_world(h) and h["major"] == head["major"]
+                   and head["generation"] < h["generation"] and (top is None or h["generation"] <= top)]
+            if not nxt:
+                return None
+            gen = min(h["generation"] for h in nxt)
+            return max(parse_ts(h["generated"]) for h in nxt if h["generation"] == gen)
+        else:
+            later = [parse_ts(h["generated"]) for h in heads.values()
+                     if not is_world(h) and h["major"] == head["major"] and h["release"] > head["release"]]
         return min(later) if later else None
 
     keep: set[str] = set()
+    keep_prefixes: list[str] = []
     for key, head in heads.items():
         until = superseded_at(head)
         if key not in pinned and until is not None and until < cutoff:
             continue
+        if is_world(head) and key not in pinned and head["generation"] >= live_gen.get(head["major"], 1 << 62):
+            continue  # never went live (failed switch); the grace period protects a publish in progress
+        keep.add(key)
+        if is_world(head):
+            if key not in objects:
+                raise ValueError(f"objects list of index head {key} is missing: refusing to plan")
+            for k in objects[key]:
+                (keep_prefixes.append(k) if k.endswith("/") else keep.add(k))
+            continue
         sha = head["release_index"]["sha256"]
         if sha not in objects:
             raise ValueError(f"objects list of release index {sha} is missing: refusing to plan")
-        keep.add(key)
         keep.add(f"releases/{head['major']}/{sha}.json")
         keep.add(f"releases/{head['major']}/{sha}.objects")
         keep.update(objects[sha])
+    prefixes = tuple(keep_prefixes)
     grace = now - _dt.timedelta(days=grace_days)
     managed, delete = 0, []
     for entry in listing:
@@ -457,7 +505,7 @@ def gc_plan(listing: list[dict], heads: dict[str, dict], objects: dict[str, list
         if entry.get("IsDir") or not path.startswith(GC_PREFIXES):
             continue
         managed += 1
-        if path in keep:
+        if path in keep or (prefixes and path.startswith(prefixes)):
             continue
         mtime = _dt.datetime.fromisoformat(entry["ModTime"].replace("Z", "+00:00"))
         if mtime > grace:
@@ -545,6 +593,8 @@ def main(argv=None) -> int:
     p.add_argument("--listing", type=Path, required=True, help="rclone lsjson -R output")
     p.add_argument("--heads", type=Path, required=True, help="dir with heads/<major>/*.json")
     p.add_argument("--objects", type=Path, required=True, help="dir with releases/<major>/*.objects")
+    p.add_argument("--world-objects", type=Path,
+                   help="dir with <head sha>.objects per index-1 head (omniabus-import world-objects)")
     p.add_argument("--retention-days", type=int, default=90)
     p.add_argument("--grace-days", type=int, default=7)
     p.add_argument("--max-fraction", type=float, default=0.5)
@@ -689,6 +739,11 @@ def _run(a) -> int:
                  for p in sorted(a.heads.rglob("*.json"))}
         objects = {p.stem: p.read_text("utf-8").split()
                    for p in sorted(a.objects.rglob("*.objects"))}
+        for key, head in heads.items():
+            if head.get("format") == WORLD_HEAD and a.world_objects is not None:
+                f = a.world_objects / f"{key.rsplit('/', 1)[1][:-len('.json')]}.objects"
+                if f.is_file():
+                    objects[key] = f.read_text("utf-8").split()
         for key in gc_plan(listing, heads, objects, now, a.retention_days, a.grace_days,
                            a.max_fraction, set(a.pin)):
             print(key)

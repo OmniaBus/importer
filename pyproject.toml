@@ -19,6 +19,7 @@ dependencies = [
     "mapbox-earcut>=1.0",
     "scipy>=1.11",
     "zstandard>=0.22",
+    "pillow>=10",  # overview rasters (webp)
 ]
 
 [project.optional-dependencies]

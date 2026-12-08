@@ -1,0 +1,230 @@
+# Weekly line catalogue + overview rasters on the CDN (ADR 0019 §2, §5.5).
+#
+#   catalogue  no secrets. Downloads the extracts of ci/catalogue.toml (md5-checked), builds the
+#              catalogue (contract/line-catalogue, catalogue/0/) and renders the overview
+#              rasters (z6 + z10 webp, overview/1/) with ci/catalogue_build.py.
+#   simulate   no secrets. Publishes them on top of the mini-CDN fixture's bootstrap head
+#              (`omniabus-import cdn-fixture`, generation 1) in a LOCAL rclone remote and walks
+#              the result like the game.
+#   publish    environment `publish`, concurrency cdn-publish-omniabus-cdn. Standard library
+#              only: stages a new head (same tiles, new catalogue + overview) against the live
+#              CDN, uploads, checks, switches latest/index-1.json LAST and verifies. Publishes
+#              nothing if the live catalogue has the same OSM snapshot (unless force), and fails
+#              with "no head yet" before the first build-tiles.yml publish.
+name: publish-catalogue
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"  # Mondays 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to the CDN (off = build and simulate only)
+        type: boolean
+        default: true
+      force:
+        description: Publish even if the live catalogue has the same OSM snapshot
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/publish-catalogue.yml
+      - ci/catalogue.toml
+      - ci/catalogue_build.py
+      - ci/world_stage.py
+      - src/omniabus_importer/overview.py
+      - src/omniabus_importer/catalogue.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('publish-catalogue-pr-{0}', github.ref) || format('publish-catalogue-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MAJOR: "1"
+  CDN_BASE: https://cdn.omniabus.org/
+
+jobs:
+  catalogue:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Catalogue and overview
+        run: python ci/catalogue_build.py --out work
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: catalogue
+          path: |
+            work/catalogue/index.json
+            work/catalogue/*.json.zst
+            work/overview/
+          retention-days: 7
+
+  simulate:
+    needs: catalogue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RCLONE_CONFIG_CDN_TYPE: local
+      BUCKET: cdn:${{ github.workspace }}/bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer and rclone
+        run: |
+          python -m pip install -e .
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: catalogue
+          path: work
+      - name: A bootstrap head to publish on (the fixture's generation 1)
+        run: |
+          omniabus-import cdn-fixture fixture
+          cp -r fixture/g1 bucket
+      - name: Publish into the local bucket (same steps as publish)
+        run: |
+          python -I ci/world_stage.py catalogue --live bucket --catalogue work/catalogue --overview work/overview --out out
+          python -I ci/world_stage.py check-live --live bucket --plan out/plan.json
+          tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+          tools/cdn/upload.sh check out/head.objects "$BUCKET"
+          tools/cdn/switch_head.sh out/head "$BUCKET" index
+      - name: Walk the result like the game and check every hash
+        run: |
+          python -I ci/verify_world.py bucket --generation 2
+          {
+            echo "### Catalogue (simulated)"
+            echo
+            echo '```'
+            cat out/plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [catalogue, simulate]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: publish
+    concurrency:
+      group: cdn-publish-omniabus-cdn
+      cancel-in-progress: false
+    # The credentials are set only on the steps that run rclone; this job installs no Python
+    # packages (ci/world_stage.py and ci/verify_world.py use the standard library only).
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_NO_CHECK_BUCKET: "true"
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+    steps:
+      # Only names are printed, never values.
+      - name: CDN configuration
+        id: cdn
+        env:
+          HAS_PROVIDER: ${{ vars.CDN_PROVIDER != '' }}
+          HAS_ENDPOINT: ${{ vars.CDN_ENDPOINT != '' }}
+          HAS_BUCKET: ${{ vars.CDN_BUCKET != '' }}
+          HAS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.CDN_SECRET_ACCESS_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_PROVIDER" = true ] || missing+=("variable CDN_PROVIDER")
+          [ "$HAS_ENDPOINT" = true ] || missing+=("variable CDN_ENDPOINT")
+          [ "$HAS_BUCKET" = true ] || missing+=("variable CDN_BUCKET")
+          [ "$HAS_KEY_ID" = true ] || missing+=("secret CDN_ACCESS_KEY_ID")
+          [ "$HAS_SECRET" = true ] || missing+=("secret CDN_SECRET_ACCESS_KEY")
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice title=CDN not configured, dry run::Environment 'publish' has none of the CDN variables and secrets; nothing is uploaded. Setup: tools/cdn/README.md."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            printf -v list '%s, ' "${missing[@]}"
+            echo "::error title=CDN partly configured::Environment 'publish' lacks ${list%, }. Set all five or none (tools/cdn/README.md)."
+            exit 1
+          else
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          python-version: "3.14"  # compression.zstd in the standard library
+      - name: Install rclone
+        if: steps.cdn.outputs.live == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        if: steps.cdn.outputs.live == 'true'
+        with:
+          name: catalogue
+          path: work
+      - name: Stage the new head against the live CDN
+        id: stage
+        if: steps.cdn.outputs.live == 'true'
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set --
+          [ "$FORCE" != true ] || set -- --force
+          python -I ci/world_stage.py catalogue --live "$CDN_BASE" --catalogue work/catalogue \
+            --overview work/overview "$@" --out out
+          if [ -d out ]; then echo "staged=true" >> "$GITHUB_OUTPUT"; else
+            echo "### Catalogue unchanged (same OSM snapshot as the live one): nothing published" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload the objects (immutable, idempotent)
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh --apply content out/cdn "$BUCKET"
+      - name: Check that every object the new head names is present
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh check out/head.objects "$BUCKET"
+      - name: Upload the head, then switch latest/index-1.json (last)
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: |
+          # The pointer straight from the bucket (no edge cache): absent = an empty file.
+          if rclone lsf --files-only "$BUCKET/latest/" | grep -qx "index-$MAJOR.json"; then
+            rclone cat "$BUCKET/latest/index-$MAJOR.json" > live-head.json
+          else
+            : > live-head.json
+          fi
+          python -I ci/world_stage.py check-live --live "$CDN_BASE" --plan out/plan.json --head-file live-head.json
+          tools/cdn/switch_head.sh out/head "$BUCKET" index
+      - name: Verify https://cdn.omniabus.org/ like the game
+        if: steps.cdn.outputs.live == 'true' && steps.stage.outputs.staged == 'true'
+        run: |
+          gen=$(python -I -c 'import json; print(json.load(open("out/plan.json"))["generation"])')
+          python -I ci/verify_world.py "$CDN_BASE" --generation "$gen" --only-new out/cdn
+          {
+            echo "### Published generation $gen"
+            echo
+            echo '```'
+            cat out/plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

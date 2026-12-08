@@ -142,6 +142,20 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual((self.bucket / "latest" / "world-1.json").read_text(), '{"release": 3}')
         self.assertEqual(self.sh(HERE / "switch_head.sh", d, self.remote, "sig").returncode, 2,
                          "sig mode needs head.json.sig")
+        # ADR 0019: the index head goes to latest/index-1.json.
+        r = self.sh(HERE / "switch_head.sh", d, self.remote, "index")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.bucket / "latest" / "index-1.json").read_text(), '{"release": 3}')
+        self.assertEqual(self.sh(HERE / "switch_head.sh", d, self.remote, "other").returncode, 2)
+
+    def test_content_upload_takes_the_index_prefixes(self):
+        src = self.tmp / "idx"
+        for key in ("index/1/x.json", "catalogue/0/x.json", "overview/1/6/1/1/x.webp", "attribution/x.json"):
+            (src / key).parent.mkdir(parents=True, exist_ok=True)
+            (src / key).write_text(key)
+        r = self.sh(HERE / "upload.sh", "--apply", "content", src, self.remote)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.bucket / "overview/1/6/1/1/x.webp").read_text(), "overview/1/6/1/1/x.webp")
 
     # --- live_head.sh / last_head.sh ---------------------------------------------------------
 

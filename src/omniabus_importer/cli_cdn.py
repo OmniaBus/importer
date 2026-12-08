@@ -7,6 +7,7 @@ import sys
 
 from .cdn_release import DEFAULT_BASE_URL, ReleaseError, package_release
 from .dem_window import DEFAULT_MARGIN_M, DemWindowError, cut_dem_window
+from .grid import TileId
 from .osm_routes import RouteNotFound, find_routes
 from .tile_build import MAX_TILES, MAX_ZOOM, MIN_ZOOM, RegionError, region_tiles_for_routes
 
@@ -17,13 +18,19 @@ def _progress(m: str) -> None:
 
 def _cmd_dem_window(args: argparse.Namespace) -> int:
     try:
-        routes = find_routes(args.pbf, args.ref, operator=args.operator)
-        tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
+        if args.tiles:
+            tiles = [TileId.parse(t) for t in args.tiles]
+        elif args.pbf and args.ref:
+            routes = find_routes(args.pbf, args.ref, operator=args.operator)
+            tiles = region_tiles_for_routes(routes, args.zoom, args.buffer_tiles, args.max_tiles)
+        else:
+            print("error: give --tile, or --pbf and --ref", file=sys.stderr)
+            return 2
         info = cut_dem_window(args.src, tiles, args.out, margin_m=args.margin, progress=_progress)
     except RouteNotFound as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    except (RegionError, DemWindowError) as e:
+    except (RegionError, DemWindowError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"wrote {args.out}: {info['width']} x {info['height']} px ({info['crs']}) for {len(tiles)} tiles, "
@@ -45,8 +52,9 @@ def _cmd_cdn_release(args: argparse.Namespace) -> int:
 
 def register(sub, int_range) -> None:
     p = sub.add_parser("dem-window", help="cut the DEM window of a region out of large or remote rasters")
-    p.add_argument("--pbf", required=True, help="OpenStreetMap extract (.osm.pbf) with the lines")
-    p.add_argument("--ref", required=True, nargs="+")
+    p.add_argument("--tile", dest="tiles", nargs="+", metavar="Z/X/Y", help="the tiles to cover (instead of lines)")
+    p.add_argument("--pbf", help="OpenStreetMap extract (.osm.pbf) with the lines")
+    p.add_argument("--ref", nargs="+")
     p.add_argument("--operator")
     p.add_argument("--zoom", type=int_range(MIN_ZOOM, MAX_ZOOM), default=14)
     p.add_argument("--buffer-tiles", type=int_range(0, 8), default=1, metavar="N")

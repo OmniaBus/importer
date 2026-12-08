@@ -1,0 +1,13 @@
+# Countries of the weekly line catalogue and overview rasters (ADR 0019 §2, §5.5), built by
+# .github/workflows/publish-catalogue.yml. Each extract is checked against the .md5 published
+# next to it (URL + ".md5"); all extracts of one run must come from the same OSM snapshot.
+# openstreetmap.fr, not Geofabrik: download.geofabrik.de refuses connections from GitHub-hosted
+# runners (checked 2026-12-04).
+format = 1
+
+# cc: ISO 3166-1 alpha-2. osm: the country's extract(s). bbox = [west, south, east, north] of
+# the overview rasters (z6 + z10), WGS84 degrees.
+[[country]]
+cc = "AT"
+osm = ["https://download.openstreetmap.fr/extracts/europe/austria.osm.pbf"]
+bbox = [9.50, 46.35, 17.20, 49.05]

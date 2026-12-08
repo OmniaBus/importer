@@ -551,5 +551,112 @@ class GcTests(unittest.TestCase):
             self.assertEqual((rc, out.split()), (0, []), err)
 
 
+class WorldGcTests(unittest.TestCase):
+    """ADR 0019: index-1 heads are roots while they were live within the retention window."""
+
+    def setUp(self):
+        def head(gen, days):
+            return {"format": "omniabus-world-head", "major": 1, "generation": gen,
+                    "generated": oc.ts(NOW - dt.timedelta(days=days))}
+        # g1 was replaced 120 days ago by g2, g2 was replaced 30 days ago by g3 (live).
+        self.heads = {"heads/1/g1.json": head(1, 200), "heads/1/g2.json": head(2, 120),
+                      "heads/1/g3.json": head(3, 30),
+                      # The frozen release-2 chain: its newest release is always kept.
+                      "heads/1/w2.json": {"major": 1, "release": 2, "generated": oc.ts(NOW - dt.timedelta(days=300)),
+                                          "release_index": {"sha256": "r2"}}}
+        self.objects = {
+            "heads/1/g1.json": ["heads/1/g1.json", "index/1/i1.tiles.json.zst", "tiles/1/14/1/1/a.terrain.bin.zst",
+                                "sources/world/1/b/b1/"],
+            "heads/1/g2.json": ["heads/1/g2.json", "index/1/i2.tiles.json.zst", "tiles/1/14/1/1/b.terrain.bin.zst",
+                                "catalogue/0/c1.index.json", "sources/world/1/b/b2/"],
+            "heads/1/g3.json": ["heads/1/g3.json", "index/1/i3.tiles.json.zst", "tiles/1/14/1/1/b.terrain.bin.zst",
+                                "catalogue/0/c2.index.json", "overview/1/o.index.json", "attribution/a.json",
+                                "sources/world/1/b/b2/"],
+            "r2": ["manifests/1/8/138/88/m.json", "tiles/1/14/8842/5674/x.terrain.bin.zst"]}
+        self.paths = ["heads/1/g1.json", "heads/1/g2.json", "heads/1/g3.json", "heads/1/w2.json",
+                      "index/1/i1.tiles.json.zst", "index/1/i2.tiles.json.zst", "index/1/i3.tiles.json.zst",
+                      "tiles/1/14/1/1/a.terrain.bin.zst", "tiles/1/14/1/1/b.terrain.bin.zst",
+                      "catalogue/0/c1.index.json", "catalogue/0/c2.index.json", "overview/1/o.index.json",
+                      "attribution/a.json", "sources/world/1/b/b1/x.osm.pbf", "sources/world/1/b/b2/y.osm.pbf",
+                      "sources/world/1/b/b2/release-note.json", "manifests/1/8/138/88/m.json",
+                      "tiles/1/14/8842/5674/x.terrain.bin.zst", "releases/1/r2.json", "latest/index-1.json"]
+
+    def listing(self):
+        return [{"Path": p, "ModTime": oc.ts(NOW - dt.timedelta(days=300)), "IsDir": False} for p in self.paths]
+
+    def test_heads_live_within_retention_keep_their_objects(self):
+        plan = oc.gc_plan(self.listing(), self.heads, self.objects, NOW, 90, 7, max_fraction=1,
+                          pinned={"heads/1/g3.json"})
+        # g1 left the pointer 120 days ago: it and what only it names go; g2 was live 30 days ago.
+        self.assertEqual(plan, ["heads/1/g1.json", "index/1/i1.tiles.json.zst", "sources/world/1/b/b1/x.osm.pbf",
+                                "tiles/1/14/1/1/a.terrain.bin.zst"])
+
+    def test_index_heads_need_the_live_one_pinned(self):
+        with self.assertRaisesRegex(ValueError, "none is pinned"):
+            oc.gc_plan(self.listing(), self.heads, self.objects, NOW, 90, 7, max_fraction=1)
+        # An orphan g4 (head uploaded, pointer switch failed) must not age the pinned g3 out.
+        heads = dict(self.heads, **{"heads/1/g4.json": {"format": "omniabus-world-head", "major": 1,
+                                                         "generation": 4, "generated": oc.ts(NOW - dt.timedelta(days=100))}})
+        objects = dict(self.objects, **{"heads/1/g4.json": ["heads/1/g4.json"]})
+        plan = oc.gc_plan(self.listing(), heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+
+    def test_orphan_then_later_real_publish(self):
+        # g4 orphan (switch failed) 200 days ago; the real g4 went live 10 days ago: g3 was live
+        # until then and must stay, the orphan neither supersedes nor is kept by being newest.
+        def head(gen, days):
+            return {"format": "omniabus-world-head", "major": 1, "generation": gen,
+                    "generated": oc.ts(NOW - dt.timedelta(days=days))}
+        heads = {"heads/1/g3.json": head(3, 300), "heads/1/g4x.json": head(4, 200), "heads/1/g4.json": head(4, 10)}
+        objects = {"heads/1/g3.json": ["heads/1/g3.json", "index/1/i3.tiles.json.zst"],
+                   "heads/1/g4x.json": ["heads/1/g4x.json", "index/1/i4x.tiles.json.zst"],
+                   "heads/1/g4.json": ["heads/1/g4.json", "index/1/i4.tiles.json.zst"]}
+        paths = [p for keys in objects.values() for p in keys]
+        listing = [{"Path": p, "ModTime": oc.ts(NOW - dt.timedelta(days=300)), "IsDir": False} for p in paths]
+        plan = oc.gc_plan(listing, heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g4.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+        self.assertIn("index/1/i4x.tiles.json.zst", plan)  # the orphan's own objects go
+        # Before the real g4: the orphan above the live generation does not age g3 out either.
+        del heads["heads/1/g4.json"]
+        plan = oc.gc_plan(listing, heads, objects, NOW, 90, 7, max_fraction=1, pinned={"heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+
+    def test_several_pins_take_the_highest_generation(self):
+        plan = oc.gc_plan(self.listing(), self.heads, self.objects, NOW, 90, 7, max_fraction=1,
+                          pinned={"heads/1/g2.json", "heads/1/g3.json"})
+        self.assertNotIn("index/1/i3.tiles.json.zst", plan)
+        self.assertNotIn("index/1/i2.tiles.json.zst", plan)
+
+    def test_world_heads_need_their_objects_lists(self):
+        objects = dict(self.objects)
+        del objects["heads/1/g2.json"]
+        with self.assertRaisesRegex(ValueError, "index head heads/1/g2.json"):
+            oc.gc_plan(self.listing(), self.heads, objects, NOW, 90, 7, pinned={"heads/1/g3.json"})
+
+    def test_cli_reads_world_objects(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for key, head in self.heads.items():
+                (d / key).parent.mkdir(parents=True, exist_ok=True)
+                (d / key).write_text(json.dumps(head))
+            (d / "releases").mkdir()
+            (d / "releases" / "r2.objects").write_text("\n".join(self.objects["r2"]))
+            (d / "wo").mkdir()
+            for key in ("heads/1/g1.json", "heads/1/g2.json", "heads/1/g3.json"):
+                name = key.rsplit("/", 1)[1][:-5]
+                (d / "wo" / f"{name}.objects").write_text("\n".join(self.objects[key]) + "\n")
+            (d / "ls.json").write_text(json.dumps(self.listing()))
+            rc, out, err = run_cli("gc-plan", "--listing", d / "ls.json", "--heads", d / "heads",
+                                   "--objects", d / "releases", "--world-objects", d / "wo",
+                                   "--now", oc.ts(NOW), "--max-fraction", "1", "--pin", "heads/1/g3.json")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(out.split(), ["heads/1/g1.json", "index/1/i1.tiles.json.zst",
+                                           "sources/world/1/b/b1/x.osm.pbf", "tiles/1/14/1/1/a.terrain.bin.zst"])
+            rc, out, err = run_cli("gc-plan", "--listing", d / "ls.json", "--heads", d / "heads",
+                                   "--objects", d / "releases", "--now", oc.ts(NOW), "--pin", "heads/1/g3.json")
+            self.assertEqual(rc, 1)
+            self.assertIn("index head", err)
+
+
 if __name__ == "__main__":
     unittest.main()

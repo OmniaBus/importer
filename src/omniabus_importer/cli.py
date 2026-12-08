@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__, cli_catalogue, cli_cdn
+from . import __version__, cli_catalogue, cli_cdn, cli_world
 from .elevation import ElevationModel, profile_along
 from .extract import extract_bbox
 from .grid import TileId
@@ -242,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cli_catalogue.register(sub)
     cli_cdn.register(sub, _int_range)
+    cli_world.register(sub)
 
     args = parser.parse_args(argv)
     return args.func(args)
