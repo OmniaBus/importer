@@ -500,8 +500,8 @@ def test_pylon_legs_stand_beside_every_deck_of_the_outline():
     assert u.y_top > 14.0, "not under the lower ramp beside the legs"
 
 
-def _stayed(c, extra=()):
-    main = _way(1, [1, 2], [[0, 0], [200, 0]], 20.0, half=4.0, tags={"bridge:structure": "cable-stayed"})
+def _stayed(c, extra=(), length=200.0):
+    main = _way(1, [1, 2], [[0, 0], [length, 0]], 20.0, half=4.0, tags={"bridge:structure": "cable-stayed"})
     decks = st.build_decks([main, *extra], [], c, _flat(0.0))
     d = next(d for d in decks if d.osm_id == 1 and any(u.kind == st.PYLON for u in d.supports))
     return d, next(u for u in d.supports if u.kind == st.PYLON), decks
@@ -524,13 +524,16 @@ def test_a_pylon_moves_along_the_deck_off_a_road_crossing_under_its_station():
         assert not leg.intersects(road)
 
 
-def test_the_pylon_keeps_its_height_when_its_girder_drops_under_a_lower_deck():
-    _, alone, _ = _stayed(st.Clearance())
-    low = _way(5, [8, 9], [[0, 8], [200, 8]], 8.0, half=1.5, carries=st.PATH)  # alongside, 12 m lower
-    d, u, decks = _stayed(st.Clearance(), [low])
+@pytest.mark.parametrize("length", [200.0, 120.0])  # super_height 30 m / 18 m (< the game's 25 m)
+def test_the_pylon_keeps_its_height_when_its_girder_drops_under_a_lower_deck(length):
+    alone_d, alone, _ = _stayed(st.Clearance(), length=length)
+    low = _way(5, [8, 9], [[0, 8], [length, 8]], 8.0, half=1.5, carries=st.PATH)  # alongside, 12 m lower
+    d, u, decks = _stayed(st.Clearance(), [low], length=length)
     assert u.y_top < alone.y_top - 5.0, "the girder passes under the low deck between the legs"
-    alone_d = _stayed(st.Clearance())[0]
-    assert u.y_top + d.super_height == pytest.approx(alone.y_top + alone_d.super_height, abs=1e-6)
+    def game_top(sup, deck):
+        return sup.y_top + max(deck.super_height, st.GAME_MIN_PYLON)
+
+    assert game_top(u, d) == pytest.approx(game_top(alone, alone_d), abs=1e-6)
 
 
 def test_a_short_overpass_lifts_its_approaches_to_clear_the_motorway():

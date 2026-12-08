@@ -96,6 +96,7 @@ PYLON_LEG = 3.0  # m, pylon leg across the deck
 PYLON_WIDTH = 3.0  # m, pylon along the deck
 PYLON_GAP = 0.5  # m between a deck edge and a pylon leg
 PYLON_REACH = 40.0  # m beyond the deck edge a pylon leg may move out to stand clear
+GAME_MIN_PYLON = 25.0  # m: the game draws a pylon at least this far above y_top (max(super_height, 25))
 PYLON_SHIFT_STEP = 2.5  # m: a pylon moves along the deck in these steps (up to 10 % of it) to stand clear
 END_ZONE = 3.0  # m at a true deck end where the embankment may reach into the deck body (abutment)
 PIER_SPACING = {  # (structure, carries) -> m between piers; None = no piers between abutments
@@ -469,19 +470,20 @@ def _course(lines: Sequence[LineString], k: int, same: Callable[[int], bool], tr
 
 
 def _is_crossing(under: LineString, bridge: LineString, c, min_sin: float, apart: float | None,
-                 course: LineString | None = None) -> bool:
+                 course: Callable[[], LineString] | None = None) -> bool:
     """`under` and `bridge` meeting at `c` cross there: at an angle of at least `min_sin`, or
     shallower but leaving each other on both sides (`apart`: the two half widths; None: only
-    the angle counts; `course`: `under` with the ways continuing it, see `_course`)."""
+    the angle counts; `course()`: `under` with the ways continuing it, see `_course`, only
+    asked for in the shallow case)."""
     du = _direction(under, under.project(c))
     db = _direction(bridge, bridge.project(c))
     if abs(du[0] * db[1] - du[1] * db[0]) >= min_sin:
         return True
-    return apart is not None and _leaves_on_both_sides(course or under, bridge, c, apart)
+    return apart is not None and _leaves_on_both_sides(course() if course else under, bridge, c, apart)
 
 
 def _crosses(under: LineString, bridge: LineString, min_sin: float = MIN_CROSSING_SIN,
-             apart: float | None = None, course: LineString | None = None) -> bool:
+             apart: float | None = None, course: Callable[[], LineString] | None = None) -> bool:
     """`under` passes under `bridge`: their courses intersect at an angle (ways running along
     the bridge or its approach, such as tram tracks or sidewalks at grade, do not), or with
     `apart` (the two half widths) at a shallow angle from one side of it to the other."""
@@ -506,7 +508,7 @@ def _shared_vertices(a: np.ndarray, b: np.ndarray, tol: float = 1e-6) -> np.ndar
 
 def _crossings(under: LineString, bridge: LineString, shared: np.ndarray,
                min_sin: float = MIN_CROSSING_SIN, apart: float | None = None,
-               course: LineString | None = None) -> list[tuple[float, float]]:
+               course: Callable[[], LineString] | None = None) -> list[tuple[float, float]]:
     """Points where `under` crosses `bridge` (at an angle, or shallower from one side to the
     other with `apart`, see `_crosses`), at least SHARED_NODE_GAP from the shared vertices
     `shared` (where a ramp branches off, the two only touch)."""
@@ -529,6 +531,7 @@ class Clearance:
     def __init__(self):
         self.items: list[_Under] = []
         self._tree = None
+        self._lines: list[LineString] = []
         self._courses: dict | None = None
 
     def add(self, pts: np.ndarray, ys: np.ndarray, half: float, clearance: float, layer: int,
@@ -545,7 +548,8 @@ class Clearance:
         if not self.items:
             return []
         if self._tree is None:
-            self._tree = shapely.STRtree([u.line for u in self.items])
+            self._lines = [u.line for u in self.items]
+            self._tree = shapely.STRtree(self._lines)
         return self._tree.query(geom)
 
     def required(self, pts: np.ndarray, half: float, layer: int, nodes: Sequence[int] = (),
@@ -571,13 +575,13 @@ class Clearance:
             near = d <= u.half + half + reach
             if nodes and u.nodes & nodes:
                 at = _crossings(u.line, bridge, _shared_vertices(u.pts, pts), apart=u.half + half,
-                                course=self._course(int(k)))
+                                course=lambda k=int(k): self._course(k))
                 if not at:
                     continue
                 # Only around the crossings: beside the shared node the two run side by side.
                 around = u.half + half + reach + SHARED_CROSSING_REACH
                 near &= shapely.distance(shapely.points(pts), shapely.multipoints(at)) <= around
-            elif not _crosses(u.line, bridge, apart=u.half + half, course=self._course(int(k))):
+            elif not _crosses(u.line, bridge, apart=u.half + half, course=lambda k=int(k): self._course(k)):
                 continue
             if not near.any():
                 continue
@@ -599,10 +603,9 @@ class Clearance:
         if self._courses is None:
             self._courses = {}
         if k not in self._courses:
-            self._query(self.items[k].line)  # builds the tree
-            lines = [u.line for u in self.items]
+            self._query(self.items[k].line)  # builds the tree and the line list
             layer = self.items[k].layer
-            self._courses[k] = _course(lines, k, lambda j: self.items[j].layer == layer, self._tree)
+            self._courses[k] = _course(self._lines, k, lambda j: self.items[j].layer == layer, self._tree)
         return self._courses[k]
 
     def blocked(self, layer: int, nodes: Sequence[int] = (), near=None, crossing: LineString | None = None,
@@ -1509,7 +1512,9 @@ def _pylons(d: Deck, ground, at, across, nl, blocked=None, others: Sequence[Deck
 def _pylon_tops(decks: list[Deck]) -> None:
     """A pylon's y_top (where the game hangs its cross girder) is the lowest underside of the
     decks between its legs, so the girder passes under all of them; super_height grows by as
-    much, so the pylon top (y_top + super_height) stays where it was above the main deck."""
+    much, so the pylon top (y_top + the game's max(super_height, GAME_MIN_PYLON)) stays where it
+    was above the main deck. super_height is one per deck: of two pylons (suspension) with
+    different drops, the one that dropped less ends up taller by the difference."""
     lines = [LineString(o.pts) for o in decks]
     for d in decks:
         drop = 0.0
@@ -1526,7 +1531,8 @@ def _pylon_tops(decks: list[Deck]) -> None:
                 u.y_top = min(u.y_top, float(np.interp(at_o, arclength(o.pts), o.y - o.depth)))
             u.y_bottom = min(u.y_bottom, u.y_top - 0.2)
             drop = max(drop, top - u.y_top)
-        d.super_height += drop
+        if drop > 0.0:
+            d.super_height = max(d.super_height, GAME_MIN_PYLON) + drop
 
 
 def _arch_soffit(d: Deck, ground) -> None:
