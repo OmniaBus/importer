@@ -51,15 +51,31 @@ def default_jobs() -> int:
 
 
 def available_memory() -> int | None:
-    """Bytes of memory the system can give without swapping (MemAvailable), None if unknown."""
+    """Bytes of memory this process can still get without swapping: the system's MemAvailable,
+    and below the limit of its cgroup (v2) if it has one (a container); None if unknown."""
+    free = None
     try:
         with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
+                    free = int(line.split()[1]) * 1024
+                    break
     except (OSError, ValueError, IndexError):
         pass
-    return None
+    try:
+        with open("/proc/self/cgroup", encoding="ascii") as f:
+            path = next((line[3:].strip() for line in f if line.startswith("0::")), None)
+        if path is not None:
+            base = f"/sys/fs/cgroup{path}"
+            with open(f"{base}/memory.max", encoding="ascii") as f:
+                limit = f.read().strip()
+            if limit != "max":
+                with open(f"{base}/memory.current", encoding="ascii") as f:
+                    room = int(limit) - int(f.read().strip())
+                free = room if free is None else min(free, room)
+    except (OSError, ValueError):
+        pass
+    return free
 
 
 def workers_for(jobs: int, items: int) -> int:
