@@ -59,8 +59,8 @@ from shapely.geometry import LineString, Polygon, box
 
 from . import __version__, heightfield, objects, parallel, rail
 from . import structures
-from .buildings import (SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours, facade_uv, is_passage,
-                        is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
+from .buildings import (LEVEL_HEIGHT, SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours,
+                        facade_uv, is_passage, is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
                         passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
@@ -726,6 +726,7 @@ class _Building:
     height: float
     levels: int
     parts: list  # (vertices (n, 3), faces, vertex rgba uint8 (n, 4), blind (n,) bool), working frame
+    min_height: float = 0.0  # m above `base` where a raised building (skywalk, canopy) starts
 
 
 def _passage(w, to_w, region_box, bus: bool):
@@ -759,7 +760,7 @@ def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
 
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
                bus_ways: frozenset[int] = frozenset()):
-    """Extrude OSM building footprints (closed ways) in the working frame.
+    """Extrude OSM building footprints (closed ways and multipolygon relations) in the working frame.
 
     Buildings with a shop or restaurant inside (or tagged as retail/commercial) get shop
     fronts on the ground floor of their road-facing walls (vertex alpha 0 on those faces).
@@ -788,48 +789,71 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
     polys: list[Polygon] = []
     n_shopfronts = 0
 
-    def footprints(cut_only: bool = False):
-        """(way, x, z, polygon, owner, spec, base, passages through it) of every building that is
-        built; `cut_only`: only those a passage runs through."""
+    relations, relation_outers = _building_relations(cfg.pbf)
+
+    def xz(coords):
+        x, z = to_w(*np.array(coords).T)
+        return np.column_stack([x, z])
+
+    def outlines():
+        """(key, osm id, tags, polygon) of every building outline: closed ways, then multipolygon
+        relations (one per outer ring). Key: ("w" | "r", id), unique across both."""
+        inherited: dict[int, dict] = {}  # relation id: tags of its outer ways tagged as buildings
         for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
             if not w.is_way() or "building" not in w.tags or not w.is_closed():
+                continue
+            if w.id in relation_outers:
+                inherited.setdefault(relation_outers[w.id], {}).update(dict(w.tags))
                 continue
             coords = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if len(coords) < 4:
                 continue
-            lo, la = np.array(coords).T
-            x, z = to_w(lo, la)
-            poly = Polygon(np.column_stack([x, z]))
-            if not poly.is_valid or not region_box.contains(poly.centroid):
+            poly = Polygon(xz(coords))
+            if poly.is_valid:
+                yield ("w", w.id), w.id, w.tags, poly
+        for rid, (rel_tags, rings) in relations.items():
+            tags = {**inherited.get(rid, {}), **rel_tags}  # the relation's own tags win
+            for outer, inners in rings:
+                poly = Polygon(xz(outer), [xz(h) for h in inners])
+                for part in ([poly] if poly.is_valid else _polygon_parts(poly.buffer(0))):
+                    yield ("r", rid), rid, tags, part
+
+    def footprints(cut_only: bool = False):
+        """(key, osm id, tags, x, z, polygon, owner, spec, base, passages through it) of every
+        building that is built; `cut_only`: only those a passage runs through."""
+        for key, oid, tags, poly in outlines():
+            if not region_box.contains(poly.centroid):
                 continue
             through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
                 if passage_tree is not None else []
+            spec = building_spec(oid, tags, poly)
+            if spec is not None and spec.min_height > 0:
+                through = []  # raised: the way runs below it
             if cut_only and not through:
                 continue
             c = np.array([poly.centroid.x, poly.centroid.y])
             cy = float(surf.sample(c[0], c[1]))
             owner = int(owners(np.array([[c[0], cy, c[1]]]))[0])
-            if owner < 0:
+            if owner < 0 or spec is None:
                 continue
-            spec = building_spec(w.id, w.tags, poly)
-            if spec is None:
-                continue
+            x, z = np.asarray(poly.exterior.coords).T
             base = float(np.min(surf.sample(x, z)))
             through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
-            yield w, x, z, poly, owner, spec, base, through
+            yield key, oid, tags, x, z, poly, owner, spec, base, through
 
     # Passage zones first (a pass of their own): a neighbour the passage runs along needs its wall
     # split at the zone and kept blind there, whichever building comes first in the file.
-    zones: list[tuple[int, PassageZone]] = []  # (building way id, zone)
+    zones: list[tuple[tuple[str, int], PassageZone]] = []  # (building key, zone)
     if passages:
-        for w, _, _, poly, _, spec, base, through in footprints(cut_only=True):
-            zones += [(w.id, zone) for zone in passage_zones(poly, through, base + spec.height)]
+        for key, _, _, _, _, poly, _, spec, base, through in footprints(cut_only=True):
+            zones += [(key, zone) for zone in passage_zones(poly, through, base + spec.height)]
     zone_tree = shapely.STRtree([zone.area for _, zone in zones]) if zones else None
 
-    for w, x, z, poly, owner, spec, base, through in footprints():
+    for key, oid, tags, x, z, poly, owner, spec, base, through in footprints():
+        raised = spec.min_height > 0
         c = np.array([poly.centroid.x, poly.centroid.y])
         near = [zones[i][1] for i in sorted(zone_tree.query(poly, predicate="intersects"))
-                if zones[i][0] != w.id] if zone_tree is not None else []
+                if zones[i][0] != key] if zone_tree is not None and not raised else []
         if near:
             spec = replace(spec, footprint=split_footprint(spec.footprint, near))
         walls, roof = building_mesh(spec, base, through)
@@ -838,9 +862,9 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
         walls.unmerge_vertices()
         if roof is not None:
             roof.unmerge_vertices()
-        wall_rgb, roof_rgb = colours(w.id, spec.gabled)
-        has_shop = w.tags.get("building") in SHOP_BUILDING_TYPES or is_shop_poi(w.tags) or (
-            shop_tree is not None and len(shop_tree.query(poly, predicate="intersects")) > 0)
+        wall_rgb, roof_rgb = colours(oid, spec.gabled)
+        has_shop = not raised and (tags.get("building") in SHOP_BUILDING_TYPES or is_shop_poi(tags) or (
+            shop_tree is not None and len(shop_tree.query(poly, predicate="intersects")) > 0))
         parts = []
         for part in ([walls] if roof is None else [walls, roof]):
             # Per-vertex colour (flat roofs: top faces in roof colour). Alpha 0 marks shop-front
@@ -854,16 +878,51 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 fronts = shopfront_faces(part, roads, poly.boundary if through else None)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
-            blind = np.zeros(len(part.vertices), bool)
+            # A slab thinner than a storey (an open roof) has no facade: no windows, plinth or cornice.
+            blind = np.full(len(part.vertices), raised and spec.height - spec.min_height < LEVEL_HEIGHT)
             if through and not is_roof:
                 blind[part.faces[passage_wall_faces(part, poly.boundary)].ravel()] = True
             if near:
                 blind[part.faces[neighbour_passage_faces(part, near)].ravel()] = True
             parts.append((np.asarray(part.vertices, float), np.asarray(part.faces, np.int64),
                           (vc * 255).astype(np.uint8), blind))
-        out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts))
-        polys.append(poly)
+        out.append(_Building(owner, c, np.column_stack([x, z]), base, spec.height, spec.levels, parts,
+                             spec.min_height))
+        if not raised:  # a skywalk or canopy is no wall on the ground (lamps, overhead lines, trees)
+            polys.append(poly)
     return out, polys, n_shopfronts
+
+
+def _polygon_parts(g) -> list[Polygon]:
+    return [p for p in ([g] if g.geom_type == "Polygon" else getattr(g, "geoms", [])) if p.geom_type == "Polygon"]
+
+
+def _building_relations(pbf: str) -> tuple[dict[int, tuple[dict, list]], dict[int, int]]:
+    """Buildings mapped as multipolygon relations: {relation id: (tags, [(outer ring, [inner
+    rings])])} with rings as lon/lat lists, and {outer way id: relation id} (a way tagged as a
+    building itself is built by its relation instead, so it is not built twice; the relation
+    takes the tags it lacks from it)."""
+    keys = osmium.filter.KeyFilter("building")
+    found: dict[int, tuple[dict, list]] = {}
+    for a in osmium.FileProcessor(pbf).with_areas(keys).with_filter(osmium.filter.EntityFilter(osmium.osm.AREA)):
+        if a.from_way() or "building" not in a.tags:
+            continue
+        rings = []
+        for outer in a.outer_rings():
+            coords = [(n.lon, n.lat) for n in outer if n.location.valid()]
+            if len(coords) < 4:
+                continue
+            holes = [h for h in ([(n.lon, n.lat) for n in inner if n.location.valid()]
+                                 for inner in a.inner_rings(outer)) if len(h) >= 4]
+            rings.append((coords, holes))
+        if rings:
+            found[a.orig_id()] = (dict(a.tags), rings)
+    outer_ways: dict[int, int] = {}
+    if found:
+        for r in osmium.FileProcessor(pbf, osmium.osm.RELATION):
+            if r.id in found:
+                outer_ways.update({m.ref: r.id for m in r.members if m.type == "w" and m.role in ("outer", "")})
+    return found, outer_ways
 
 
 
@@ -895,7 +954,7 @@ def _building_chunks(buildings: list[_Building], tile: _Tile, size: float,
                 verts.append(v - centre)
                 faces.append(f + off)
                 rgba.append(c)
-                uv.append(facade_uv(len(v), base_t - ref, b.levels, base_t + b.height - ref, blind))
+                uv.append(facade_uv(len(v), base_t + b.min_height - ref, b.levels, base_t + b.height - ref, blind))
                 off += len(v)
         m = trimesh.Trimesh(np.vstack(verts), np.vstack(faces), process=False)
         m.visual = trimesh.visual.TextureVisuals(
