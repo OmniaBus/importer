@@ -437,3 +437,64 @@ def test_passage_floor_covers_every_piece_inside_a_ring_building():
     way = Passage(1, LineString([(0, 0), (100, 0)]), 1.5, 3.5, 0.0)  # in through the west wing, out through the east wing
     floor = _passage_floor(way, ring, Slope())
     assert 40.0 <= floor <= 41.6, "the east wing (x 35..40) counts as well as the west wing"
+
+
+def _ring(b, first_id, corners):
+    ids = [b.node(first_id + i, dx, dy) for i, (dx, dy) in enumerate(corners)]
+    return ids + [ids[0]]
+
+
+def test_multipolygon_buildings_are_built_with_their_courtyards(osm, tmp_path, flat_dem):
+    # Relations 1302505 / 366654 / 1346333 (Linz): building=* on a type=multipolygon relation, the
+    # outer and inner ways untagged.
+    def extra(b):
+        b.way(150, _ring(b, 300, ((-80, 20), (-40, 20), (-40, 50), (-80, 50))))
+        b.way(151, _ring(b, 310, ((-70, 30), (-50, 30), (-50, 40), (-70, 40))))
+        b.relation(900, [("w", 150, "outer"), ("w", 151, "inner")], type="multipolygon", building="office",
+                   **{"building:levels": "4", "roof:shape": "hipped"})
+        # Two outers in one relation: two buildings.
+        b.way(152, _ring(b, 320, ((-80, 70), (-70, 70), (-70, 80), (-80, 80))))
+        b.way(153, _ring(b, 330, ((-60, 70), (-50, 70), (-50, 80), (-60, 80))))
+        b.relation(901, [("w", 152, "outer"), ("w", 153, "outer")], type="multipolygon", building="yes")
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    assert stats["buildings"] == 1 + 1 + 2
+    walls = _building_mesh_in_town_frame(view)
+    g = view.height(-60, -35)
+    assert len(_hits_down(walls, -75, -35, g)) > 0, "the office block stands"
+    assert len(_hits_down(walls, -60, -35, g)) == 0, "its courtyard stays open"
+    assert len(_hits_down(walls, -75, -75, g)) > 0 and len(_hits_down(walls, -55, -75, g)) > 0
+    assert len(_hits_down(walls, -65, -75, g)) == 0
+
+
+def test_multipolygon_outer_tagged_as_building_is_built_once(osm, tmp_path, flat_dem):
+    def extra(b):
+        b.way(150, _ring(b, 300, ((-80, 20), (-40, 20), (-40, 50), (-80, 50))), building="yes")
+        b.way(151, _ring(b, 310, ((-70, 30), (-50, 30), (-50, 40), (-70, 40))))
+        b.relation(900, [("w", 150, "outer"), ("w", 151, "inner")], type="multipolygon", building="office")
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    assert stats["buildings"] == 2, "the relation wins over its outer way"
+    g = view.height(-60, -35)
+    assert len(_hits_down(_building_mesh_in_town_frame(view), -60, -35, g)) == 0, "with its courtyard"
+
+
+def test_skywalk_over_the_road_can_be_driven_under(osm, tmp_path, flat_dem):
+    # Way 180331832 (Linz): building=bridge, building:levels=3, building:min_level=2 across a road.
+    def extra(b):
+        b.way(155, _ring(b, 340, ((120, -10), (126, -10), (126, 10), (120, 10))), building="bridge",
+              layer="1", **{"building:levels": "3", "building:min_level": "2", "roof:shape": "flat"})
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    assert stats["buildings"] == 2
+    from test_buildings import _hits
+    walls = _building_mesh_in_town_frame(view)
+    g = view.height(123, 0)
+    up = _hits(walls, [123, g + 0.5, 0], [0, 1, 0])
+    assert len(up) == 2 and abs(up[0] + 0.5 - 6.0) < 0.2, "the underside 6 m above the road"
+    assert len(_hits(walls, [110, g + 3.0, 0], [1, 0, 0])) == 0, "nothing in the way at bus height"
+
+
+def _hits_down(mesh, x, z, ground):
+    from test_buildings import _hits
+    return _hits(mesh, [x, ground + 60.0, z], [0, -1, 0])

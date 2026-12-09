@@ -1,8 +1,10 @@
 """Buildings from OSM footprints: extruded walls with flat or gabled roofs.
 
 Heights come from `height`, else `building:levels` (+ `roof:levels`), else a default per
-building type. Colours are picked deterministically from the OSM id, so a re-import
-produces the same town.
+building type. A building with `min_height` / `building:min_level` (a skywalk, an upper floor
+over a passage) starts that high above the ground; so do building=bridge and building=roof
+(an open shelter: a thin slab) without them. Colours are picked deterministically from the
+OSM id, so a re-import produces the same town.
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ from .nearest import NearestEdge
 LEVEL_HEIGHT = 3.0  # m
 ROOF_PITCH = math.radians(35.0)
 SINK = 0.5  # m, walls start below the lowest ground point so no gap shows on slopes
+BRIDGE_CLEARANCE = 4.5  # m under a building=bridge (skywalk) without min_height/building:min_level
+ROOF_TOP = 4.0  # m: top of a building=roof without height/building:levels (a bus fits under it)
+ROOF_CANOPY = 0.5  # m: thickness of a building=roof without min_height/building:min_level
 
 # Default number of levels by building type (Austrian town/suburb).
 DEFAULT_LEVELS = {
@@ -53,7 +58,8 @@ class BuildingSpec:
     footprint: Polygon  # tile frame (x, z)
     height: float  # m, ground to eave (flat roof: to the top)
     gabled: bool
-    levels: int = 1  # storeys below the eave (from building:levels, else estimated)
+    levels: int = 1  # storeys between min_height and the eave (from building:levels, else estimated)
+    min_height: float = 0.0  # m above the ground where the building starts (0: on the ground)
 
 
 def _num(v: str | None) -> float | None:
@@ -82,6 +88,8 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
 
     height = _num(tags.get("height"))
     levels = _num(tags.get("building:levels"))
+    explicit = height is not None or levels is not None
+    tagged_height = height is not None
     if height is not None:
         if gabled:
             # `height` includes the roof: estimate the eave height.
@@ -92,9 +100,33 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
         height = max(levels, 1) * LEVEL_HEIGHT
         if btype in ("industrial", "warehouse"):
             height = max(height, 7.0)
-    if levels is None:
+
+    # Raised buildings. building:levels counts from the ground, the levels below min_level included.
+    min_height = _num(tags.get("min_height"))
+    min_level = _num(tags.get("building:min_level"))
+    if min_height is None and min_level:
+        min_height = min_level * LEVEL_HEIGHT
+    thickness = LEVEL_HEIGHT
+    if min_height is None and btype == "roof":
+        if not explicit:
+            height = ROOF_TOP
+        min_height = max(height - ROOF_CANOPY, 0.0)
+    if btype == "roof":
+        thickness = ROOF_CANOPY
+    if min_height is None and btype == "bridge":
+        min_height = BRIDGE_CLEARANCE
+    min_height = max(min_height or 0.0, 0.0)
+    if min_height > 0 and (height <= min_height or (not tagged_height and height - min_height < thickness)):
+        height = min_height + thickness
+
+    if min_height > 0:
+        if levels is not None and min_level is not None and levels - min_level >= 1:
+            levels -= min_level
+        else:
+            levels = (height - min_height) / LEVEL_HEIGHT
+    elif levels is None:
         levels = height / LEVEL_HEIGHT
-    return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))))
+    return BuildingSpec(osm_id, footprint, height, gabled, max(1, int(round(levels))), min_height)
 
 
 BLIND_EAVE_DROP = 1.0  # m: blind walls get their eave this far below the ground (facade_uv)
@@ -262,6 +294,10 @@ def building_mesh(spec: BuildingSpec, base: float,
     if poly.geom_type != "Polygon":
         poly = max(poly.geoms, key=lambda g: g.area)
     top = base + spec.height
+    if spec.min_height > 0:
+        # Raised (skywalk, canopy): nothing below the lowest level, so no passage to cut either.
+        walls = _to_world(trimesh.creation.extrude_polygon(poly, spec.height - spec.min_height), base + spec.min_height)
+        return walls, _gable(spec, base)
     openings = _openings(poly, passages, top)
     if openings:
         shell = poly.difference(unary_union([corridor for _, _, corridor in openings]))
@@ -272,8 +308,13 @@ def building_mesh(spec: BuildingSpec, base: float,
         walls = trimesh.util.concatenate(pieces)
     else:
         walls = _to_world(trimesh.creation.extrude_polygon(poly, spec.height + SINK), base - SINK)
+    return walls, _gable(spec, base)
+
+
+def _gable(spec: BuildingSpec, base: float) -> trimesh.Trimesh | None:
+    """The pitched roof on the eave (base + spec.height), or None for a flat roof."""
     if not spec.gabled:
-        return walls, None
+        return None
     rect = np.array(spec.footprint.minimum_rotated_rectangle.exterior.coords)[:4]
     # Ridge along the long axis.
     if np.linalg.norm(rect[1] - rect[0]) < np.linalg.norm(rect[2] - rect[1]):
@@ -293,7 +334,7 @@ def building_mesh(spec: BuildingSpec, base: float,
     fc = roof.triangles_center
     flip = np.einsum("ij,ij->i", n, fc - centre) < 0
     roof.faces[flip] = roof.faces[flip][:, ::-1]
-    return walls, roof
+    return roof
 
 
 def colours(osm_id: int, gabled: bool) -> tuple[tuple, tuple]:

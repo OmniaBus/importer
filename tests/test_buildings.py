@@ -327,3 +327,57 @@ def test_shopfront_faces_with_a_road_index_are_the_same():
         assert np.array_equal(shopfront_faces(walls, NearestEdge(roads)), want)
         fronts += want.any()
     assert fronts > 3
+
+
+# --- Raised buildings (min_height / building:min_level) and open roofs ---
+
+def test_min_level_raises_the_building_off_the_ground():
+    # Way 180331832 (Linz): a glass skywalk over a road, levels 3 counted from the ground.
+    spec = building_spec(1, {"building": "bridge", "building:levels": "3", "building:min_level": "2",
+                             "roof:shape": "flat"}, SQUARE)
+    assert spec.min_height == 6.0 and spec.height == 9.0 and spec.levels == 1
+    walls, roof = building_mesh(spec, base=100.0)
+    assert roof is None
+    assert np.isclose(walls.vertices[:, 1].min(), 106.0), "nothing below the lowest level"
+    assert np.isclose(walls.vertices[:, 1].max(), 109.0)
+    assert walls.volume > 0
+    under = walls.face_normals[np.isclose(walls.triangles_center[:, 1], 106.0)]
+    assert len(under) > 0 and np.all(under[:, 1] < -0.99), "a closed underside facing down"
+
+
+def test_min_height_tag_wins_over_min_level():
+    spec = building_spec(1, {"building": "yes", "height": "7.5", "min_height": "4", "building:min_level": "2",
+                             "roof:shape": "flat"}, SQUARE)
+    assert spec.min_height == 4.0 and spec.height == 7.5
+
+
+def test_bridge_building_without_min_tags_gets_clearance():
+    spec = building_spec(1, {"building": "bridge"}, SQUARE)
+    assert spec.min_height >= 4.5 and spec.height - spec.min_height >= 2.5
+
+
+def test_min_level_without_levels_keeps_a_storey():
+    spec = building_spec(1, {"building": "yes", "building:min_level": "2", "roof:shape": "flat"}, SQUARE)
+    assert spec.min_height == 6.0 and spec.height >= 9.0 and spec.levels >= 1
+
+
+def test_open_roof_is_a_canopy_not_a_block():
+    spec = building_spec(1, {"building": "roof"}, SQUARE)
+    assert spec.min_height >= 3.5, "a bus fits under it"
+    assert 0 < spec.height - spec.min_height <= 1.0
+
+
+def test_ground_buildings_are_unchanged():
+    spec = building_spec(1, {"building": "apartments", "building:levels": "5", "roof:shape": "flat"}, SQUARE)
+    assert spec.min_height == 0.0
+    walls, _ = building_mesh(spec, base=100.0)
+    assert np.isclose(walls.vertices[:, 1].min(), 99.5), "still sunk into the ground"
+
+
+def test_courtyard_footprint_keeps_its_hole():
+    ring = Polygon([(0, 0), (40, 0), (40, 30), (0, 30)], [[(10, 10), (30, 10), (30, 20), (10, 20)]])
+    spec = building_spec(1, {"building": "office", "building:levels": "4"}, ring)
+    walls, _ = building_mesh(spec, base=0.0)
+    assert np.isclose(walls.volume, (1200 - 200) * (12.0 + 0.5), rtol=1e-6)
+    assert len(_hits(walls, [20, 5, 15], [0, 1, 0])) == 0, "open sky above the courtyard"
+
