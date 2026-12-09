@@ -83,6 +83,12 @@ same kind of directory, with no `lines`. Each tile's parts are byte-identical ho
 are split into calls: each z11 cell (8 × 8 tiles) is always decided as a whole, plus one ring of
 tiles, in its own working frame (`docs/routes.md`). Cut chunks along z11 cells.
 
+The per-tile passes (terrain carve + ground conform, ground edges, meshes and parts) run in forked
+worker processes (`parallel.py`): `OMNIABUS_JOBS=N` sets their number (default: the usable CPUs,
+at most 4; `1` = all in one process). The output is byte-identical for any number. At the end
+`build-tiles` prints the slowest stages and the peak memory (RSS of the main process and of the
+largest worker), so a CI log shows where a chunk's time went.
+
 **Railways** (`rail.py`, part `rail.bin`). OSM `railway=rail|light_rail|tram|narrow_gauge|subway|funicular`
 (not disused/abandoned/construction) become tracks, densified to 2 m, `tracks=N` as N parallel
 tracks (tied to the way's end nodes; switches and crossings are only detected on single-track ways). Every point lying on a road carriageway of the importer's own road mesh (trams in streets,

@@ -1,0 +1,52 @@
+import os
+import warnings
+
+import pytest
+
+from omniabus_importer import parallel
+
+
+def _square_with_pid(x):
+    return x * x, os.getpid()
+
+
+def test_results_in_item_order_from_fresh_workers_per_batch():
+    items = list(range(3 * 2 * parallel.TASKS_PER_WORKER + 5))  # several pools of 2 workers
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no fork-in-a-threaded-process warning escapes
+        out = list(parallel.fork_map(_square_with_pid, items, 2))
+    assert [v for v, _ in out] == [x * x for x in items]
+    pids = {pid for _, pid in out}
+    assert os.getpid() not in pids
+    # A fresh pool of 2 per batch of 2 x TASKS_PER_WORKER items: no worker outlives its batch.
+    step = 2 * parallel.TASKS_PER_WORKER
+    batch_of = {pid: {i // step for i, (_, q) in enumerate(out) if q == pid} for pid in pids}
+    assert all(len(b) == 1 for b in batch_of.values())
+    assert len(pids) > 2 * (len(items) // step)
+
+
+def test_one_job_runs_in_this_process():
+    assert {pid for _, pid in parallel.fork_map(_square_with_pid, range(5), 1)} == {os.getpid()}
+
+
+def _fail_on_three(x):
+    if x == 3:
+        raise ValueError("three")
+    return x
+
+
+def test_an_exception_in_a_worker_is_raised_here():
+    with pytest.raises(ValueError, match="three"):
+        list(parallel.fork_map(_fail_on_three, range(8), 3))
+    assert parallel._job is None
+    assert list(parallel.fork_map(_fail_on_three, [0, 1], 2)) == [0, 1]  # usable again
+
+
+def test_default_jobs(monkeypatch):
+    monkeypatch.delenv(parallel.ENV_JOBS, raising=False)
+    assert 1 <= parallel.default_jobs() <= parallel.MAX_AUTO_JOBS
+    monkeypatch.setenv(parallel.ENV_JOBS, "7")
+    assert parallel.default_jobs() == 7
+    monkeypatch.setenv(parallel.ENV_JOBS, "0")
+    with pytest.raises(ValueError):
+        parallel.default_jobs()

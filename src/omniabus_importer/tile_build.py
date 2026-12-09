@@ -2001,6 +2001,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             say(m)
         for k, v in decided.items():
             setattr(tiles[ti], k, v)
+    del tile_terrain, conform_inputs  # a dense cell's road meshes: no longer needed
 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
@@ -2181,10 +2182,17 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         boundaries = {tid: ground_seams.tile_boundary(tid, sides[tid].frame, edges) for tid in sides}
         say(f"ground: {len(edges)} tile edges, {sum(len(e) for e in edges.values())} edge points")
         del sides
+    if write is not None:
+        # The margin tiles are decided: only the written ones are meshed from here on.
+        for t in tiles:
+            if t.id not in write:
+                prepared.pop(t.id, None)
+                t.terrain = t.road_terrain = t.layer0_terrain = t.path_y = None
 
     manifest_tiles = {}
     totals = {"triangles": 0, "buildings": 0, "trees": 0, "lamps": 0, "stops": 0, "objects": 0, "bytes": 0,
               "water_areas": 0, "water_lines": 0, "decks": 0, "tunnels": 0}
+
     def write_tile(ti: int) -> tuple[list[str], dict, dict]:
         """Mesh tile `ti` and write its parts: its progress notes, manifest entry and totals (a
         forked worker sends them back to the parent; see parallel.py)."""
@@ -2383,6 +2391,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         return notes, entry, tt
 
     todo = [ti for ti, t in enumerate(tiles) if write is None or t.id in write]  # the others: margin tiles
+    say(f"tiles: meshing and writing {len(todo)}")
     for ti, (notes, entry, tt) in zip(todo, parallel.fork_map(write_tile, todo, cfg.jobs)):
         for m in notes:
             say(m)
