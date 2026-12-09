@@ -59,8 +59,8 @@ from shapely.geometry import LineString, Polygon, box
 
 from . import __version__, heightfield, objects, parallel, rail
 from . import structures
-from .buildings import (SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours, facade_uv, is_passage,
-                        is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
+from .buildings import (LEVEL_HEIGHT, SHOP_BUILDING_TYPES, PassageZone, building_mesh, building_spec, colours,
+                        facade_uv, is_passage, is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
                         passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
 from .furniture import collect as collect_furniture, place_furniture
@@ -798,8 +798,12 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
     def outlines():
         """(key, osm id, tags, polygon) of every building outline: closed ways, then multipolygon
         relations (one per outer ring). Key: ("w" | "r", id), unique across both."""
+        inherited: dict[int, dict] = {}  # relation id: tags of its outer ways tagged as buildings
         for w in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations():
-            if not w.is_way() or "building" not in w.tags or not w.is_closed() or w.id in relation_outers:
+            if not w.is_way() or "building" not in w.tags or not w.is_closed():
+                continue
+            if w.id in relation_outers:
+                inherited.setdefault(relation_outers[w.id], {}).update(dict(w.tags))
                 continue
             coords = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if len(coords) < 4:
@@ -807,7 +811,8 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             poly = Polygon(xz(coords))
             if poly.is_valid:
                 yield ("w", w.id), w.id, w.tags, poly
-        for rid, (tags, rings) in relations.items():
+        for rid, (rel_tags, rings) in relations.items():
+            tags = {**inherited.get(rid, {}), **rel_tags}  # the relation's own tags win
             for outer, inners in rings:
                 poly = Polygon(xz(outer), [xz(h) for h in inners])
                 for part in ([poly] if poly.is_valid else _polygon_parts(poly.buffer(0))):
@@ -873,7 +878,8 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 fronts = shopfront_faces(part, roads, poly.boundary if through else None)
                 vc[part.faces[fronts].ravel(), 3] = 0.0
                 n_shopfronts += int(fronts.any())
-            blind = np.zeros(len(part.vertices), bool)
+            # A slab thinner than a storey (an open roof) has no facade: no windows, plinth or cornice.
+            blind = np.full(len(part.vertices), raised and spec.height - spec.min_height < LEVEL_HEIGHT)
             if through and not is_roof:
                 blind[part.faces[passage_wall_faces(part, poly.boundary)].ravel()] = True
             if near:
@@ -891,10 +897,11 @@ def _polygon_parts(g) -> list[Polygon]:
     return [p for p in ([g] if g.geom_type == "Polygon" else getattr(g, "geoms", [])) if p.geom_type == "Polygon"]
 
 
-def _building_relations(pbf: str) -> tuple[dict[int, tuple[dict, list]], set[int]]:
+def _building_relations(pbf: str) -> tuple[dict[int, tuple[dict, list]], dict[int, int]]:
     """Buildings mapped as multipolygon relations: {relation id: (tags, [(outer ring, [inner
-    rings])])} with rings as lon/lat lists, and the ids of their outer ways (a way tagged as a
-    building itself is built by its relation instead, so it is not built twice)."""
+    rings])])} with rings as lon/lat lists, and {outer way id: relation id} (a way tagged as a
+    building itself is built by its relation instead, so it is not built twice; the relation
+    takes the tags it lacks from it)."""
     keys = osmium.filter.KeyFilter("building")
     found: dict[int, tuple[dict, list]] = {}
     for a in osmium.FileProcessor(pbf).with_areas(keys).with_filter(osmium.filter.EntityFilter(osmium.osm.AREA)):
@@ -910,11 +917,11 @@ def _building_relations(pbf: str) -> tuple[dict[int, tuple[dict, list]], set[int
             rings.append((coords, holes))
         if rings:
             found[a.orig_id()] = (dict(a.tags), rings)
-    outer_ways: set[int] = set()
+    outer_ways: dict[int, int] = {}
     if found:
         for r in osmium.FileProcessor(pbf, osmium.osm.RELATION):
             if r.id in found:
-                outer_ways |= {m.ref for m in r.members if m.type == "w" and m.role in ("outer", "")}
+                outer_ways.update({m.ref: r.id for m in r.members if m.type == "w" and m.role in ("outer", "")})
     return found, outer_ways
 
 

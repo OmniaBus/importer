@@ -88,7 +88,6 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
 
     height = _num(tags.get("height"))
     levels = _num(tags.get("building:levels"))
-    explicit = height is not None or levels is not None
     tagged_height = height is not None
     if height is not None:
         if gabled:
@@ -108,8 +107,8 @@ def building_spec(osm_id: int, tags, footprint: Polygon) -> BuildingSpec | None:
         min_height = min_level * LEVEL_HEIGHT
     thickness = LEVEL_HEIGHT
     if min_height is None and btype == "roof":
-        if not explicit:
-            height = ROOF_TOP
+        if not tagged_height:  # building:levels=1 alone (3 m) would still hit a bus
+            height = max(height, ROOF_TOP)
         min_height = max(height - ROOF_CANOPY, 0.0)
     if btype == "roof":
         thickness = ROOF_CANOPY

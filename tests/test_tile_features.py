@@ -498,3 +498,31 @@ def test_skywalk_over_the_road_can_be_driven_under(osm, tmp_path, flat_dem):
 def _hits_down(mesh, x, z, ground):
     from test_buildings import _hits
     return _hits(mesh, [x, ground + 60.0, z], [0, -1, 0])
+
+
+def test_multipolygon_inherits_the_tags_its_tagged_outer_way_adds(osm, tmp_path, flat_dem):
+    # Way 1547745216 (hospital, building:levels=2) is the outer of r15054447, which has no levels.
+    def extra(b):
+        b.way(150, _ring(b, 300, ((-80, 20), (-40, 20), (-40, 50), (-80, 50))), building="yes",
+              **{"building:levels": "6", "roof:shape": "flat"})
+        b.way(151, _ring(b, 310, ((-70, 30), (-50, 30), (-50, 40), (-70, 40))))
+        b.relation(900, [("w", 150, "outer"), ("w", 151, "inner")], type="multipolygon", building="hospital")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    walls = _building_mesh_in_town_frame(view)
+    g = view.height(-75, -35)
+    assert abs(60.0 - _hits_down(walls, -75, -35, g)[0] - 18.0) < 0.3, "6 levels from the way"
+
+
+def test_canopy_over_a_tree_and_a_shop_is_no_ground_building(osm, tmp_path, flat_dem):
+    # The town's tree stands at x 100, north -6 (z 6). A petrol station roof over it.
+    def extra(b):
+        b.way(156, _ring(b, 350, ((92, -14), (108, -14), (108, -3), (92, -3))), building="roof",
+              amenity="fuel")
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, extra)
+    assert stats["buildings"] == 2 and stats["shop_buildings"] == 0, "no shop fronts on a roof"
+    trees = view.trees()
+    assert np.any(np.hypot(trees[:, 0] - 100, trees[:, 2] - 6) < 1.0), "the tree is not pushed out from under it"
+    centres = _blind_wall_centres(view)
+    assert np.any((np.abs(centres[:, 0] - 100) < 9) & (np.abs(centres[:, 2] - 8.5) < 6)), "the slab's edge is blind"

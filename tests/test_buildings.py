@@ -381,3 +381,10 @@ def test_courtyard_footprint_keeps_its_hole():
     assert np.isclose(walls.volume, (1200 - 200) * (12.0 + 0.5), rtol=1e-6)
     assert len(_hits(walls, [20, 5, 15], [0, 1, 0])) == 0, "open sky above the courtyard"
 
+
+
+def test_open_roof_with_one_level_still_clears_a_bus():
+    spec = building_spec(1, {"building": "roof", "building:levels": "1"}, SQUARE)
+    assert spec.min_height >= 3.5 and 0 < spec.height - spec.min_height <= 1.0
+    spec = building_spec(2, {"building": "roof", "height": "3"}, SQUARE)
+    assert spec.height == 3.0, "a mapped height is kept"
