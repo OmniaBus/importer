@@ -2187,6 +2187,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         for t in tiles:
             if t.id not in write:
                 prepared.pop(t.id, None)
+                t.stats.pop("terrain", None)
                 t.terrain = t.road_terrain = t.layer0_terrain = t.path_y = None
 
     manifest_tiles = {}

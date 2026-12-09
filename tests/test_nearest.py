@@ -54,3 +54,13 @@ def test_nearest_xy_is_the_far_end_of_the_shortest_line(seed):
     want = shapely.get_coordinates(shapely.shortest_line(pts, roads)).reshape(-1, 2, 2)[:, 1]
     assert np.array_equal(NearestEdge(roads).nearest_xy(pts), want)
     assert NearestEdge(roads).nearest_xy(pts[:0]).shape == (0, 2)
+
+
+def test_works_without_other_modules_importing_shapely_ops():
+    import subprocess
+    import sys
+    code = ("import shapely; from shapely.geometry import LineString, Point; "
+            "from omniabus_importer.nearest import NearestEdge; "
+            "print(NearestEdge(LineString([(0, 0), (10, 0)])).nearest(Point(3, 4)))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "POINT (3 0)"

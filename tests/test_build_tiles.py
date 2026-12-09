@@ -255,6 +255,9 @@ def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch, capsys):
     assert main(["build-tiles", "--pbf", transit_town, "--dem", flat_dem, "--geoid-constant", "48",
                  "--out", "unused", "--tile", str(t)]) == 2
     assert f"error: {parallel.ENV_JOBS} must be a whole number" in capsys.readouterr().err
+    assert main(["build-region", "--pbf", transit_town, "--dem", flat_dem, "--geoid-constant", "48",
+                 "--out", "unused", "--id", "x", "--ref", "99"]) == 2
+    assert f"error: {parallel.ENV_JOBS} must be a whole number" in capsys.readouterr().err
 
 
 def test_cli_build_tiles_reports_stage_times_and_peak_memory(transit_town, flat_dem, tmp_path, capsys, monkeypatch):

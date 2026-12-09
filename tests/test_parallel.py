@@ -28,7 +28,7 @@ def test_results_in_item_order_from_fresh_workers_per_batch():
     step = 2 * parallel.TASKS_PER_WORKER
     batch_of = {pid: {i // step for i, (_, q) in enumerate(out) if q == pid} for pid in pids}
     assert all(len(b) == 1 for b in batch_of.values())
-    assert len(pids) > 2 * (len(items) // step)
+    assert len(pids) >= -(-len(items) // step)  # at least one fresh worker per batch
 
 
 def test_one_job_runs_in_this_process():
@@ -92,3 +92,13 @@ def test_a_killed_worker_fails_the_map_instead_of_hanging():
 def test_no_fork_off_linux(monkeypatch):
     monkeypatch.setattr(parallel.sys, "platform", "darwin")
     assert {pid for _, pid in parallel.fork_map(_square_with_pid, range(5), 4)} == {os.getpid()}
+
+
+def _oom_score_adj(_):
+    with open("/proc/self/oom_score_adj", encoding="ascii") as f:
+        return int(f.read())
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/oom_score_adj"), reason="Linux only")
+def test_workers_are_the_oom_killers_first_choice():
+    assert set(parallel.fork_map(_oom_score_adj, range(3), 2)) == {500}

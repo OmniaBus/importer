@@ -81,7 +81,7 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
     except DemCoverageError as e:
         print(f"error: {e} (see --min-dem-coverage)", file=sys.stderr)
         return 2
-    except (HeightRangeError, RegionError) as e:
+    except (HeightRangeError, RegionError, JobsError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"region {args.id} ({len(tiles)} tiles) -> {args.out}: {stats}")

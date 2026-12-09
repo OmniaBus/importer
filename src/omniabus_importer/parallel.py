@@ -98,6 +98,17 @@ def workers_for(jobs: int, items: int) -> int:
     return n
 
 
+def _worker_init() -> None:
+    """Make a worker the out-of-memory killer's first choice: the main process holds the decided
+    region (far larger), but killing a worker fails the build at once (BrokenProcessPool), with a
+    clear error, while killing the main process would leave nothing to report it."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as f:
+            f.write("500")
+    except OSError:
+        pass  # not Linux, or not allowed: only the choice of victim changes
+
+
 def _call(item):
     return _job(item)
 
@@ -142,7 +153,7 @@ def fork_map(fn: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]
 def _pool_imap(items: list, workers: int) -> Iterator:
     """A process pool (not multiprocessing.Pool: when a worker dies, e.g. killed for memory,
     BrokenProcessPool is raised here instead of the lost item being waited for forever)."""
-    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"), initializer=_worker_init)
     try:
         with warnings.catch_warnings():
             # Python warns about fork() in a process with threads (BLAS, GDAL pools); the workers
