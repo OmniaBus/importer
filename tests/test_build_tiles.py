@@ -240,7 +240,7 @@ def test_tiles_do_not_depend_on_the_worker_count(transit_town, flat_dem, tmp_pat
     assert sorted(p.relative_to(tmp_path / "j3") for p in (tmp_path / "j3").rglob("*") if p.is_file()) == list(files)
 
 
-def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch):
+def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch, capsys):
     from omniabus_importer import parallel
     from omniabus_importer.tile_build import RegionError
     with pytest.raises(RegionError, match="jobs"):
@@ -250,6 +250,11 @@ def test_jobs_must_be_positive(transit_town, flat_dem, monkeypatch):
     monkeypatch.setenv(parallel.ENV_JOBS, "zero")
     with pytest.raises(ValueError, match=parallel.ENV_JOBS):
         parallel.default_jobs()
+    # The CLI reports it as an error, not a traceback.
+    t = tiles_covering(BOX, Z)[0]
+    assert main(["build-tiles", "--pbf", transit_town, "--dem", flat_dem, "--geoid-constant", "48",
+                 "--out", "unused", "--tile", str(t)]) == 2
+    assert f"error: {parallel.ENV_JOBS} must be a whole number" in capsys.readouterr().err
 
 
 def test_cli_build_tiles_reports_stage_times_and_peak_memory(transit_town, flat_dem, tmp_path, capsys, monkeypatch):

@@ -72,6 +72,11 @@ def test_walls_index_gives_the_same_wall_points_as_the_whole_union():
         assert _closest(walls.intersection(ray), p) == want, (x, z, a)
         hits += want is not None
     assert hits > 300
-    lamps_union, _ = suspended_along(np.array([[0.0, 5.0], [600.0, 5.0]]), 2.9, union, LINZ.lighting)
-    lamps_walls, _ = suspended_along(np.array([[0.0, 5.0], [600.0, 5.0]]), 2.9, walls, LINZ.lighting)
-    assert lamps_union == lamps_walls
+
+    class WholeUnion(Walls):  # the reference: every ray against the union of all houses
+        def intersection(self, ray):
+            return ray.intersection(union)
+    street = np.array([[0.0, 5.0], [600.0, 5.0], [600.0, 300.0]])
+    lamps_walls, rejected = suspended_along(street, 2.9, walls, LINZ.lighting)
+    assert lamps_walls and rejected
+    assert (lamps_walls, rejected) == suspended_along(street, 2.9, WholeUnion(union), LINZ.lighting)

@@ -12,7 +12,9 @@ from __future__ import annotations
 import gc
 import multiprocessing
 import os
+import sys
 import warnings
+from concurrent.futures import ProcessPoolExecutor
 from collections.abc import Callable, Iterable, Iterator
 from typing import TypeVar
 
@@ -28,6 +30,10 @@ TASKS_PER_WORKER = 6  # items per worker and pool (see fork_map)
 WORKER_MEMORY = 3 << 29  # 1.5 GiB
 MEMORY_RESERVE = 1 << 30
 
+class JobsError(ValueError):
+    """An invalid OMNIABUS_JOBS."""
+
+
 _job: Callable | None = None  # the function of the running fork_map (inherited by the forked workers)
 
 
@@ -39,9 +45,9 @@ def default_jobs() -> int:
         try:
             n = int(env)
         except ValueError:
-            raise ValueError(f"{ENV_JOBS} must be a whole number, got {env!r}") from None
+            raise JobsError(f"{ENV_JOBS} must be a whole number, got {env!r}") from None
         if n < 1:
-            raise ValueError(f"{ENV_JOBS} must be at least 1, got {n}")
+            raise JobsError(f"{ENV_JOBS} must be at least 1, got {n}")
         return n
     try:
         cpus = len(os.sched_getaffinity(0))
@@ -71,7 +77,12 @@ def available_memory() -> int | None:
                 limit = f.read().strip()
             if limit != "max":
                 with open(f"{base}/memory.current", encoding="ascii") as f:
-                    room = int(limit) - int(f.read().strip())
+                    used = int(f.read().strip())
+                # The cgroup's usage counts its page cache (the DEM and extract just read); the
+                # inactive part of it is given back before anything is killed.
+                with open(f"{base}/memory.stat", encoding="ascii") as f:
+                    cache = next((int(line.split()[1]) for line in f if line.startswith("inactive_file ")), 0)
+                room = int(limit) - used + cache
                 free = room if free is None else min(free, room)
     except (OSError, ValueError):
         pass
@@ -97,7 +108,8 @@ def fork_map(fn: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]
     makes to objects of the parent stay in the worker). An exception in a call is raised here."""
     global _job
     items = list(items)
-    if jobs <= 1 or len(items) <= 1 or "fork" not in multiprocessing.get_all_start_methods():
+    # Fork only on Linux: on macOS system libraries (Accelerate, libdispatch) are not fork-safe.
+    if jobs <= 1 or len(items) <= 1 or not sys.platform.startswith("linux"):
         for it in items:
             yield fn(it)
         return
@@ -128,14 +140,16 @@ def fork_map(fn: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]
 
 
 def _pool_imap(items: list, workers: int) -> Iterator:
-    with warnings.catch_warnings():
-        # Python warns about fork() in a process with threads (BLAS, GDAL pools); the workers
-        # only compute on in-memory arrays and geometries, they never use those threads' locks.
-        warnings.filterwarnings("ignore", message=r".*use of fork\(\) may lead to deadlocks", category=DeprecationWarning)
-        pool = multiprocessing.get_context("fork").Pool(workers)
+    """A process pool (not multiprocessing.Pool: when a worker dies, e.g. killed for memory,
+    BrokenProcessPool is raised here instead of the lost item being waited for forever)."""
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
     try:
-        yield from pool.imap(_call, items, chunksize=1)
-        pool.close()
+        with warnings.catch_warnings():
+            # Python warns about fork() in a process with threads (BLAS, GDAL pools); the workers
+            # only compute on in-memory arrays and geometries, they never use those threads' locks.
+            # (With fork the workers are all started on the first submit, from this thread.)
+            warnings.filterwarnings("ignore", message=r".*use of fork\(\) may lead to deadlocks", category=DeprecationWarning)
+            results = pool.map(_call, items)
+        yield from results
     finally:
-        pool.terminate()
-        pool.join()
+        pool.shutdown(wait=True, cancel_futures=True)

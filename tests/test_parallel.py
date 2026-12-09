@@ -74,3 +74,21 @@ def test_available_memory_reads_meminfo(monkeypatch):
     monkeypatch.undo()
     free = parallel.available_memory()
     assert free is None or free > 0
+
+
+def _killed_on_two(x):
+    if x == 2:
+        os.kill(os.getpid(), 9)  # as the kernel's OOM killer would
+    return x
+
+
+def test_a_killed_worker_fails_the_map_instead_of_hanging():
+    from concurrent.futures.process import BrokenProcessPool
+    with pytest.raises(BrokenProcessPool):
+        list(parallel.fork_map(_killed_on_two, range(6), 2))
+    assert parallel._job is None
+
+
+def test_no_fork_off_linux(monkeypatch):
+    monkeypatch.setattr(parallel.sys, "platform", "darwin")
+    assert {pid for _, pid in parallel.fork_map(_square_with_pid, range(5), 4)} == {os.getpid()}
