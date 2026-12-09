@@ -224,9 +224,11 @@ def test_a_street_tram_lies_at_the_buses_height(transit_town, flat_dem, tmp_path
     assert checked >= 3
 
 
-def test_tiles_do_not_depend_on_the_worker_count(transit_town, flat_dem, tmp_path):
+def test_tiles_do_not_depend_on_the_worker_count(transit_town, flat_dem, tmp_path, monkeypatch):
     """The per-tile passes run in forked workers (parallel.py): every file is byte-identical to a
     build in a single process."""
+    from omniabus_importer import parallel
+    monkeypatch.setattr(parallel, "available_memory", lambda: None)  # 3 workers whatever is free here
     tiles = tiles_covering(BOX, Z)
     for jobs in (1, 3):
         build_tiles(RegionConfig("x", transit_town, flat_dem, tiles, geoid=48.0, samples=33, jobs=jobs),

@@ -133,7 +133,7 @@ class _StageTimer:
     def report(self, jobs: int) -> None:
         self("done")
         top = sorted(self.times.items(), key=lambda kv: -kv[1])[:8]
-        print(f"build-tiles: {time.monotonic() - self.start:.0f} s with {jobs} worker(s); slowest stages: " +
+        print(f"build-tiles: {time.monotonic() - self.start:.0f} s with up to {jobs} worker(s); slowest stages: " +
               ", ".join(f"{k} {v:.0f} s" for k, v in top), file=sys.stderr)
         if resource is not None:  # ru_maxrss is in KiB on Linux
             # Of the main process only: a forked worker's RSS also counts the pages it shares with it.

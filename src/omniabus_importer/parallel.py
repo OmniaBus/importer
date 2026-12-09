@@ -22,6 +22,11 @@ R = TypeVar("R")
 MAX_AUTO_JOBS = 4  # a standard GitHub runner (4 vCPU, 16 GB): more workers only cost memory there
 ENV_JOBS = "OMNIABUS_JOBS"
 TASKS_PER_WORKER = 6  # items per worker and pool (see fork_map)
+# A pool gets no more workers than the memory available when it is forked allows: each may add up
+# to WORKER_MEMORY of its own (a dense cell's tile peaks at ~1.4 GB), and MEMORY_RESERVE stays free.
+# With room for one worker only, the batch runs in this process.
+WORKER_MEMORY = 3 << 29  # 1.5 GiB
+MEMORY_RESERVE = 1 << 30
 
 _job: Callable | None = None  # the function of the running fork_map (inherited by the forked workers)
 
@@ -43,6 +48,27 @@ def default_jobs() -> int:
     except AttributeError:  # not on Linux
         cpus = os.cpu_count() or 1
     return max(1, min(cpus, MAX_AUTO_JOBS))
+
+
+def available_memory() -> int | None:
+    """Bytes of memory the system can give without swapping (MemAvailable), None if unknown."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def workers_for(jobs: int, items: int) -> int:
+    """Workers for a pool of `items` items: at most `jobs`, and as many as the memory allows."""
+    n = min(jobs, items)
+    free = available_memory()
+    if free is not None:
+        n = min(n, max(1, (free - MEMORY_RESERVE) // WORKER_MEMORY))
+    return n
 
 
 def _call(item):
@@ -73,18 +99,24 @@ def fork_map(fn: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]
         # cell. (Pool(maxtasksperchild) would refork from its handler thread instead.)
         step = jobs * TASKS_PER_WORKER
         for b in range(0, len(items), step):
-            yield from _pool_imap(items[b:b + step], jobs)
+            batch = items[b:b + step]
+            n = workers_for(jobs, len(batch))
+            if n > 1:
+                yield from _pool_imap(batch, n)
+            else:
+                for it in batch:
+                    yield fn(it)
     finally:
         _job = None
         gc.unfreeze()
 
 
-def _pool_imap(items: list, jobs: int) -> Iterator:
+def _pool_imap(items: list, workers: int) -> Iterator:
     with warnings.catch_warnings():
         # Python warns about fork() in a process with threads (BLAS, GDAL pools); the workers
         # only compute on in-memory arrays and geometries, they never use those threads' locks.
         warnings.filterwarnings("ignore", message=r".*use of fork\(\) may lead to deadlocks", category=DeprecationWarning)
-        pool = multiprocessing.get_context("fork").Pool(min(jobs, len(items)))
+        pool = multiprocessing.get_context("fork").Pool(workers)
     try:
         yield from pool.imap(_call, items, chunksize=1)
         pool.close()

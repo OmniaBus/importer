@@ -10,6 +10,12 @@ def _square_with_pid(x):
     return x * x, os.getpid()
 
 
+@pytest.fixture(autouse=True)
+def _memory_unknown(monkeypatch):
+    """Pools of the full size whatever the test machine has free (one test sets it)."""
+    monkeypatch.setattr(parallel, "available_memory", lambda: None)
+
+
 def test_results_in_item_order_from_fresh_workers_per_batch():
     items = list(range(3 * 2 * parallel.TASKS_PER_WORKER + 5))  # several pools of 2 workers
     with warnings.catch_warnings():
@@ -50,3 +56,21 @@ def test_default_jobs(monkeypatch):
     monkeypatch.setenv(parallel.ENV_JOBS, "0")
     with pytest.raises(ValueError):
         parallel.default_jobs()
+
+
+def test_workers_are_limited_by_the_available_memory(monkeypatch):
+    monkeypatch.setattr(parallel, "available_memory", lambda: parallel.MEMORY_RESERVE + 2 * parallel.WORKER_MEMORY + 5)
+    assert parallel.workers_for(4, 100) == 2
+    assert parallel.workers_for(4, 1) == 1
+    monkeypatch.setattr(parallel, "available_memory", lambda: None)
+    assert parallel.workers_for(4, 100) == 4
+    # Room for one worker only: the batch runs in this process.
+    monkeypatch.setattr(parallel, "available_memory", lambda: parallel.MEMORY_RESERVE)
+    assert parallel.workers_for(4, 100) == 1
+    assert {pid for _, pid in parallel.fork_map(_square_with_pid, range(5), 4)} == {os.getpid()}
+
+
+def test_available_memory_reads_meminfo(monkeypatch):
+    monkeypatch.undo()
+    free = parallel.available_memory()
+    assert free is None or free > 0
