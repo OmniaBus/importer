@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 
 # Spacing (m) by road class; roads with lit=no or unlisted classes get no generated lamps.
 LAMP_SPACING = {"primary": 30.0, "secondary": 30.0, "tertiary": 32.0, "primary_link": 30.0,
@@ -82,13 +83,33 @@ def drop_near_mapped(generated: list[Lamp], mapped: list[Lamp]) -> list[Lamp]:
     return keep
 
 
+class Walls:
+    """The building footprints (one shapely geometry, e.g. their union) with an index of its parts:
+    a wall ray is intersected with the parts near it only. On the footprints of a dense build cell
+    (tens of thousands) intersecting every ray with all of them took most of a build. The parts
+    near a ray are all the parts it meets, so the intersection has the same points."""
+
+    def __init__(self, footprints):
+        self.parts = shapely.get_parts(footprints)
+        self.tree = shapely.STRtree(self.parts)
+
+    def intersection(self, ray):
+        near = np.sort(self.tree.query(ray, predicate="intersects"))
+        if not len(near):
+            return shapely.LineString()
+        return ray.intersection(shapely.multipolygons(self.parts[near]) if len(near) > 1 else self.parts[near[0]])
+
+
 def suspended_along(line: np.ndarray, half_width: float, buildings, style) -> tuple[list[Lamp], list[float]]:
     """Cable-suspended lamps over the road centre where house walls are close on both sides.
 
-    `buildings`: shapely geometry of all footprints (or None). Returns (lamps, distances of
-    stretches that did NOT qualify, so masts can be used there instead).
+    `buildings`: `Walls`, or a shapely geometry of all footprints, or None. Returns (lamps,
+    distances of stretches that did NOT qualify, so masts can be used there instead).
     """
     from shapely.geometry import LineString
+
+    if buildings is not None and not isinstance(buildings, Walls):
+        buildings = Walls(buildings)
 
     spacing = style.suspended_spacing
     reach = half_width + style.suspended_max_wall_distance
@@ -106,7 +127,7 @@ def suspended_along(line: np.ndarray, half_width: float, buildings, style) -> tu
             ray = LineString([p + right * side * half_width, p + right * side * reach])
             hit = None
             if buildings is not None:
-                inter = ray.intersection(buildings)
+                inter = buildings.intersection(ray)
                 if not inter.is_empty:
                     pts = np.array([c for g in getattr(inter, "geoms", [inter]) for c in g.coords])
                     k = int(np.argmin(np.linalg.norm(pts - p, axis=1)))

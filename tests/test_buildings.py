@@ -1,4 +1,5 @@
 import numpy as np
+import shapely
 from shapely.geometry import Polygon
 
 from shapely.geometry import LineString
@@ -6,6 +7,7 @@ from shapely.geometry import LineString
 from omniabus_importer.buildings import (Passage, building_mesh, building_spec, colours, facade_uv, is_passage,
                                         is_shop_poi, neighbour_passage_faces, passage_clearance, passage_for_way,
                                         passage_wall_faces, passage_zones, shopfront_faces, split_footprint)
+from omniabus_importer.nearest import NearestEdge
 
 SQUARE = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
 
@@ -311,3 +313,17 @@ def test_split_footprint_adds_vertices_next_to_the_cut_corners():
     assert added == {(0.0, 12.2), (20.0, 12.2)}
     far = Polygon([(-8, 30), (28, 30), (28, 40), (-8, 40)])
     assert list(split_footprint(far, zones).exterior.coords) == list(far.exterior.coords)
+
+
+def test_shopfront_faces_with_a_road_index_are_the_same():
+    rng = np.random.default_rng(5)
+    roads = shapely.union_all([LineString(rng.random((4, 2)) * 120 - 60) for _ in range(12)])
+    fronts = 0
+    for k in range(20):
+        x, z = rng.random(2) * 80 - 40
+        spec = building_spec(k, {"building": "retail"}, Polygon([(x, z), (x + 12, z), (x + 12, z + 9), (x, z + 9)]))
+        walls, _ = building_mesh(spec, base=300.0)
+        want = shopfront_faces(walls, roads)
+        assert np.array_equal(shopfront_faces(walls, NearestEdge(roads)), want)
+        fronts += want.any()
+    assert fronts > 3

@@ -18,6 +18,8 @@ import trimesh
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
+from .nearest import NearestEdge
+
 LEVEL_HEIGHT = 3.0  # m
 ROOF_PITCH = math.radians(35.0)
 SINK = 0.5  # m, walls start below the lowest ground point so no gap shows on slopes
@@ -401,8 +403,9 @@ def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
 
     A vertical face counts when the nearest road is within SHOPFRONT_ROAD_DISTANCE and lies
     in front of it (outward normal pointing towards the road). `roads`: shapely geometry of
-    road centre lines in the tile frame (x, z). `outline` (the footprint's boundary): when given,
-    only faces on it count, so the side walls of a passage are no shop fronts.
+    road centre lines in the tile frame (x, z), or a `NearestEdge` of it (the same mask, faster).
+    `outline` (the footprint's boundary): when given, only faces on it count, so the side walls of
+    a passage are no shop fronts.
     """
     normals = walls.face_normals
     vertical = np.abs(normals[:, 1]) < 0.3
@@ -411,10 +414,13 @@ def shopfront_faces(walls: trimesh.Trimesh, roads, outline=None) -> np.ndarray:
         return mask
     centres = walls.triangles_center
     idx = np.nonzero(vertical)[0]
-    pts = shapely.points(centres[idx][:, [0, 2]])
-    nearest = shapely.shortest_line(pts, roads)
-    coords = shapely.get_coordinates(nearest).reshape(-1, 2, 2)
-    d = coords[:, 1] - coords[:, 0]
+    xz = centres[idx][:, [0, 2]]
+    pts = shapely.points(xz)
+    if isinstance(roads, NearestEdge):
+        d = roads.nearest_xy(pts) - xz
+    else:
+        coords = shapely.get_coordinates(shapely.shortest_line(pts, roads)).reshape(-1, 2, 2)
+        d = coords[:, 1] - coords[:, 0]
     dist = np.linalg.norm(d, axis=1)
     toward = np.einsum("ij,ij->i", normals[idx][:, [0, 2]], d / np.maximum(dist[:, None], 1e-9))
     mask[idx] = (dist < SHOPFRONT_ROAD_DISTANCE) & (toward > 0.4)
