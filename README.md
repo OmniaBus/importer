@@ -85,8 +85,8 @@ tiles, in its own working frame (`docs/routes.md`). Cut chunks along z11 cells.
 
 The per-tile passes (terrain carve + ground conform, ground edges, meshes and parts) run in forked
 worker processes (`parallel.py`): `OMNIABUS_JOBS=N` sets their number (default: the usable CPUs,
-at most 4; `1` = all in one process), fewer when the free memory (MemAvailable) has no room for
-1.5 GiB per worker. The output is byte-identical for any number. At the end `build-tiles` prints
+at most 4; `1` = all in one process), fewer when the free memory (MemAvailable, and the room left under
+the process's cgroup v2 limit in a container) has no room for 1.5 GiB per worker. The output is byte-identical for any number. At the end `build-tiles` prints
 the slowest stages and the peak RSS of the main process, so a CI log shows where a chunk's time
 and memory went.
 
