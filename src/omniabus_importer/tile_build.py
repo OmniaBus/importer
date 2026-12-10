@@ -1862,6 +1862,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         else:
             path_ways.append((xz, pw, tags.get("footway") == "sidewalk", False))
 
+    # A short covered=yes stretch (under a building, a skywalk) is an ordinary ground road.
+    short = structures.short_covered([(nw.way_id, nw.nodes, nw.xz, structure_tags[nw.way_id])
+                                      for nw, _ in drivable if nw.covered])
+    for nw, _ in drivable:
+        if nw.way_id in short:
+            nw.covered = False
+            nw.clearance = structures.road_clearance(structure_tags.pop(nw.way_id))
     say("bridges and tunnels: rail, waterways, outlines")
     extras = structures.scan_osm(cfg.pbf, to_w, region_box)
     over = _ground_or_water(surf, water)

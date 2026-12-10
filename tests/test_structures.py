@@ -1599,3 +1599,12 @@ def test_junction_caps_inside_tubes_are_elevated_and_bridges_get_none():
     carriageway, elevated = _MeshBucket(), set()
     _add_junction_caps(profiles, {2, 5, 8}, carriageway, elevated)
     assert len(carriageway.parts) == 2 and elevated == {0}
+
+
+def test_short_covered_systems_are_ground_roads_unless_named():
+    a = (1, [1, 2], np.array([[0.0, 0.0], [20.0, 0.0]]), {"highway": "primary", "covered": "yes"})
+    b = (2, [2, 3], np.array([[20.0, 0.0], [40.0, 0.0]]), {"highway": "primary", "covered": "yes"})
+    far = (3, [7, 8], np.array([[0.0, 90.0], [30.0, 90.0]]), {"highway": "primary", "covered": "yes",
+                                                           "tunnel:name": "Kurz"})
+    long_ = (4, [4, 5], np.array([[0.0, 50.0], [80.0, 50.0]]), {"highway": "primary", "covered": "yes"})
+    assert st.short_covered([a, b, far, long_]) == {1, 2}

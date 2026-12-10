@@ -314,3 +314,28 @@ def test_a_covered_road_split_into_two_ways_keeps_the_ground_over_their_join(osm
     floor = min(float(t["view"][:, 1].min()) for t in tunnels if t["osm_id"] in (301, 304))
     for x in (-3.0, 0.0, 3.0):
         assert view.height(x, 240.0) >= floor + st.TUBE_HEIGHT[st.ROAD]
+
+
+def test_a_short_covered_stretch_is_an_ordinary_ground_road(osm, tmp_path, flat_dem):
+    """covered=yes for 30 m on a main road (under a skywalk): no box, no fill, a ground road like
+    its neighbours (carved, its surface on the ground)."""
+    make_town(osm)
+    for nid, dx in ((300, -120), (301, -15), (302, 15), (303, 120)):
+        osm.node(nid, dx, -240)
+    osm.way(300, [300, 301], highway="primary")
+    osm.way(301, [301, 302], highway="primary", covered="yes")
+    osm.way(302, [302, 303], highway="primary")
+    osm.node(310, 0, -300)
+    osm.node(311, 0, -180)
+    osm.way(310, [310, 311], highway="residential")  # crosses over it, not joined (no box to climb onto)
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, flat_dem, out, samples=129)
+    view, _, tunnels, holes = _structures(out)
+    assert not [t for t in tunnels if t["osm_id"] == 301]
+    rv = view.vertices("roads")
+    near = rv[(np.abs(rv[:, 0]) < 6.0) & (np.abs(rv[:, 2] - 240.0) < 6.0)]
+    assert len(near) and near[:, 1].max() < view.height(-60.0, 240.0) + 1.0, "the crossing street is not lifted"
+    assert 301 in view.roads()
+    ground = view.height(0.0, 240.0)
+    assert ground == pytest.approx(view.height(-60.0, 240.0), abs=0.6)  # no cover mound

@@ -216,6 +216,32 @@ def tunnel_kind(tags) -> str | None:
     return None
 
 
+def short_covered(ways: Sequence[tuple[int, Sequence[int], np.ndarray, dict]]) -> set[int]:
+    """Covered roads (tunnel_kind 'covered') of systems (joined at nodes) shorter than
+    COVERED_MIN_LENGTH with no tunnel:name or tunnel=covered: a covered=yes stretch under a
+    building or a skywalk. They are ordinary ground roads (no box). ways: (id, nodes, points, tags)."""
+    parent = {w[0]: w[0] for w in ways}
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+    by_node: dict[int, int] = {}
+    for wid, nodes, _, _ in ways:
+        for n in nodes:
+            if n in by_node:
+                parent[root(wid)] = root(by_node[n])
+            by_node[n] = wid
+    length: dict[int, float] = {}
+    named: dict[int, bool] = {}
+    for wid, _, pts, tags in ways:
+        r = root(wid)
+        length[r] = length.get(r, 0.0) + float(arclength(np.asarray(pts, float))[-1])
+        named[r] = named.get(r, False) or bool(tags.get("tunnel:name")) or tags.get("tunnel") == "covered"
+    return {wid for wid, *_ in ways if length[root(wid)] < COVERED_MIN_LENGTH and not named[root(wid)]}
+
+
 def structure_type(tags) -> int:
     return _STRUCTURES.get(str(tags.get("bridge:structure", "")).lower(), BEAM)
 
@@ -1778,7 +1804,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
         at_grade = any(w.tunnel == "covered" for w, _ in ch)
         if at_grade and system_length[root(w0.osm_id)] < COVERED_MIN_LENGTH and \
                 not any(w.tags.get("tunnel:name") or w.tags.get("tunnel") == "covered" for w, _ in ch):
-            continue  # a short covered=yes stretch (under a building, a skywalk): no buried box
+            continue  # (tile_build demotes these to ground roads first: short_covered)
         boxed = at_grade or any(w.tags.get("tunnel") == "covered" for w, _ in ch)
         shape = BOX if boxed or system_length[root(w0.osm_id)] < 60.0 else ARCHED
         height = tube_height(w0.tags, w0.carries)
