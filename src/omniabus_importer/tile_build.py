@@ -1801,6 +1801,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     path_ways: list[tuple[np.ndarray, float, bool, bool]] = []
     path_structures: list[structures.RawWay] = []
     structure_tags: dict[int, dict] = {}
+    daylight: set[int] = set()  # OSM nodes of ways at the surface: where a tunnel way meets one, it has a portal
     crossings: set[int] = set()
     unmarked: set[int] = set()
     signals: set[int] = set()
@@ -1819,6 +1820,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if "highway" not in w.tags:
             continue
         tags = w.tags
+        if structures.underground(tags):  # below the surface, not in a tube: nothing to draw
+            continue
+        if structures.tunnel_kind(tags) != "tunnel":
+            daylight.update(n.ref for n in w.nodes)
         if crossing_marking(tags, way=True):
             crossings.update(n.ref for n in w.nodes)
         # Building passages are ordinary ground roads (no tube, no lamps; the opening in the
@@ -1926,13 +1931,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
     rail_data = rail.read(cfg.pbf, to_w, region_box, _road_widths)
     rail_beds = rail.BedIndex(road_refs, ground_paths, rail_data.squares, ways=rail_data.ways)
-    other = structures.standalone(path_structures + structures.own_rail_structures(extras.rails, [
-                                      (nw.xz, nw.half_width) for nw, _ in drivable if _structural(nw)]) +
-                          [w for w in extras.waterways if w.tunnel],
+    own_rails = structures.own_rail_structures(extras.rails, [(nw.xz, nw.half_width) for nw, _ in drivable
+                                                              if _structural(nw)])
+    own_ids = {w.osm_id for w in own_rails}
+    # Tracks at the surface, and trams riding in a road tunnel (at the road's level).
+    daylight.update(n for w in extras.rails if not w.tunnel or w.osm_id not in own_ids for n in w.nodes)
+    other = structures.standalone(path_structures + own_rails + [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
                           lambda w, p: rail.approach_level(rail_beds, w.tags, p, surf.sample)
-                          if w.carries == structures.RAIL else None)
+                          if w.carries == structures.RAIL else None, daylight)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
@@ -2085,11 +2093,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                    protect=(road_weight >= 1.0) | (t.terrain.h != before_water),
                    keep=[(apply(t.from_w, np.column_stack([xz[:, 0], np.zeros(len(xz)), xz[:, 1]]))[:, [0, 2]], hw)
                          for xz, hw in (rail_keep[k] for k in near(keep_box))])
-        # Structures carve pass, last (contract tile-parts): path tunnel cuttings to path level,
-        # the cover fill over tubes, then ground poking into a bridge deck cut below its underside.
+        # Structures carve pass, last (contract tile-parts): open tunnel ramps cut down to their
+        # floor, the cover fill over tubes, then ground poking into a bridge deck cut below its
+        # underside.
         protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail
         carve(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), ROAD_LIFT)
-        # Then the cover fill: the ground over a tube buries its roof (no terrain inside it).
+        # The cover fill: the ground over a tube buries its roof (no terrain inside it).
         near_tubes = near(fill_box)
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
                                     for k, (q, y, _) in zip(near_tubes, moved([fill_lines[k] for k in near_tubes]))],

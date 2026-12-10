@@ -221,9 +221,9 @@ def test_rail_deck_is_at_formation_level():
 def test_tube_runs_from_portal_to_portal_with_portal_holes():
     """The tube follows the OSM tunnel way end to end (a bored tunnel under a hill); each portal gets
     a hole; roads have their approach carved by the road carve, so no cutting."""
-    def hill(x, z):
+    def hill(x, z):  # steep portal faces: the ground covers the roof right at the OSM ends
         x = np.asarray(x, float)
-        return np.clip(30.0 - np.abs(x - 100.0) * 0.5, 0.0, None)
+        return np.clip(30.0 - np.abs(x - 100.0) * 0.5, 0.0, None) + np.where(np.abs(x - 100.0) <= 100.0, 10.0, 0.0)
 
     w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
     tubes, holes, cuts = st.build_tubes([w], hill)
@@ -241,8 +241,8 @@ def test_tube_runs_from_portal_to_portal_with_portal_holes():
 def test_culvert_is_a_pipe():
     w = _way(8, [1, 2], [[0, 0], [12, 0]], 1.0, carries=st.WATER, half=0.75, bridge=False, tunnel="culvert",
              layer=-1)
-    tubes, holes, cuts = st.build_tubes([w], _flat(3.0))
-    assert len(tubes) == 1 and not holes and not cuts
+    tubes, holes, _ = st.build_tubes([w], _flat(3.0))
+    assert len(tubes) == 1 and not holes
     assert tubes[0].shape == st.PIPE and tubes[0].carries == st.WATER and tubes[0].width == pytest.approx(1.5)
 
 
@@ -391,8 +391,9 @@ def test_culvert_bed_lies_in_the_channel_below_the_road():
 
 
 def test_tunnel_split_into_ways_is_one_tube_without_inner_portals():
-    def hill(x, z):
-        return np.clip(30.0 - np.abs(np.asarray(x, float) - 100.0) * 0.5, 0.0, None)
+    def hill(x, z):  # covers the roof right at the OSM ends
+        x = np.asarray(x, float)
+        return np.clip(30.0 - np.abs(x - 100.0) * 0.5, 0.0, None) + np.where(np.abs(x - 100.0) <= 100.0, 10.0, 0.0)
 
     a = _way(7, [1, 2], [[0, 0], [100, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
     b = _way(8, [2, 3], [[100, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
@@ -414,26 +415,23 @@ def test_tube_bridges_a_dip_in_the_cover():
         return np.where(np.abs(x - 100.0) < 10.0, 2.0, np.clip(30.0 - np.abs(x - 100.0) * 0.3, 0.0, None))
 
     w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.0, bridge=False, tunnel="tunnel", layer=-1)
-    tubes, holes, cuts = st.build_tubes([w], hills)
+    tubes, holes, _ = st.build_tubes([w], hills)
     assert len(tubes) == 1 and len(holes) == 2
 
 
-def test_rail_tunnel_tube_floor_is_the_formation_without_cuttings_and_paths_get_one_beyond_each_portal():
-    """Rail has its own approach bed (rail.carve), roads the road carve: no cuttings. A path has
-    nothing carved in front of its portals: a cutting reaches CUT_EXTENSION beyond each."""
+def test_rail_tunnel_tube_floor_is_the_formation_and_path_tunnels_get_no_tube_and_no_hole():
+    """Rail has its own approach bed (rail.carve): its tube floor is the formation. A footway or
+    path tunnel (a passage under a station, a subway under a street) stays underground: no tube,
+    no portal hole, nothing carved at the surface."""
     def hill(x, z):
         return np.clip(30.0 - np.abs(np.asarray(x, float) - 100.0) * 0.5, 0.0, None)
 
     w = _way(7, [1, 2], [[0, 0], [200, 0]], 0.65, carries=st.RAIL, half=st.RAIL_HALF, bridge=False, tunnel="tunnel",
              layer=-1)
-    tubes, _, cuts = st.build_tubes([w], hill)
-    assert not cuts and tubes[0].y == pytest.approx(np.zeros(len(tubes[0].y)))
+    tubes, _, _ = st.build_tubes([w], hill)
+    assert tubes[0].y == pytest.approx(np.zeros(len(tubes[0].y)))
     p = _way(8, [3, 4], [[0, 50], [200, 50]], 0.3, carries=st.PATH, half=1.5, bridge=False, tunnel="tunnel", layer=-1)
-    _, _, cuts = st.build_tubes([p], hill)
-    assert len(cuts) == 2
-    xs = sorted((float(c[0][:, 0].min()), float(c[0][:, 0].max())) for c in cuts)
-    assert xs[0] == pytest.approx((-st.CUT_EXTENSION, 0.0)) and xs[1] == pytest.approx((200.0, 200.0 + st.CUT_EXTENSION))
-    assert all(c[1] == pytest.approx(np.full(len(c[1]), 0.3)) for c in cuts)
+    assert st.build_tubes([p], hill) == ([], [], [])
 
 
 def test_cable_stayed_bridges_get_a_pylon_and_low_arches_become_tied_arches():
@@ -601,6 +599,56 @@ def test_rail_tunnel_formation_stays_under_the_street_and_profiles_by_way_id():
     assert slope.max() <= 0.06 + 1e-9
     prof = st.structure_profiles([sw])
     assert set(prof) == {5, 6} and prof[5][1] is sw.y
+
+
+def _tram_tunnel(osm_id, nodes, pts, layer=-2):
+    return st.RawWay(osm_id, nodes, np.asarray(pts, float), {"railway": "tram"}, st.RAIL, st.RAIL_HALF, layer, False,
+                     "tunnel")
+
+
+def test_tunnel_junctions_and_underground_track_ends_stay_under_the_street():
+    """A tram tunnel under a station: two portals (nodes 1 and 3, where ground tracks join), a
+    junction underground (node 2) and a siding ending underground (node 4). The junction and the
+    siding's end stay below the street with cover (they used to rise to the street, each chain
+    standing on the ground at its ends); only the two portals get holes."""
+    ways = [_tram_tunnel(1, [1, 2], [[0, 0], [300, 0]]), _tram_tunnel(2, [2, 3], [[300, 0], [600, 0]]),
+            _tram_tunnel(3, [2, 4], [[300, 0], [300, 150]])]
+    deep = -(st.TRAM_TUBE_HEIGHT + st.PROFILE_COVER) + st.TRACK_HEIGHT + 1e-6
+    out = st.standalone(ways, _flat(0.0), lambda w: st.TRACK_HEIGHT, None, daylight={1, 3})
+    assert len(out) == 3
+    for sw in out:
+        at = {sw.nodes[0]: sw.y[0], sw.nodes[-1]: sw.y[-1]}
+        for n in (2, 4):
+            if n in at:
+                assert at[n] <= deep, (sw.osm_id, n, at[n])
+        for n in (1, 3):
+            if n in at:
+                assert at[n] == pytest.approx(st.TRACK_HEIGHT)
+    tubes, holes, cuts = st.build_tubes(out, _flat(0.0))
+    assert len(holes) == 2 and len(cuts) == 2
+    ends = [(tb.pts[0], tb.portal_start) for tb in tubes] + [(tb.pts[-1], tb.portal_end) for tb in tubes]
+    portals = sorted(tuple(np.round(p).astype(int)) for p, portal in ends if portal)
+    # (on flat ground each portal moves in to where the ground covers the roof; the ramps in
+    # front of them are open cuttings)
+    assert len(portals) == 2 and 60 < portals[0][0] < 140 and 460 < portals[1][0] < 540
+    assert all(p[1] == 0 for p in portals)
+    for tb in tubes:  # every crown under the street, away from the portal ramps
+        s = st.arclength(tb.pts)
+        inner = (np.linalg.norm(tb.pts - [0, 0], axis=1) > 150) & (np.linalg.norm(tb.pts - [600, 0], axis=1) > 150)
+        assert (tb.y[inner] + tb.height <= -st.PROFILE_COVER + 1e-6).all()
+        assert s[-1] > 0
+
+
+def test_a_tunnel_system_without_any_portal_lies_under_cover():
+    """Tunnel ways that meet the surface nowhere (an underground loop between basements) are no
+    ramp to the street at their ends."""
+    ways = [_tram_tunnel(1, [1, 2], [[0, 0], [100, 0]]), _tram_tunnel(2, [2, 3], [[100, 0], [100, 100]]),
+            _tram_tunnel(3, [2, 4], [[100, 0], [200, 0]])]
+    out = st.standalone(ways, _flat(10.0), lambda w: st.TRACK_HEIGHT, None, daylight=set())
+    floor = np.concatenate([sw.y for sw in out]) - st.TRACK_HEIGHT
+    assert floor.max() <= 10.0 - st.TRAM_TUBE_HEIGHT - st.PROFILE_COVER + 1e-6
+    tubes, holes, _ = st.build_tubes(out, _flat(10.0))
+    assert not holes and not any(tb.portal_start or tb.portal_end for tb in tubes)
 
 
 def test_no_abutment_on_a_road_passing_right_at_the_deck_end():
@@ -1260,8 +1308,8 @@ def test_tubes_at_different_levels_stay_apart():
 
 def test_a_covered_road_at_ground_level_is_a_box_from_end_to_end():
     w = _road_tube(1, [1, 2], [[0, 0], [300, 0]], y=0.2, kind="covered", layer=0)
-    tubes, holes, cuts = st.build_tubes([w], _flat(0.0))
-    assert len(tubes) == 1 and len(holes) == 2 and not cuts
+    tubes, holes, _ = st.build_tubes([w], _flat(0.0))
+    assert len(tubes) == 1 and len(holes) == 2
     tb = tubes[0]
     assert tb.shape == st.BOX and tb.portal_start and tb.portal_end
     assert tb.y == pytest.approx(np.full(len(tb.y), 0.2))
@@ -1328,8 +1376,9 @@ def test_a_short_underpass_keeps_under_the_embankment_over_it():
     w = _road_tube(1, [1, 2], [[0, 0], [30, 0]], y=0.0, oneway=False)
     tb = st.build_tubes([w], bank)[0][0]
     assert tb.height == pytest.approx(5.0 - st.TUBE_SHELL - st.ROOM_MARGIN)
-    low = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 2.0, 0.0))[0][0]
-    assert low.height == pytest.approx(st.MIN_ROOM[st.ROAD])
+    # A 2 m embankment covers no tube of MIN_ROOM: an open cutting, no box standing out of it.
+    low = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 2.0, 0.0))
+    assert not low[0] and len(low[2]) == 1
     deep = st.build_tubes([w], _flat(40.0))[0][0]
     assert deep.height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
     covered = _road_tube(2, [3, 4], [[0, 0], [30, 0]], kind="covered", layer=0)
@@ -1647,3 +1696,60 @@ def test_a_bridge_over_a_covered_road_at_a_dead_end_clears_its_box():
     pts, y = net.profile(ways[3])
     at = np.argmin(np.abs(pts[:, 0]))
     assert y[at] >= 0.1 + box + st.deck_depth(st.BEAM, st.ROAD, 300.0) - 0.05
+
+
+def test_ways_mapped_below_the_surface_without_a_tunnel_tag_are_underground():
+    assert st.underground({"highway": "steps", "level": "-1"})
+    assert st.underground({"highway": "corridor", "level": "-2;-1"})
+    assert st.underground({"highway": "footway", "location": "underground"})
+    assert not st.underground({"highway": "steps", "level": "-1;0"})  # from the street down
+    assert not st.underground({"highway": "footway", "layer": "-1"})  # under a bridge, at the surface
+    assert not st.underground({"highway": "footway", "level": "basement"})
+
+
+def test_a_tube_starts_where_the_ground_covers_its_roof_and_the_ramp_before_it_is_an_open_cutting():
+    """A tram descending from the street (portal at x=0) at 6 %: the first stretch has its roof
+    above the street; the tube begins where it is buried, the ramp is an open cutting."""
+    s = np.arange(0.0, 301.0, 2.0)
+    floor = np.maximum(-0.06 * s, -12.0)
+    w = _way(7, [1, 2], [[0, 0], [300, 0]], floor + st.TRACK_HEIGHT, carries=st.RAIL, half=st.RAIL_HALF,
+             bridge=False, tunnel="tunnel", layer=-1, tags={"railway": "tram"})
+    tubes, holes, cuts = st.build_tubes([w], _flat(0.0))
+    (tb,) = tubes
+    assert tb.portal_start and tb.portal_end
+    x0 = float(tb.pts[0, 0])
+    crown = tb.y[0] + tb.height + st.TUBE_SHELL
+    assert crown <= st.BURIED_TOLERANCE + 1e-6 and 80.0 < x0 < 130.0
+    (cut,) = cuts  # the ramp only (the far end is buried)
+    assert cut[0][0, 0] == pytest.approx(0.0) and cut[0][-1, 0] == pytest.approx(x0)
+    assert cut[1] == pytest.approx(np.interp(cut[0][:, 0], s, floor))
+    assert len(holes) == 2  # the new portal at x0 and the buried far end
+
+
+def test_a_tunnel_the_ground_covers_nowhere_is_no_tube():
+    """An underground car park helix mapped at street level (tunnel=yes, ground everywhere above
+    the roof): an open cutting, no box standing on the street."""
+    w = _road_tube(1, [1, 2], [[0, 0], [40, 0], [40, 20], [0, 20]], y=0.2)
+    tubes, holes, cuts = st.build_tubes([w], _flat(0.0))
+    assert not tubes and not holes and len(cuts) == 1
+
+
+def test_stacked_tubes_of_a_station_are_not_merged_into_one_tall_tube():
+    """Two tram tunnels one above the other (floors 4 m apart, side by side within SHARED_GAP):
+    each keeps its own tube, no 10 m tall merged one reaching up through the street."""
+    a = _way(1, [1, 2], [[0, 0], [200, 0]], -20.0 + st.TRACK_HEIGHT, carries=st.RAIL, half=st.RAIL_HALF,
+             bridge=False, tunnel="tunnel", layer=-2, tags={"railway": "tram"})
+    b = _way(2, [3, 4], [[0, 5], [200, 5]], -16.0 + st.TRACK_HEIGHT, carries=st.RAIL, half=st.RAIL_HALF,
+             bridge=False, tunnel="tunnel", layer=-2, tags={"railway": "tram"})
+    tubes, _, _ = st.build_tubes([a, b], _flat(0.0))
+    assert sorted(t.osm_id for t in tubes) == [1, 2]
+    assert all(t.height <= st.TRAM_TUBE_HEIGHT + 1e-6 for t in tubes)
+
+
+def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():
+    """A car park helix of tunnel ways joined in a loop (no portal at any way end) lying at street
+    level: no box on the street."""
+    ways = [_road_tube(1, [1, 2], [[0, 0], [20, 0], [20, 20]], y=0.2),
+            _road_tube(2, [2, 1], [[20, 20], [0, 20], [0, 0]], y=0.2)]
+    tubes, holes, cuts = st.build_tubes(ways, _flat(0.0))
+    assert not tubes and not holes and cuts
