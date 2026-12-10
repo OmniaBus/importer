@@ -1180,6 +1180,9 @@ def test_tunnel_kinds_covered_roads_and_arcades():
     assert st.tunnel_kind({"highway": "service", "tunnel": "covered"}) == "tunnel"
     assert st.tunnel_kind({"highway": "primary", "tunnel": "building_passage", "covered": "yes"}) is None
     assert st.tunnel_kind({"railway": "rail", "covered": "yes"}) is None
+    # A path keeps its tunnel even with a tunnel:name (paths are not covered roads).
+    assert st.tunnel_kind({"highway": "footway", "tunnel": "covered", "tunnel:name": "Passage"}) == "tunnel"
+    assert st.tunnel_kind({"highway": "footway", "covered": "yes", "tunnel:name": "Passage"}) is None
 
 
 def _road_tube(osm_id, nodes, pts, y=0.0, half=6.0, oneway=True, kind="tunnel", layer=-1):
@@ -1474,3 +1477,16 @@ def test_a_lower_carriageway_taken_in_leaves_no_sawtooth_floor():
         s = st.arclength(t.pts)
         inner = (t.pts[:, 0] > 3.0) & (t.pts[:, 0] < 297.0)
         assert (t.y[inner] <= 0.0 + 1e-6).all()
+
+
+def test_fill_never_raises_a_water_bed_over_a_shallow_tube():
+    terrain = _grid(0.0)
+    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
+    river = np.abs(xs - 30.0) < 6.0
+    terrain.h[:, river] = -2.0  # the water carve's bed across the tube
+    water = np.zeros(terrain.h.shape, bool)
+    water[:, river] = True
+    pts = st.densify(np.array([[-100.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
+    st.fill(terrain, [(pts, np.full(len(pts), -3.0), 6.5, 5.5, False, False)], water=water)
+    assert np.all(terrain.h[:, river] == -2.0)
+    assert float(terrain.sample(np.array([-50.0]), np.array([0.0]))[0]) == pytest.approx(-3.0 + 5.5 + st.FILL_COVER)

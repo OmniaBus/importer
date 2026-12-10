@@ -89,6 +89,8 @@ MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds 
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
+PATH_HIGHWAYS = ("footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor", "platform",
+                 "track")  # never a covered road: a covered path keeps its tunnel/ground handling
 COVERED_HIGHWAYS = ("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
                     "secondary", "secondary_link", "tertiary", "tertiary_link")
 CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the surface it is given
@@ -197,8 +199,8 @@ def tunnel_kind(tags) -> str | None:
     """'tunnel', 'covered' or 'culvert' for ways that run in a tube; None otherwise.
 
     'covered' = a road in a cut-and-cover box at its own (ground) level: tunnel=covered or
-    covered=yes on a major road (a motorway or main road under a cover, "Einhausung"), or with a
-    tunnel:name. Elsewhere tunnel=covered stays a tunnel, covered=yes (arcades, roofs over service
+    covered=yes on a major road (a motorway or main road under a cover, "Einhausung"), or on a
+    road (not a path) with a tunnel:name. Elsewhere tunnel=covered stays a tunnel, covered=yes (arcades, roofs over service
     roads) and tunnel=building_passage/passage are ordinary ground ways (contract)."""
     t = tags.get("tunnel")
     if t == "yes":
@@ -206,7 +208,8 @@ def tunnel_kind(tags) -> str | None:
     if t in ("culvert", "flooded"):
         return "culvert"
     if t == "covered" or (t in (None, "no") and tags.get("covered") == "yes"):
-        if tags.get("highway") in COVERED_HIGHWAYS or (tags.get("highway") and tags.get("tunnel:name")):
+        hw = tags.get("highway")
+        if hw in COVERED_HIGHWAYS or (hw and hw not in PATH_HIGHWAYS and tags.get("tunnel:name")):
             return "covered"
         return "tunnel" if t == "covered" else None
     return None
@@ -2172,13 +2175,14 @@ def carve(terrain, decks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
 
 
 def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, bool]],
-         protect: np.ndarray | None = None) -> None:
+         protect: np.ndarray | None = None, water: np.ndarray | None = None) -> None:
     """Cover fill for tubes (structures pass, after the cuttings): ground over a tube lower than
     FILL_COVER above its crown is raised to that over the tube and its walls, and to the roof top
     one sample further out, so no terrain triangle dips into the tube and a cut-and-cover tunnel
     or a covered road at ground level carries the ground (park, grass) on its roof. Ground that is
     already higher stays; so do `protect`ed samples (roads, rails, water) above the crown (a street
-    crossing over a shallow tunnel).
+    crossing over a shallow tunnel). `water` samples (beds carved by the water pass) are never
+    raised: a river over a shallow tunnel keeps its bed.
 
     At a portal the fill starts a sample and a half inside, so the ground in front of the portal
     (under the approach road) keeps its level; the portal hole (PORTAL_HOLE_IN) covers the slope.
@@ -2221,6 +2225,8 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             raise_ = sub < target
             if protect is not None:
                 raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
+            if water is not None:
+                raise_ &= ~water[rr[seg], cc[seg]]
             h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 

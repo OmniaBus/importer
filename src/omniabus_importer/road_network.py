@@ -406,36 +406,43 @@ class RoadNetwork:
         second pass) on the soil the cover fill puts over the roof. Roads joining the covered
         network (approaches at the portals, junctions) and roads clearly below it keep their
         level."""
-        from shapely import STRtree
-        from shapely.geometry import LineString, Point
+        import shapely
+        from scipy.spatial import cKDTree
 
         cov = [wi for wi, w in enumerate(self.ways) if w.covered and all(i in h for i in w.sid)]
         if not cov:
             return
         joined = {n for wi in cov for n in self.ways[wi].nodes}
-        lines = [LineString(self.ways[wi].sxz) for wi in cov]
-        stations = [st.arclength(self.ways[wi].sxz) for wi in cov]
-        tree = STRtree(lines)
+        lines = [shapely.LineString(self.ways[wi].sxz) for wi in cov]
+        reach = np.array([self.ways[wi].half_width + 0.5 + st.TUBE_SHELL + st.SHARED_GAP for wi in cov])
+        tree = shapely.STRtree(lines)
         top = st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER
+        sids, pos = [], []
         for w in self.ways:
-            if w.bridge or w.tube:
-                continue
-            near_joint = [w.xz[k] for k, n in enumerate(w.nodes) if n in joined]
-            for i, s in enumerate(w.sid):
-                p = w.sxz[i]
-                if near_joint and min(float(np.hypot(*(p - q))) for q in near_joint) < OVER_COVERED_JOINT:
-                    continue
-                pt = Point(p)
-                for c in tree.query(pt.buffer(st.MAX_TUBE_WIDTH / 2)):
-                    cw = self.ways[cov[c]]
-                    t = lines[c].project(pt)
-                    if not 0.0 < t < lines[c].length or \
-                            lines[c].distance(pt) > cw.half_width + 0.5 + st.TUBE_SHELL + st.SHARED_GAP:
-                        continue
-                    yc = float(np.interp(t, stations[c], [h[j] for j in cw.sid]))
-                    if h[s] < yc - 2.0:
-                        continue  # passes under a raised stretch of it
-                    self._floor[s] = max(self._floor.get(s, -np.inf), yc + top)
+            if not (w.bridge or w.tube):
+                sids += w.sid
+                pos.append(w.sxz)
+        if not sids:
+            return
+        sids = np.array(sids)
+        pos = np.vstack(pos)
+        joints = np.array([w.xz[k] for w in self.ways if not (w.bridge or w.tube)
+                           for k, n in enumerate(w.nodes) if n in joined]).reshape(-1, 2)
+        if len(joints):  # roads joining the covered network keep their level near the joint
+            far = cKDTree(joints).query(pos, distance_upper_bound=OVER_COVERED_JOINT)[0] >= OVER_COVERED_JOINT
+            sids, pos = sids[far], pos[far]
+        pts = shapely.points(pos)
+        pi, li = tree.query(pts, predicate="dwithin", distance=float(reach.max()))
+        for c in np.unique(li):
+            sel = pi[li == c]
+            cw = self.ways[cov[c]]
+            t = shapely.line_locate_point(lines[c], pts[sel])
+            d = shapely.distance(pts[sel], lines[c])
+            yc = np.interp(t, st.arclength(cw.sxz), [h[j] for j in cw.sid])
+            ok = (t > 0.0) & (t < lines[c].length) & (d <= reach[c])
+            for s, y, good in zip(sids[sel], yc, ok):
+                if good and h[int(s)] >= y - 2.0:  # (not passing under a raised stretch of it)
+                    self._floor[int(s)] = max(self._floor.get(int(s), -np.inf), float(y) + top)
 
     def _covered(self, s: int) -> bool:
         """A point of a covered road (not lowered under the ground)."""

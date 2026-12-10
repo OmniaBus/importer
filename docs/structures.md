@@ -14,7 +14,7 @@ culverts and the terrain holes at tunnel portals. Code: `src/omniabus_importer/s
 | `bridge=*` (not `no`) on `highway=*` or `railway=rail|light_rail|tram|subway|narrow_gauge|…` | deck |
 | `man_made=bridge` (closed way) | outline: gives type and material to the bridge ways running at least 60 % inside it. Every **road** on it gets its own deck (both carriageways of a motorway, ramps) at its own height; paths and tracks within 20 m of a road ride on that road's deck (widened to cover them, never wider than the outline; paths are levelled onto it). Without a road, the longest chain carries the rest (parallel tracks) |
 | `tunnel=yes` on a highway or railway, `tunnel=covered` on a minor road or railway | tunnel (tube from portal to portal at the OSM ends) |
-| `tunnel=covered`, or `covered=yes` on a major road (`motorway` … `tertiary` and their links) or on a road with a `tunnel:name` | covered road ("Einhausung", cut-and-cover box at ground level): box tube from end to end, the road at its own level |
+| `tunnel=covered` or `covered=yes` on a major road (`motorway` … `tertiary` and their links), or on any other road (not a path) with a `tunnel:name` | covered road ("Einhausung", cut-and-cover box at ground level): box tube from end to end, the road at its own level |
 | `tunnel=culvert|flooded` on `waterway=*` | culvert (pipe; `carries` = water) |
 | `tunnel=building_passage|passage` | left out as before (not a tunnel; contract `structures`) |
 | `covered=yes` on other ways (arcades, roofs over yards and platforms) | ordinary ground way, no structure |
@@ -94,7 +94,7 @@ truss, suspension and cable-stayed bridges).
   network, smoothly) between their portals. The terrain model may show the ground beside a raised
   stretch, or not the road under the roof. They are drawn at their level like tunnel roads (no
   street lights, not part of the ground surface), and a bridge over one clears its box
-  (5.5 m + roof). A ground road mapped over a covered road's box without a layer (Niedernharter
+  (5.5 m + 1.5 m roof and soil). A ground road mapped over a covered road's box without a layer (Niedernharter
   Straße on the Einhausung Niedernhart) is lifted onto the soil over the roof (a lower bound in
   the second pass, `RoadNetwork._over_covered`); roads joining the covered network (within 40 m
   of a shared node) and roads clearly below it keep their level.
@@ -174,7 +174,8 @@ crown (a cut-and-cover tunnel whose roof the terrain model does not show, a cove
 ground level, the first metres behind a portal), it is raised to that over the tube and its
 walls (0.5 m), and to the roof top one sample further out. So no terrain reaches into a tube, and
 the roof carries the ground: grass, the park or the landuse on top, trees. Ground already higher
-stays, and so do roads, rails and water above the crown (a street over a shallow tunnel). At a
+stays, and so do roads and rails above the crown (a street over a shallow tunnel) and every water
+bed (a river over a shallow tunnel keeps its bed). At a
 portal the fill starts 1.5 samples inside: the approach road keeps its ground, and the slope
 between lies in the portal hole.
 

@@ -1830,10 +1830,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         is_tunnel = kind == "tunnel"
         layer = structures.layer_of(tags, 1 if is_bridge else (-1 if is_tunnel else 0))
         if prof is not None:
-            # A bridge over a covered road clears its box, not only the road.
+            # A bridge over a covered road clears its box and the soil the cover fill puts on it.
             clear = structures.road_clearance(tags)
             if kind == "covered":
-                clear = max(clear, structures.TUBE_HEIGHT[structures.ROAD] + structures.TUBE_SHELL)
+                clear = max(clear, structures.TUBE_HEIGHT[structures.ROAD] + structures.FILL_COVER)
             drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
                                     prof.rank, clear, covered=kind == "covered"), prof))
             if is_bridge or kind in ("tunnel", "covered"):
@@ -2058,6 +2058,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             structures.carve(t.layer0_terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
             t.layer0_terrain.h = t.layer0_terrain.h.astype(np.float32)
         water.carve(t.terrain, t.to_w, t.from_w)
+        water_bed = t.terrain.h != before_water  # the cover fill never raises these
         # Rail beds after roads and water, never on road surfaces or water beds.
         rail.carve(t.terrain, moved([rail_lines[k] for k in near(rail_box)]),
                    protect=(road_weight >= 1.0) | (t.terrain.h != before_water),
@@ -2071,7 +2072,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         near_tubes = near(fill_box)
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
                                     for k, (q, y, _) in zip(near_tubes, moved([fill_lines[k] for k in near_tubes]))],
-                        protect)
+                        protect, water_bed)
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()
