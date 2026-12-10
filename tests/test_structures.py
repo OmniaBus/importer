@@ -1617,6 +1617,9 @@ def test_a_covered_road_at_a_dead_end_is_kept():
     net = RoadNetwork(ways, t, 0.1)
     assert not net.dropped
     assert np.abs(net.profile(ways[1])[1]).max() < 1.0
+    # A tunnel dead end behind it (a garage ramp) is still left out; the covered road stays.
+    ways.append(NetWay(3, [3, 4], np.array([[100.0, 0.0], [110.0, 30.0]]), 3.0, False, True, -1))
+    assert RoadNetwork(ways, t, 0.1).dropped == {3}
 
 
 def test_a_tube_widened_earlier_still_takes_in_a_carriageway_close_to_its_new_wall():

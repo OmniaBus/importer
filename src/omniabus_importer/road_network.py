@@ -187,8 +187,7 @@ class RoadNetwork:
             if tunnel and len(anchors) < 2:
                 # Underground dead end (garage ramp, tunnel of a car park): left out as before. A
                 # covered road at a dead end stays, on the ground (it was a ground road before).
-                if not any(self.ways[wi].covered for wi in wis):
-                    self.dropped.update(self.ways[wi].way_id for wi in wis)
+                self.dropped.update(self.ways[wi].way_id for wi in wis if not self.ways[wi].covered)
                 for s in comp:
                     h[s] = float(self.terrain.sample(*self.pos[s])) + self.lift
                 continue
