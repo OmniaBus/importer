@@ -26,6 +26,7 @@ GROUND_BELOW_ROAD = 0.15  # m, shaped ground under the road surface
 MAX_RAMP_RAISE = 8.0  # m an overpass may lift its approaches to clear what passes underneath
 MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical curve
 TUNNEL_KEY = -(10 ** 6)  # layer key of tunnel points: they join any component they touch
+OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
 
 
 @dataclass
@@ -39,6 +40,15 @@ class NetWay:
     layer: int = 0
     rank: int = 0  # road class (road_profile.DRAW_RANK): higher classes win at junctions
     clearance: float = st.CLEARANCE["road"]  # clear height a structure over it leaves (structures.road_clearance)
+    # A covered road (structures.tunnel_kind "covered", a cut-and-cover box at ground level):
+    # solved like a tunnel, but not lowered under the ground (the terrain model may show the
+    # ground beside a raised road, or not the road under the roof).
+    covered: bool = False
+
+    @property
+    def tube(self) -> bool:
+        """Runs in a tube: a tunnel or a covered road."""
+        return self.tunnel or self.covered
     # Filled by RoadNetwork: support point ids/positions along the way.
     sid: list[int] = field(default_factory=list)
     sxz: np.ndarray | None = None
@@ -90,7 +100,7 @@ class RoadNetwork:
                 if i < len(sid) - 1:
                     nb.add(sid[i + 1])
                 self.point_ways.setdefault(s, set()).add(wi)
-                if not w.bridge and not w.tunnel:
+                if not (w.bridge or w.tube):
                     self.ground.add(s)
         self.height = self._solve()
 
@@ -101,7 +111,7 @@ class RoadNetwork:
         # (no terrain on them); their own heights are decided below (`_structures`).
         solved, self.planes, self.deviation = solve_profiles(
             self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
-            [w.bridge or w.tunnel for w in self.ways], tube=[w.tunnel for w in self.ways])
+            [w.bridge or w.tube for w in self.ways], tube=[w.tube for w in self.ways])
         h = {s: y for s, y in solved.items() if s in self.ground}
         first = dict(h)
         self._link = solved  # decks as smooth links between their approaches
@@ -109,13 +119,14 @@ class RoadNetwork:
         self._deck_item: dict[int, int] = {}  # bridge way index -> its Clearance item
         if self.clearance is not None:
             for wi, w in enumerate(self.ways):
-                if not w.bridge and not w.tunnel:
+                if not (w.bridge or w.tube):
                     self._clear_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
                                        w.nodes, ramp=True)
         self._floor: dict[int, float] = {}  # lowest heights: deck points, ramps raised for them
         self._free: set[int] = set()  # deck points solved again with the ground (above floors)
         self._structures(h)
+        self._over_covered(h)
         # Second pass: tubes are fixed now; decks (chains and junction decks) and the approaches
         # raised for them are solved again together with the ground, above their floors, so
         # every deck meets its approaches with a continuous grade.
@@ -126,7 +137,7 @@ class RoadNetwork:
         if fixed or self._floor:
             solved, self.planes, self.deviation = solve_profiles(
                 self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
-                [w.bridge or w.tunnel for w in self.ways], fixed, self._floor, [w.tunnel for w in self.ways])
+                [w.bridge or w.tube for w in self.ways], fixed, self._floor, [w.tube for w in self.ways])
             h = {s: solved[s] for s in h}
             # What passes under the decks (ground roads and lower decks), as built.
             for wi, item in list(self._clear_item.items()) + list(self._deck_item.items()):
@@ -136,7 +147,7 @@ class RoadNetwork:
     def _structures(self, h: dict[int, float]) -> None:
         """Heights for points used only by bridges or tunnels, component by component (lowest
         layer first, so a bridge over a bridge clears it)."""
-        todo = {s for w in self.ways if w.bridge or w.tunnel for s in w.sid if s not in h}
+        todo = {s for w in self.ways if w.bridge or w.tube for s in w.sid if s not in h}
         # A bridge point belongs to the lowest layer of its bridge ways. Where bridge points of
         # different layers meet at a junction (not where one bridge just continues), the
         # component is split: in an interchange a flyover (layer
@@ -172,7 +183,7 @@ class RoadNetwork:
             # (a lower deck reached only through a tunnel in a mixed component may come later:
             # only anchors with heights count)
             anchors = {a for a in anchors if a in h}
-            tunnel = all(self.ways[wi].tunnel for wi in wis)
+            tunnel = all(self.ways[wi].tube for wi in wis)
             if tunnel and len(anchors) < 2:
                 # Underground dead end (garage ramp, tunnel of a car park): left out as before.
                 self.dropped.update(self.ways[wi].way_id for wi in wis)
@@ -181,7 +192,7 @@ class RoadNetwork:
                 continue
             chain = self._chain(comp, anchors)
             if chain is None and tunnel:
-                self._interpolate(comp, anchors, h)
+                self._tunnel_network(comp, anchors, wis, h)
             elif chain is None:
                 self._junction_deck(comp, anchors, wis, layer, h)
             else:
@@ -193,6 +204,7 @@ class RoadNetwork:
                     g = np.minimum.reduce([self.terrain.sample(q[:, 0], q[:, 1])
                                            for q in (pts, pts + nl * (half + 0.5), pts - nl * (half + 0.5))])
                     ceiling = g - st.TUBE_HEIGHT[st.ROAD] - st.PROFILE_COVER
+                    ceiling[[self._covered(x) for x in chain]] = np.inf
                     ys = st.tunnel_profile(sta, h[chain[0]], h[chain[-1]], ceiling, st.TUNNEL_GRADE[st.ROAD])
                 else:
                     nodes = [n for wi in wis for n in self.ways[wi].nodes]
@@ -212,6 +224,15 @@ class RoadNetwork:
                         self._floor[s] = max(self._floor.get(s, -np.inf), float(y))
                 for s, y in zip(chain[1:-1], ys[1:-1]):
                     h[s] = float(y)
+            if self.clearance is not None:
+                # A bridge over a covered road clears its box (NetWay.clearance).
+                for wi in wis:
+                    w = self.ways[wi]
+                    if w.covered and wi not in registered and all(i in h for i in w.sid):
+                        registered.add(wi)
+                        self._deck_item[wi] = len(self.clearance.items)
+                        self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
+                                           w.nodes, ramp=True)
             if not tunnel and self.clearance is not None:
                 # A way may continue in another component (a ground node in its middle): add it
                 # once all its points have heights.
@@ -362,7 +383,7 @@ class RoadNetwork:
         return out
 
     def _at_portal(self, s: int) -> bool:
-        return any(self.ways[wi].tunnel for wi in self.point_ways[s])
+        return any(self.ways[wi].tube for wi in self.point_ways[s])
 
     def _chain(self, comp: list[int], anchors: set[int]) -> list[int] | None:
         """The component as one ordered path anchor -> points -> anchor, if it is one."""
@@ -379,30 +400,118 @@ class RoadNetwork:
             chain.append(cur)
         return chain if len(chain) == len(comp) + 2 and set(chain[1:-1]) == cset else None
 
-    def _interpolate(self, comp: list[int], anchors: set[int], h: dict[int, float]) -> None:
-        """Fallback for components that are not a simple chain: interpolate between the two
-        nearest anchors."""
-        if not anchors:
-            # Isolated bridge: anchor its two most distant points on the terrain.
-            pts = np.array([self.pos[s] for s in comp])
-            d = np.linalg.norm(pts[:, None] - pts[None], axis=2)
-            i, j = np.unravel_index(np.argmax(d), d.shape)
-            for k in (i, j):
-                s = comp[k]
-                h[s] = float(self.terrain.sample(*self.pos[s])) + self.lift
-                anchors.add(s)
-            comp = [s for s in comp if s not in anchors]
-        anchors = sorted(anchors)
-        apos = np.array([self.pos[a] for a in anchors])
-        ah = np.array([h[a] for a in anchors])
-        for s in comp:
-            d = np.linalg.norm(apos - self.pos[s], axis=1)
-            if len(anchors) == 1:
-                h[s] = float(ah[0])
+    def _over_covered(self, h: dict[int, float]) -> None:
+        """Ground roads mapped over a covered road's box (a street on the roof of an
+        "Einhausung", tagged without a layer) are lifted onto it: a floor (lower bound for the
+        second pass) on the soil the cover fill puts over the roof. Roads joining the covered
+        network (approaches at the portals, junctions) and roads clearly below it keep their
+        level."""
+        from shapely import STRtree
+        from shapely.geometry import LineString, Point
+
+        cov = [wi for wi, w in enumerate(self.ways) if w.covered and all(i in h for i in w.sid)]
+        if not cov:
+            return
+        joined = {n for wi in cov for n in self.ways[wi].nodes}
+        lines = [LineString(self.ways[wi].sxz) for wi in cov]
+        stations = [st.arclength(self.ways[wi].sxz) for wi in cov]
+        tree = STRtree(lines)
+        top = st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER
+        for w in self.ways:
+            if w.bridge or w.tube:
                 continue
-            i, j = np.argsort(d)[:2]
-            t = d[i] / max(d[i] + d[j], 1e-9)
-            h[s] = float(ah[i] + (ah[j] - ah[i]) * t)
+            near_joint = [w.xz[k] for k, n in enumerate(w.nodes) if n in joined]
+            for i, s in enumerate(w.sid):
+                p = w.sxz[i]
+                if near_joint and min(float(np.hypot(*(p - q))) for q in near_joint) < OVER_COVERED_JOINT:
+                    continue
+                pt = Point(p)
+                for c in tree.query(pt.buffer(st.MAX_TUBE_WIDTH / 2)):
+                    cw = self.ways[cov[c]]
+                    t = lines[c].project(pt)
+                    if not 0.0 < t < lines[c].length or \
+                            lines[c].distance(pt) > cw.half_width + 0.5 + st.TUBE_SHELL + st.SHARED_GAP:
+                        continue
+                    yc = float(np.interp(t, stations[c], [h[j] for j in cw.sid]))
+                    if h[s] < yc - 2.0:
+                        continue  # passes under a raised stretch of it
+                    self._floor[s] = max(self._floor.get(s, -np.inf), yc + top)
+
+    def _covered(self, s: int) -> bool:
+        """A point of a covered road (not lowered under the ground)."""
+        return any(self.ways[wi].covered for wi in self.point_ways[s])
+
+    def _tunnel_network(self, comp: list[int], anchors: set[int], wis: list[int], h: dict[int, float]) -> None:
+        """Heights of a tunnel component that is not a simple chain (ramps joining and leaving
+        underground): the smooth (harmonic) interpolation between its portals over the network
+        (straight by distance along any one way), lowered to stay under the ground like a chain
+        (st.tunnel_profile: clear height + cover), with the grade limited along every link and
+        never lower than the grade allows from the portals."""
+        import heapq
+
+        import scipy.sparse as sparse
+        from scipy.sparse.linalg import spsolve
+
+        idx = {s: k for k, s in enumerate(comp)}
+        anchors = {a for a in anchors if a in h}
+        rows, cols, vals = [], [], []
+        rhs = np.zeros(len(comp))
+        edges: dict[int, list[tuple[int, float]]] = {}
+        for s in comp:
+            k = idx[s]
+            for n in self.neighbours[s]:
+                if n not in idx and n not in anchors:
+                    continue
+                d = max(float(np.linalg.norm(self.pos[s] - self.pos[n])), 1e-3)
+                rows.append(k)
+                cols.append(k)
+                vals.append(1.0 / d)
+                if n in idx:
+                    rows.append(k)
+                    cols.append(idx[n])
+                    vals.append(-1.0 / d)
+                else:
+                    rhs[k] += h[n] / d
+                edges.setdefault(s, []).append((n, d))
+        y = spsolve(sparse.csr_matrix((vals, (rows, cols)), shape=(len(comp), len(comp))), rhs)
+        half = max(self.ways[wi].half_width for wi in wis) + 0.5
+        pts = np.array([self.pos[s] for s in comp])
+        g = np.minimum.reduce([self.terrain.sample(pts[:, 0] + dx, pts[:, 1] + dz)
+                               for dx, dz in ((0, 0), (half, 0), (-half, 0), (0, half), (0, -half))])
+        ceiling = g - st.TUBE_HEIGHT[st.ROAD] - st.PROFILE_COVER
+        ceiling[[self._covered(x) for x in comp]] = np.inf
+        grade = st.TUNNEL_GRADE[st.ROAD]
+        # Lowest level the grade allows from the portals (multi-source search, highest bound first).
+        low = {a: h[a] for a in anchors}
+        heap = [(-h[a], a) for a in anchors]
+        while heap:
+            v, s = heapq.heappop(heap)
+            if -v < low.get(s, -np.inf) - 1e-9:
+                continue
+            for n, d in edges.get(s, []) if s in idx else [(n, float(np.linalg.norm(self.pos[s] - self.pos[n])))
+                                                            for n in self.neighbours[s] if n in idx]:
+                if n in idx and -v - grade * d > low.get(n, -np.inf) + 1e-9:
+                    low[n] = -v - grade * d
+                    heapq.heappush(heap, (-low[n], n))
+        # (the bound is kept by the grade pass below: it only lowers to within the grade of a
+        # neighbour, and the bound itself keeps the grade)
+        y = np.maximum(np.minimum(y, ceiling), [low.get(s, -np.inf) for s in comp])
+        # Grade along every link (descending from the lowest points, portals included, fixed).
+        level = {**{a: h[a] for a in anchors}, **{s: float(y[idx[s]]) for s in comp}}
+        heap = [(v, s) for s, v in level.items()]
+        heapq.heapify(heap)
+        while heap:
+            v, s = heapq.heappop(heap)
+            if v > level[s] + 1e-9:
+                continue
+            for n in self.neighbours[s]:
+                if n in idx:
+                    lim = v + grade * float(np.linalg.norm(self.pos[s] - self.pos[n]))
+                    if lim < level[n] - 1e-9:
+                        level[n] = lim
+                        heapq.heappush(heap, (lim, n))
+        for s in comp:
+            h[s] = level[s]
 
     def profile(self, w: NetWay, step: float = 2.0):
         """Densified centre line (points (m, 2), heights (m,)), linear between support points."""

@@ -230,3 +230,87 @@ def bilinear_inside(h, grid, x, z):
     from conftest import bilinear
     n = (h.shape[0] - 1) * grid["spacing"]
     return bilinear(h, grid, min(max(x, grid["min_x"]), grid["min_x"] + n), min(max(z, grid["min_z"]), grid["min_z"] + n))
+
+
+def test_a_covered_motorway_gets_box_tubes_buried_under_the_ground(osm, tmp_path, flat_dem):
+    """Einhausung Niedernhart: both carriageways of a motorway tagged covered=yes (at ground level)
+    get a box tube each, with portals and holes at their ends, and the ground over them is filled up
+    above their roofs (grass on top)."""
+    make_town(osm)
+    for nid, dx in ((300, -280), (301, -120), (302, 120), (303, 280)):
+        osm.node(nid, dx, -240)
+        osm.node(nid + 10, -dx, -262)
+    for wid, a, b, covered in ((300, 300, 301, False), (301, 301, 302, True), (302, 302, 303, False)):
+        tags = {"highway": "motorway", "oneway": "yes", "lanes": "2", "ref": "A7"}
+        if covered:
+            tags.update(covered="yes", name="Einhausung")
+        osm.way(wid, [a, b], **tags)
+        osm.way(wid + 10, [a + 10, b + 10], **tags)
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, flat_dem, out, samples=129)
+    view, decks, tunnels, holes = _structures(out)
+    boxes = [t for t in tunnels if t["osm_id"] in (301, 311)]
+    assert {t["osm_id"] for t in boxes} == {301, 311}, "one tube per carriageway"
+    assert all(t["shape"] == st.BOX and t["carries"] == st.ROAD for t in boxes)
+    ends = [p for t in boxes for p, flag in ((t["view"][0], st.START_OPEN), (t["view"][-1], st.END_OPEN))
+            if not t["flags"] & flag]
+    assert sorted(round(float(p[0]) / 10) * 10 for p in ends) == [-120, -120, 120, 120], "portals at the OSM ends"
+    assert len(holes) >= 4
+    for t in boxes:
+        for p in t["view"]:
+            if abs(p[0]) < 100.0:  # away from the portals
+                assert view.height(p[0], p[2]) >= p[1] + t["height"] + 1.0, "the ground covers the roof"
+    # The carriageway in the box is drawn at its level (not on the raised ground) and stays at ground level.
+    assert {301, 311} <= set(view.roads())
+    ground_road = view.height(-200.0, -240.0)
+    assert boxes[0]["view"][:, 1].min() == pytest.approx(ground_road, abs=1.5)
+
+
+def test_a_ramp_leaving_inside_a_cover_keeps_the_ground_over_its_junction(osm, tmp_path, flat_dem):
+    """A covered carriageway with a covered ramp leaving it inside the box: the junction of the two
+    is not ground (it is drawn at its level, like the roads), so the cover fill over it stays."""
+    make_town(osm)
+    osm.node(300, -280, -240)
+    osm.node(301, -120, -240)
+    osm.node(305, 0, -240)
+    osm.node(302, 120, -240)
+    osm.node(303, 280, -240)
+    osm.node(306, 110, -226)
+    osm.node(307, 260, -200)
+    motorway = {"highway": "motorway", "oneway": "yes", "lanes": "2"}
+    osm.way(300, [300, 301], **motorway)
+    osm.way(301, [301, 305], covered="yes", **motorway)
+    osm.way(304, [305, 302], covered="yes", **motorway)
+    osm.way(302, [302, 303], **motorway)
+    osm.way(320, [305, 306], highway="motorway_link", oneway="yes", covered="yes")
+    osm.way(321, [306, 307], highway="motorway_link", oneway="yes")
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, flat_dem, out, samples=129)
+    view, _, tunnels, _ = _structures(out)
+    boxes = [t for t in tunnels if t["osm_id"] in (301, 304, 320)]
+    assert boxes
+    floor = min(float(t["view"][:, 1].min()) for t in boxes)
+    for x in (-5.0, 0.0, 5.0, 10.0):
+        assert view.height(x, 240.0) >= floor + st.TUBE_HEIGHT[st.ROAD], "the ground over the junction is filled"
+
+
+def test_a_covered_road_split_into_two_ways_keeps_the_ground_over_their_join(osm, tmp_path, flat_dem):
+    """Two covered ways continuing into each other: no ground disc (junction cap) at their join
+    pulls the terrain down into the box."""
+    make_town(osm)
+    for nid, dx in ((300, -280), (301, -120), (305, 0), (302, 120), (303, 280)):
+        osm.node(nid, dx, -240)
+    motorway = {"highway": "motorway", "oneway": "yes", "lanes": "2"}
+    osm.way(300, [300, 301], **motorway)
+    osm.way(301, [301, 305], covered="yes", **motorway)
+    osm.way(304, [305, 302], covered="yes", **motorway)
+    osm.way(302, [302, 303], **motorway)
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, flat_dem, out, samples=129)
+    view, _, tunnels, _ = _structures(out)
+    floor = min(float(t["view"][:, 1].min()) for t in tunnels if t["osm_id"] in (301, 304))
+    for x in (-3.0, 0.0, 3.0):
+        assert view.height(x, 240.0) >= floor + st.TUBE_HEIGHT[st.ROAD]
