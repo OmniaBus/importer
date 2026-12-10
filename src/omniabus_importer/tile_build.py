@@ -423,20 +423,22 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
     return np.minimum(lo + np.arange(n) * spacing, hi)
 
 
-def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> None:
+def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket, elevated: set | None = None) -> None:
     """A plane disc where ways simply continue into each other (closes the wedge gaps). Not on
-    structures (bridges, tunnels, covered roads): the disc is ground, and the ground there is the
-    terrain under the deck or over the tube."""
+    bridges; where all the ways are in a tube (tunnel, covered road) the disc is not ground: its
+    part goes into `elevated` (the ground there is the cover over the tube)."""
     arms: dict[int, list] = {}
     info: dict[int, tuple[np.ndarray, float, float]] = {}
+    in_tube: dict[int, bool] = {}
     for nw, prof, pts, ys in profiles:
-        if _structural(nw):
+        if nw.bridge:
             continue
         dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
         for k, nid in enumerate(nw.nodes):
             if nid not in joins:
                 continue
             p = nw.xz[k]
+            in_tube[nid] = in_tube.get(nid, True) and (nw.tunnel or nw.covered)
             i = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
             h = float(ys[i])
             centre, _, rad = info.get(nid, (p, h, 0.0))
@@ -452,6 +454,8 @@ def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> N
                     arms.setdefault(nid, []).append((d / n, (float(ys[j]) - h) / n))
     for nid, (p, h, rad) in info.items():
         v, f = planar_cap(p, h - 0.008, arms.get(nid, []), rad)
+        if elevated is not None and in_tube.get(nid, False):
+            elevated.add(len(carriageway.parts))
         carriageway.parts.append(trimesh.Trimesh(v, f, process=False))
 
 
@@ -1555,6 +1559,9 @@ def _clearance(extras: structures.OsmExtras, path_ways, surf: Surface, over) -> 
     return c
 
 
+MAX_HALF_WIDTH = structures.MAX_TUBE_WIDTH / 2  # m, widest road the network and the structures take
+
+
 def _structural(nw: NetWay) -> bool:
     """A way on a structure (bridge, tunnel, covered road): drawn at its decided level, not on the
     ground."""
@@ -1839,7 +1846,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             clear = structures.road_clearance(tags)
             if kind == "covered":
                 clear = max(clear, structures.TUBE_HEIGHT[structures.ROAD] + structures.FILL_COVER)
-            drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
+            # (half width capped: a broken width tag must not make km-sized holes or lifts)
+            drivable.append((NetWay(w.id, list(ids), xz, min(prof.total_half_width, MAX_HALF_WIDTH), is_bridge,
+                                    is_tunnel, layer,
                                     prof.rank, clear, covered=kind == "covered"), prof))
             if is_bridge or kind in ("tunnel", "covered"):
                 structure_tags[w.id] = dict(tags)
@@ -1950,7 +1959,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
         f"stripes, {len(layout.stop_lines)} stop lines")
     _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank, elevated)
-    _add_junction_caps(profiles, layout.joins, carriageway)
+    _add_junction_caps(profiles, layout.joins, carriageway, elevated["roads"])
     # Paths never lie on the carriageway: cut them where they cross a road or a junction.
     on_road = drivable_surface([(LineString(nw.xz), prof.width) for nw, prof in drivable
                                 if not _structural(nw)], [j.polygon for j in layout.junctions])

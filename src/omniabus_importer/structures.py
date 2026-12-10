@@ -89,6 +89,7 @@ MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds 
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
+COVERED_MIN_LENGTH = 50.0  # m: shorter covered=yes systems without tunnel:name / tunnel=covered get no box
 PATH_HIGHWAYS = ("footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor", "platform",
                  "track")  # never a covered road: a covered path keeps its tunnel/ground handling
 COVERED_HIGHWAYS = ("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
@@ -1775,6 +1776,9 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
         width = max(2.0 * chain_half + 1.0, 3.0)
         flags = UNLIT if w0.tags.get("lit") == "no" else 0
         at_grade = any(w.tunnel == "covered" for w, _ in ch)
+        if at_grade and system_length[root(w0.osm_id)] < COVERED_MIN_LENGTH and \
+                not any(w.tags.get("tunnel:name") or w.tags.get("tunnel") == "covered" for w, _ in ch):
+            continue  # a short covered=yes stretch (under a building, a skywalk): no buried box
         boxed = at_grade or any(w.tags.get("tunnel") == "covered" for w, _ in ch)
         shape = BOX if boxed or system_length[root(w0.osm_id)] < 60.0 else ARCHED
         height = tube_height(w0.tags, w0.carries)
@@ -1794,6 +1798,10 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 qd = densify(np.vstack([p[end] + d * CUT_EXTENSION, p[end]]), DECK_STEP)
                 cuttings.append((qd, np.full(len(qd), y[end]), chain_half))
     _merge_overlaps(bores)
+    for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
+        for i, j in _runs(b.keep):
+            if i == j:
+                b.keep[i] = False
     for b in bores:
         for tb, pts, floor in _bore_tubes(b):
             s = arclength(pts)
@@ -1837,6 +1845,7 @@ def inner_road_holes(tubes: list[Tube], roads: list[tuple[np.ndarray, np.ndarray
     for p, y, half in roads:
         if len(p) < 2:
             continue
+        half = min(half, MAX_TUBE_WIDTH / 2)  # (a broken width tag)
         q = shapely.points(p)
         inside = np.zeros(len(p), bool)
         for i in tree.query(LineString(p).buffer(half + MAX_TUBE_WIDTH / 2)):

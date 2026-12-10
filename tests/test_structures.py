@@ -1333,6 +1333,7 @@ def test_a_short_underpass_keeps_under_the_embankment_over_it():
     deep = st.build_tubes([w], _flat(40.0))[0][0]
     assert deep.height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
     covered = _road_tube(2, [3, 4], [[0, 0], [30, 0]], kind="covered", layer=0)
+    covered.tags["tunnel:name"] = "Einhausung"
     assert st.build_tubes([covered], _flat(0.0))[0][0].height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
 
 
@@ -1366,6 +1367,7 @@ def test_a_tunnel_network_with_an_underground_ramp_is_smooth_and_lowered():
 
 def test_portal_holes_are_valid_polygons_at_a_sharp_bend():
     w = _road_tube(1, [1, 2], [[0, 0], [4, 0], [4, 3], [-30, 3]], kind="covered", layer=0)  # hairpin at a portal
+    w.tags["tunnel:name"] = "Kehre"
     _, holes, _ = st.build_tubes([w], _flat(0.0))
     assert holes and all(Polygon(h).is_valid and Polygon(h).area > 0 for h in holes)
 
@@ -1562,3 +1564,38 @@ def test_junctions_on_structures_are_elevated_with_their_kerbs_and_sidewalks():
     assert elevated["roads"] == {0} and len(carriageway.parts) == 2
     assert elevated["sidewalks"] == {0} and len(sidewalks.parts) == 2
     assert elevated["kerbs"] == {0} and len(kerbs.parts) == 2
+
+
+def test_a_ramp_portal_left_with_a_single_station_still_gets_its_hole():
+    main = _road_tube(1, [1, 2], [[0, 0], [300, 0]])
+    ramp = _road_tube(2, [3, 4], [[40, 13.5], [41.5, 11], [250, 11], [300, 70]], half=3.0)
+    tubes, holes, _ = st.build_tubes([main, ramp], _flat(40.0))
+    assert any(Polygon(h).contains(Point(40.2, 13.2)) for h in holes)
+    assert all(len(t.pts) >= 2 and st.arclength(t.pts)[-1] > 0.0 for t in tubes)
+
+
+def test_a_short_covered_stretch_without_a_tunnel_name_gets_no_box():
+    short = _road_tube(1, [1, 2], [[0, 0], [30, 0]], kind="covered", layer=0)
+    assert not st.build_tubes([short], _flat(0.0))[0]
+    named = _road_tube(2, [3, 4], [[0, 50], [30, 50]], kind="covered", layer=0)
+    named.tags["tunnel:name"] = "Kurze Einhausung"
+    assert st.build_tubes([named], _flat(0.0))[0]
+
+
+def test_junction_caps_inside_tubes_are_elevated_and_bridges_get_none():
+    from types import SimpleNamespace
+
+    from omniabus_importer.tile_build import _add_junction_caps, _MeshBucket
+
+    def way(wid, nodes, xz, tunnel=False, bridge=False):
+        xz = np.asarray(xz, float)
+        nw = NetWay(wid, nodes, xz, 4.0, bridge, tunnel, -1 if tunnel else 0)
+        pts = st.densify(xz, 2.0)
+        return nw, SimpleNamespace(width=8.0), pts, np.zeros(len(pts))
+
+    profiles = [way(1, [1, 2], [[0, 0], [50, 0]], tunnel=True), way(2, [2, 3], [[50, 0], [100, 2]], tunnel=True),
+                way(3, [4, 5], [[0, 50], [50, 50]]), way(4, [5, 6], [[50, 50], [100, 52]]),
+                way(5, [7, 8], [[0, 99], [50, 99]], bridge=True), way(6, [8, 9], [[50, 99], [100, 101]], bridge=True)]
+    carriageway, elevated = _MeshBucket(), set()
+    _add_junction_caps(profiles, {2, 5, 8}, carriageway, elevated)
+    assert len(carriageway.parts) == 2 and elevated == {0}

@@ -14,7 +14,7 @@ culverts and the terrain holes at tunnel portals. Code: `src/omniabus_importer/s
 | `bridge=*` (not `no`) on `highway=*` or `railway=rail|light_rail|tram|subway|narrow_gauge|…` | deck |
 | `man_made=bridge` (closed way) | outline: gives type and material to the bridge ways running at least 60 % inside it. Every **road** on it gets its own deck (both carriageways of a motorway, ramps) at its own height; paths and tracks within 20 m of a road ride on that road's deck (widened to cover them, never wider than the outline; paths are levelled onto it). Without a road, the longest chain carries the rest (parallel tracks) |
 | `tunnel=yes` on a highway or railway, `tunnel=covered` on a minor road or railway | tunnel (tube from portal to portal at the OSM ends) |
-| `tunnel=covered` or `covered=yes` on a major road (`motorway` … `tertiary` and their links), or on any other road (not a path) with a `tunnel:name` | covered road ("Einhausung", cut-and-cover box at ground level): box tube from end to end, the road at its own level |
+| `tunnel=covered` or `covered=yes` on a major road (`motorway` … `tertiary` and their links), or on any other road (not a path) with a `tunnel:name` | covered road ("Einhausung", cut-and-cover box at ground level): box tube from end to end, the road at its own level (a `covered=yes` system shorter than 50 m without `tunnel:name`, e.g. under a building or skywalk, gets no box) |
 | `tunnel=culvert|flooded` on `waterway=*` | culvert (pipe; `carries` = water) |
 | `tunnel=building_passage|passage` | left out as before (not a tunnel; contract `structures`) |
 | `covered=yes` on other ways (arcades, roofs over yards and platforms) | ordinary ground way, no structure |

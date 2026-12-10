@@ -415,7 +415,7 @@ class RoadNetwork:
         joined = {n for wi in cov for n in self.ways[wi].nodes}
         lines = [shapely.LineString(self.ways[wi].sxz) for wi in cov]
         # over the box: the road's own surface reaches onto the box (its walls), not beside it
-        reach = np.array([self.ways[wi].half_width + 0.5 + st.TUBE_SHELL for wi in cov])
+        reach = np.array([min(self.ways[wi].half_width, st.MAX_TUBE_WIDTH / 2) + 0.5 + st.TUBE_SHELL for wi in cov])
         tree = shapely.STRtree(lines)
         top = st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER
         sids, pos, halves = [], [], []
