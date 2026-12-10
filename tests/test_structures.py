@@ -1631,3 +1631,19 @@ def test_a_tube_widened_earlier_still_takes_in_a_carriageway_close_to_its_new_wa
     tubes, _, _ = st.build_tubes([c1, ramp, c2], _flat(40.0))
     mid = [t for t in tubes if t.pts[:, 0].min() < 150 < t.pts[:, 0].max()]
     assert len(mid) == 1
+
+
+def test_a_bridge_over_a_covered_road_at_a_dead_end_clears_its_box():
+    t = Terrain(np.zeros((160, 160), np.float32), 2.0, -160.0, -160.0)
+    c = st.Clearance()
+    box = st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER
+    ways = [NetWay(10, [20, 21], np.array([[0.0, -150.0], [0.0, -60.0]]), 6.0, False),
+            NetWay(11, [21, 22], np.array([[0.0, -60.0], [0.0, 100.0]]), 6.0, False, clearance=box, covered=True),
+            NetWay(1, [1, 2], np.array([[-170.0, 0.0], [-150.0, 0.0]]), 4.0, False),
+            NetWay(2, [2, 3], np.array([[-150.0, 0.0], [150.0, 0.0]]), 4.0, True, layer=1),
+            NetWay(3, [3, 4], np.array([[150.0, 0.0], [170.0, 0.0]]), 4.0, False)]
+    net = RoadNetwork(ways, t, 0.1, c)
+    assert not net.dropped
+    pts, y = net.profile(ways[3])
+    at = np.argmin(np.abs(pts[:, 0]))
+    assert y[at] >= 0.1 + box + st.deck_depth(st.BEAM, st.ROAD, 300.0) - 0.05

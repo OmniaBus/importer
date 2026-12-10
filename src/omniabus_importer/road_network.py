@@ -190,6 +190,7 @@ class RoadNetwork:
                 self.dropped.update(self.ways[wi].way_id for wi in wis if not self.ways[wi].covered)
                 for s in comp:
                     h[s] = float(self.terrain.sample(*self.pos[s])) + self.lift
+                self._register_covered(wis, h, registered)
                 continue
             chain = self._chain(comp, anchors)
             if chain is None and tunnel:
@@ -225,15 +226,7 @@ class RoadNetwork:
                         self._floor[s] = max(self._floor.get(s, -np.inf), float(y))
                 for s, y in zip(chain[1:-1], ys[1:-1]):
                     h[s] = float(y)
-            if self.clearance is not None:
-                # A bridge over a covered road clears its box (NetWay.clearance).
-                for wi in wis:
-                    w = self.ways[wi]
-                    if w.covered and wi not in registered and all(i in h for i in w.sid):
-                        registered.add(wi)
-                        self._deck_item[wi] = len(self.clearance.items)
-                        self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
-                                           w.nodes, ramp=True)
+            self._register_covered(wis, h, registered)
             if not tunnel and self.clearance is not None:
                 # A way may continue in another component (a ground node in its middle): add it
                 # once all its points have heights.
@@ -400,6 +393,19 @@ class RoadNetwork:
             prev, cur = cur, nxt[0]
             chain.append(cur)
         return chain if len(chain) == len(comp) + 2 and set(chain[1:-1]) == cset else None
+
+    def _register_covered(self, wis: list[int], h: dict[int, float], registered: set[int]) -> None:
+        """A bridge over a covered road clears its box (NetWay.clearance): register the covered
+        ways of a solved component as Clearance items."""
+        if self.clearance is None:
+            return
+        for wi in wis:
+            w = self.ways[wi]
+            if w.covered and wi not in registered and all(i in h for i in w.sid):
+                registered.add(wi)
+                self._deck_item[wi] = len(self.clearance.items)
+                self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
+                                   w.nodes, ramp=True)
 
     def _over_covered(self, h: dict[int, float]) -> None:
         """Ground roads mapped over a covered road's box (a street on the roof of an
