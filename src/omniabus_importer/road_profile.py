@@ -6,6 +6,8 @@ positive to the left of the way direction.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 
 # Lane width (m) by highway class; service roads are single-lane by default.
@@ -64,9 +66,10 @@ def _float(v: str | None) -> float | None:
     if not v:
         return None
     try:
-        return float(v.replace("m", "").replace(",", ".").strip())
+        f = float(v.replace("m", "").replace(",", ".").strip())
     except ValueError:
         return None
+    return f if math.isfinite(f) else None
 
 
 def _sidewalks(tags) -> tuple[bool, bool]:

@@ -495,23 +495,28 @@ def _sub_centreline(line: RoadLine, d0: float, d1: float, bank=None) -> Centreli
 
 
 def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, sidewalks: _MeshBucket,
-                   kerbs: _MeshBucket, markings: _MeshBucket, bank=None, elevated: set | None = None) -> None:
+                   kerbs: _MeshBucket, markings: _MeshBucket, bank=None, elevated: dict | None = None) -> None:
     """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines.
     All paint inside a junction (zebras, priority lines, stop lines) is draped onto its surface,
     which blends the roads there. A junction whose arms are all on structures (ramps meeting in a
-    tunnel or under a cover) is not ground: its surface goes into `elevated` (carriageway parts)."""
+    tunnel or under a cover) is not ground: its surface, kerbs and sidewalks go into `elevated`."""
     surfaces = Surfaces(layout.junctions)
-    for j, mesh in zip(layout.junctions, surfaces.meshes):
-        if elevated is not None and mesh and j.arms and all(lines[a.line].bridge for a in j.arms):
-            elevated.add(len(carriageway.parts))
+    on_structure = [bool(j.arms) and all(lines[a.line].bridge for a in j.arms) for j in layout.junctions]
+    for j, mesh, up in zip(layout.junctions, surfaces.meshes, on_structure):
+        if elevated is not None and mesh and up:
+            elevated["roads"].add(len(carriageway.parts))
         carriageway.add(mesh)
-    for j in layout.junctions:
+    for j, up in zip(layout.junctions, on_structure):
+        marks = (len(sidewalks.parts), len(kerbs.parts))
         for k, (pts, ys) in enumerate(j.kerbs):
             dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
             kb = j.kerb_banks[k] if k < len(j.kerb_banks) else None
             c = Centreline(pts, offset_normals(pts), ys, dist, kb)  # carriageway on the left
             sidewalks.add(_strip(c, -SIDEWALK_WIDTH, 0.0, KERB_HEIGHT))
             kerbs.add(_wall(c, 0.0, 0.0, KERB_HEIGHT, facing_left=True))
+        if elevated is not None and up:
+            elevated["sidewalks"].update(range(marks[0], len(sidewalks.parts)))
+            elevated["kerbs"].update(range(marks[1], len(kerbs.parts)))
     for s in layout.zebras + layout.stop_lines:
         c = _sub_centreline(lines[s.line], s.d0, s.d1,
                             None if bank is None else (lambda dd, li=s.line: bank(li, dd)))
@@ -1944,7 +1949,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             elevated["kerbs"].update(range(marks[2], len(kerbs.parts)))
     say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
         f"stripes, {len(layout.stop_lines)} stop lines")
-    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank, elevated["roads"])
+    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank, elevated)
     _add_junction_caps(profiles, layout.joins, carriageway)
     # Paths never lie on the carriageway: cut them where they cross a road or a junction.
     on_road = drivable_surface([(LineString(nw.xz), prof.width) for nw, prof in drivable

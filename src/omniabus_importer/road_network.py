@@ -414,32 +414,33 @@ class RoadNetwork:
             return
         joined = {n for wi in cov for n in self.ways[wi].nodes}
         lines = [shapely.LineString(self.ways[wi].sxz) for wi in cov]
-        reach = np.array([self.ways[wi].half_width + 0.5 + st.TUBE_SHELL + st.SHARED_GAP for wi in cov])
+        # over the box: the road's own surface reaches onto the box (its walls), not beside it
+        reach = np.array([self.ways[wi].half_width + 0.5 + st.TUBE_SHELL for wi in cov])
         tree = shapely.STRtree(lines)
         top = st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER
-        sids, pos = [], []
+        sids, pos, halves = [], [], []
         for w in self.ways:
-            if not (w.bridge or w.tube):
-                sids += w.sid
-                pos.append(w.sxz)
+            if w.bridge or w.tube:
+                continue
+            own = np.array([w.xz[k] for k, n in enumerate(w.nodes) if n in joined]).reshape(-1, 2)
+            keep = np.ones(len(w.sid), bool)
+            if len(own):  # a road joining the covered network keeps its level near its own joints
+                keep = cKDTree(own).query(w.sxz)[0] >= OVER_COVERED_JOINT
+            sids += [s for s, k in zip(w.sid, keep) if k]
+            pos.append(w.sxz[keep])
+            halves += [w.half_width] * int(keep.sum())
         if not sids:
             return
-        sids = np.array(sids)
-        pos = np.vstack(pos)
-        joints = np.array([w.xz[k] for w in self.ways if not (w.bridge or w.tube)
-                           for k, n in enumerate(w.nodes) if n in joined]).reshape(-1, 2)
-        if len(joints):  # roads joining the covered network keep their level near the joint
-            far = cKDTree(joints).query(pos, distance_upper_bound=OVER_COVERED_JOINT)[0] >= OVER_COVERED_JOINT
-            sids, pos = sids[far], pos[far]
+        sids, pos, halves = np.array(sids), np.vstack(pos), np.array(halves)
         pts = shapely.points(pos)
-        pi, li = tree.query(pts, predicate="dwithin", distance=float(reach.max()))
+        pi, li = tree.query(pts, predicate="dwithin", distance=float(reach.max() + halves.max()))
         for c in np.unique(li):
             sel = pi[li == c]
             cw = self.ways[cov[c]]
             t = shapely.line_locate_point(lines[c], pts[sel])
             d = shapely.distance(pts[sel], lines[c])
             yc = np.interp(t, st.arclength(cw.sxz), [h[j] for j in cw.sid])
-            ok = (t > 0.0) & (t < lines[c].length) & (d <= reach[c])
+            ok = (t > 0.0) & (t < lines[c].length) & (d - halves[sel] < reach[c])
             for s, y, good in zip(sids[sel], yc, ok):
                 if good and h[int(s)] >= y - 2.0:  # (not passing under a raised stretch of it)
                     self._floor[int(s)] = max(self._floor.get(int(s), -np.inf), float(y) + top)

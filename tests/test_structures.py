@@ -1479,14 +1479,45 @@ def test_a_lower_carriageway_taken_in_leaves_no_sawtooth_floor():
         assert (t.y[inner] <= 0.0 + 1e-6).all()
 
 
-def test_fill_never_raises_a_water_bed_over_a_shallow_tube():
+def test_fill_raises_a_water_bed_only_to_the_roof_top():
+    """A river over a shallow tube keeps its bed where it is above the roof; a bed carved deeper
+    (into the tube) comes up to the roof top, never stays inside the tube."""
     terrain = _grid(0.0)
     xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
-    river = np.abs(xs - 30.0) < 6.0
-    terrain.h[:, river] = -2.0  # the water carve's bed across the tube
+    high, deep = np.abs(xs - 30.0) < 6.0, np.abs(xs + 30.0) < 6.0
+    terrain.h[:, high] = -2.0
+    terrain.h[:, deep] = -6.0
     water = np.zeros(terrain.h.shape, bool)
-    water[:, river] = True
+    water[:, high | deep] = True
     pts = st.densify(np.array([[-100.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
-    st.fill(terrain, [(pts, np.full(len(pts), -3.0), 6.5, 5.5, False, False)], water=water)
-    assert np.all(terrain.h[:, river] == -2.0)
-    assert float(terrain.sample(np.array([-50.0]), np.array([0.0]))[0]) == pytest.approx(-3.0 + 5.5 + st.FILL_COVER)
+    st.fill(terrain, [(pts, np.full(len(pts), -9.0), 6.5, 5.5, False, False)], water=water)
+    zs = terrain.min_z + np.arange(terrain.h.shape[0]) * terrain.spacing
+    over = np.abs(zs) <= 6.5
+    assert np.all(terrain.h[over][:, high] == -2.0)  # above the roof top (-3.0): kept
+    assert np.allclose(terrain.h[over][:, deep], -9.0 + 5.5 + st.TUBE_SHELL)  # up to the roof top only
+    assert float(terrain.sample(np.array([-60.0]), np.array([0.0]))[0]) == pytest.approx(0.0)  # ground above target
+
+
+def test_over_covered_lifts_an_unconnected_street_near_a_portal_but_not_a_road_beside_the_box():
+    t = Terrain(np.zeros((160, 160), np.float32), 2.0, -160.0, -160.0)
+    ways = [NetWay(1, [1, 2], np.array([[-150.0, 0.0], [-80.0, 0.0]]), 6.0, False),
+            NetWay(2, [2, 3], np.array([[-80.0, 0.0], [80.0, 0.0]]), 6.0, False, covered=True),
+            NetWay(3, [3, 4], np.array([[80.0, 0.0], [150.0, 0.0]]), 6.0, False),
+            # a street crossing over the box 20 m inside the portal, not joined to the motorway
+            NetWay(4, [5, 6], np.array([[-60.0, -60.0], [-60.0, 60.0]]), 3.0, False),
+            # a road running beside the box (clear of its walls)
+            NetWay(5, [7, 8], np.array([[-50.0, 12.0], [50.0, 12.0]]), 2.0, False)]
+    net = RoadNetwork(ways, t, 0.1)
+    _, yc = net.profile(ways[1])
+    pts, y = net.profile(ways[3])
+    assert y[np.abs(pts[:, 1]) < 3.0].min() >= yc.max() + st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER - 0.05
+    assert np.abs(net.profile(ways[4])[1]).max() < 1.0
+
+
+def test_a_non_finite_width_tag_is_ignored():
+    from omniabus_importer.road_profile import _float
+    assert _float("inf") is None and _float("nan") is None and _float("7,5 m") == pytest.approx(7.5)
+    w = _road_tube(1, [1, 2], [[0, 0], [100, 0]], kind="covered", layer=0, half=float("inf"))
+    tubes, holes, _ = st.build_tubes([w], _flat(0.0))
+    assert tubes and all(np.isfinite(t.width) and t.width <= st.MAX_TUBE_WIDTH for t in tubes)
+    assert all(Polygon(h).is_valid for h in holes)

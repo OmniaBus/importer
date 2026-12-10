@@ -1771,7 +1771,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                               not inner[0], not inner[1]))
             continue
         floor = y - TRACK_HEIGHT if w0.carries == RAIL else y
-        chain_half = max(w.half for w, _ in ch)
+        chain_half = float(np.clip(max(w.half for w, _ in ch), 0.5, 29.0))  # (a broken width tag)
         width = max(2.0 * chain_half + 1.0, 3.0)
         flags = UNLIT if w0.tags.get("lit") == "no" else 0
         at_grade = any(w.tunnel == "covered" for w, _ in ch)
@@ -2181,8 +2181,8 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
     one sample further out, so no terrain triangle dips into the tube and a cut-and-cover tunnel
     or a covered road at ground level carries the ground (park, grass) on its roof. Ground that is
     already higher stays; so do `protect`ed samples (roads, rails, water) above the crown (a street
-    crossing over a shallow tunnel). `water` samples (beds carved by the water pass) are never
-    raised: a river over a shallow tunnel keeps its bed.
+    crossing over a shallow tunnel). `water` samples (beds carved by the water pass) are raised
+    only to the roof top: a river over a shallow tunnel keeps its bed above the roof.
 
     At a portal the fill starts a sample and a half inside, so the ground in front of the portal
     (under the approach road) keeps its level; the portal hole (PORTAL_HOLE_IN) covers the slope.
@@ -2225,8 +2225,11 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             raise_ = sub < target
             if protect is not None:
                 raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
-            if water is not None:
-                raise_ &= ~water[rr[seg], cc[seg]]
+            if water is not None:  # a water bed only up to the roof top (never inside the tube)
+                target = np.where(water[rr[seg], cc[seg]], np.minimum(target, crown + TUBE_SHELL), target)
+                raise_ = sub < target
+                if protect is not None:
+                    raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
             h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 
