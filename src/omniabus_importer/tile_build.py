@@ -2079,7 +2079,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             structures.carve(t.layer0_terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
             t.layer0_terrain.h = t.layer0_terrain.h.astype(np.float32)
         water.carve(t.terrain, t.to_w, t.from_w)
-        water_bed = t.terrain.h != before_water  # the cover fill never raises these
+        water_bed = t.terrain.h != before_water  # the cover fill raises these only to a tube's roof top
         # Rail beds after roads and water, never on road surfaces or water beds.
         rail.carve(t.terrain, moved([rail_lines[k] for k in near(rail_box)]),
                    protect=(road_weight >= 1.0) | (t.terrain.h != before_water),

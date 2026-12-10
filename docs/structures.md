@@ -174,8 +174,9 @@ crown (a cut-and-cover tunnel whose roof the terrain model does not show, a cove
 ground level, the first metres behind a portal), it is raised to that over the tube and its
 walls (0.5 m), and to the roof top one sample further out. So no terrain reaches into a tube, and
 the roof carries the ground: grass, the park or the landuse on top, trees. Ground already higher
-stays, and so do roads and rails above the crown (a street over a shallow tunnel) and every water
-bed (a river over a shallow tunnel keeps its bed). At a
+stays, and so do roads and rails above the crown (a street over a shallow tunnel); a water bed is
+raised only to the roof top, never to the full cover (a river over a shallow tunnel keeps its bed
+where it is above the roof). At a
 portal the fill starts 1.5 samples inside: the approach road keeps its ground, and the slope
 between lies in the portal hole.
 

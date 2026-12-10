@@ -1679,7 +1679,10 @@ def _merge_overlaps(bores: list[_Bore]) -> None:
     rank = sorted(range(len(bores)), key=lambda k: (bores[k].half, float(bores[k].s[-1]), -bores[k].osm_id))
     order = {k: r for r, k in enumerate(rank)}
     for gi in rank:  # narrowest first: a tube taken in is gone before it could take others in
-        for hi in tree.query(lines[gi].buffer(bores[gi].half + widest + SHARED_GAP)):
+        # (with the extents tubes have already been widened to)
+        g_ext = max(float(bores[gi].left.max()), float(bores[gi].right.max()))
+        widest = max(widest, max(max(float(b.left.max()), float(b.right.max())) for b in bores))
+        for hi in tree.query(lines[gi].buffer(g_ext + widest + SHARED_GAP)):
             if order[hi] > order[gi]:  # (a footway or a tram beside a road in one bore, too)
                 _widen(bores[hi], bores[gi])
 

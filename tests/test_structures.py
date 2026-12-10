@@ -1608,3 +1608,23 @@ def test_short_covered_systems_are_ground_roads_unless_named():
                                                            "tunnel:name": "Kurz"})
     long_ = (4, [4, 5], np.array([[0.0, 50.0], [80.0, 50.0]]), {"highway": "primary", "covered": "yes"})
     assert st.short_covered([a, b, far, long_]) == {1, 2}
+
+
+def test_a_covered_road_at_a_dead_end_is_kept():
+    t = Terrain(np.zeros((120, 120), np.float32), 2.0, -120.0, -120.0)
+    ways = [NetWay(1, [1, 2], np.array([[-110.0, 0.0], [-60.0, 0.0]]), 6.0, False),
+            NetWay(2, [2, 3], np.array([[-60.0, 0.0], [100.0, 0.0]]), 6.0, False, covered=True)]
+    net = RoadNetwork(ways, t, 0.1)
+    assert not net.dropped
+    assert np.abs(net.profile(ways[1])[1]).max() < 1.0
+
+
+def test_a_tube_widened_earlier_still_takes_in_a_carriageway_close_to_its_new_wall():
+    """C1 widened over a ramp now ends 2.5 m from C2 (< SHARED_GAP): they share one tube, no
+    two walls with a slot of rock between them."""
+    c1 = _road_tube(1, [1, 2], [[0, 0], [300, 0]], half=5.0)
+    ramp = _road_tube(2, [3, 4], [[0, 11.5], [300, 11.5]], half=3.0)
+    c2 = _road_tube(3, [5, 6], [[0, 24], [300, 24]], half=6.0)
+    tubes, _, _ = st.build_tubes([c1, ramp, c2], _flat(40.0))
+    mid = [t for t in tubes if t.pts[:, 0].min() < 150 < t.pts[:, 0].max()]
+    assert len(mid) == 1
