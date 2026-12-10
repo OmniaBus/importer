@@ -2225,11 +2225,12 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             raise_ = sub < target
             if protect is not None:
                 raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
-            if water is not None:  # a water bed only up to the roof top (never inside the tube)
-                target = np.where(water[rr[seg], cc[seg]], np.minimum(target, crown + TUBE_SHELL), target)
+            if water is not None:  # a water bed only up to the roof top (never inside the roof slab)
+                wet = water[rr[seg], cc[seg]]
+                target = np.where(wet, np.minimum(target, crown + TUBE_SHELL), target)
                 raise_ = sub < target
                 if protect is not None:
-                    raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
+                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & (sub >= crown))
             h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 

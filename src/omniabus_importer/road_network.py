@@ -428,7 +428,7 @@ class RoadNetwork:
                 keep = cKDTree(own).query(w.sxz)[0] >= OVER_COVERED_JOINT
             sids += [s for s, k in zip(w.sid, keep) if k]
             pos.append(w.sxz[keep])
-            halves += [w.half_width] * int(keep.sum())
+            halves += [min(w.half_width, st.MAX_TUBE_WIDTH / 2)] * int(keep.sum())  # (a broken width tag)
         if not sids:
             return
         sids, pos, halves = np.array(sids), np.vstack(pos), np.array(halves)

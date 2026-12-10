@@ -1506,8 +1506,11 @@ def test_over_covered_lifts_an_unconnected_street_near_a_portal_but_not_a_road_b
             # a street crossing over the box 20 m inside the portal, not joined to the motorway
             NetWay(4, [5, 6], np.array([[-60.0, -60.0], [-60.0, 60.0]]), 3.0, False),
             # a road running beside the box (clear of its walls)
-            NetWay(5, [7, 8], np.array([[-50.0, 12.0], [50.0, 12.0]]), 2.0, False)]
+            NetWay(5, [7, 8], np.array([[-50.0, 12.0], [50.0, 12.0]]), 2.0, False),
+            # a far road with a broken width tag (3500 instead of 3.5)
+            NetWay(6, [9, 10], np.array([[-50.0, 140.0], [50.0, 140.0]]), 1750.0, False)]
     net = RoadNetwork(ways, t, 0.1)
+    assert np.abs(net.profile(ways[5])[1]).max() < 1.0
     _, yc = net.profile(ways[1])
     pts, y = net.profile(ways[3])
     assert y[np.abs(pts[:, 1]) < 3.0].min() >= yc.max() + st.TUBE_HEIGHT[st.ROAD] + st.FILL_COVER - 0.05
@@ -1521,3 +1524,41 @@ def test_a_non_finite_width_tag_is_ignored():
     tubes, holes, _ = st.build_tubes([w], _flat(0.0))
     assert tubes and all(np.isfinite(t.width) and t.width <= st.MAX_TUBE_WIDTH for t in tubes)
     assert all(Polygon(h).is_valid for h in holes)
+
+
+def test_fill_raises_a_protected_water_bed_out_of_the_roof_slab():
+    """A water bed is in `protect` too: one just above the crown (inside the roof slab) still comes
+    up to the roof top."""
+    terrain = _grid(0.0)
+    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
+    bed = np.abs(xs - 30.0) < 6.0
+    terrain.h[:, bed] = -3.3  # crown -3.5, roof top -3.0
+    water = np.zeros(terrain.h.shape, bool)
+    water[:, bed] = True
+    pts = st.densify(np.array([[-100.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
+    st.fill(terrain, [(pts, np.full(len(pts), -9.0), 6.5, 5.5, False, False)], protect=water.copy(), water=water)
+    zs = terrain.min_z + np.arange(terrain.h.shape[0]) * terrain.spacing
+    assert np.allclose(terrain.h[np.abs(zs) <= 6.5][:, bed], -3.0)
+
+
+def test_junctions_on_structures_are_elevated_with_their_kerbs_and_sidewalks():
+    from types import SimpleNamespace
+
+    from omniabus_importer.tile_build import _add_junctions, _MeshBucket
+
+    def junction(x0, line):
+        poly = Polygon([(x0, 0), (x0 + 10, 0), (x0 + 10, 10), (x0, 10)])
+        kerb = (np.array([[x0, 12.0], [x0 + 10, 12.0]]), np.zeros(2))
+        return SimpleNamespace(arms=[SimpleNamespace(line=line)], kerbs=[kerb], kerb_banks=[], polygon=poly,
+                               surface=lambda: (np.array([[x0, 0, 0], [x0 + 10, 0, 0], [x0, 0, 10]], float),
+                                                np.array([[0, 1, 2]])))
+
+    lines = [SimpleNamespace(bridge=True), SimpleNamespace(bridge=False)]
+    layout = SimpleNamespace(junctions=[junction(0.0, 0), junction(100.0, 1)], zebras=[], stop_lines=[])
+    buckets = [_MeshBucket() for _ in range(4)]
+    elevated = {"roads": set(), "sidewalks": set(), "kerbs": set()}
+    _add_junctions(layout, lines, *buckets, elevated=elevated)
+    carriageway, sidewalks, kerbs, _ = buckets
+    assert elevated["roads"] == {0} and len(carriageway.parts) == 2
+    assert elevated["sidewalks"] == {0} and len(sidewalks.parts) == 2
+    assert elevated["kerbs"] == {0} and len(kerbs.parts) == 2
