@@ -423,10 +423,13 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
     return np.minimum(lo + np.arange(n) * spacing, hi)
 
 
-def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> None:
-    """A plane disc where ways simply continue into each other (closes the wedge gaps)."""
+def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket, elevated: set | None = None) -> None:
+    """A plane disc where ways simply continue into each other (closes the wedge gaps). Not on
+    bridges; where all the ways are in a tube (tunnel, covered road) the disc is not ground: its
+    part goes into `elevated` (the ground there is the cover over the tube)."""
     arms: dict[int, list] = {}
     info: dict[int, tuple[np.ndarray, float, float]] = {}
+    in_tube: dict[int, bool] = {}
     for nw, prof, pts, ys in profiles:
         if nw.bridge:
             continue
@@ -435,6 +438,7 @@ def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> N
             if nid not in joins:
                 continue
             p = nw.xz[k]
+            in_tube[nid] = in_tube.get(nid, True) and (nw.tunnel or nw.covered)
             i = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
             h = float(ys[i])
             centre, _, rad = info.get(nid, (p, h, 0.0))
@@ -450,6 +454,8 @@ def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket) -> N
                     arms.setdefault(nid, []).append((d / n, (float(ys[j]) - h) / n))
     for nid, (p, h, rad) in info.items():
         v, f = planar_cap(p, h - 0.008, arms.get(nid, []), rad)
+        if elevated is not None and in_tube.get(nid, False):
+            elevated.add(len(carriageway.parts))
         carriageway.parts.append(trimesh.Trimesh(v, f, process=False))
 
 
@@ -493,20 +499,28 @@ def _sub_centreline(line: RoadLine, d0: float, d1: float, bank=None) -> Centreli
 
 
 def _add_junctions(layout, lines: list[RoadLine], carriageway: _MeshBucket, sidewalks: _MeshBucket,
-                   kerbs: _MeshBucket, markings: _MeshBucket, bank=None) -> None:
+                   kerbs: _MeshBucket, markings: _MeshBucket, bank=None, elevated: dict | None = None) -> None:
     """Junction surfaces, corner kerbs with their sidewalks, zebra crossings and stop lines.
     All paint inside a junction (zebras, priority lines, stop lines) is draped onto its surface,
-    which blends the roads there."""
+    which blends the roads there. A junction whose arms are all on structures (ramps meeting in a
+    tunnel or under a cover) is not ground: its surface, kerbs and sidewalks go into `elevated`."""
     surfaces = Surfaces(layout.junctions)
-    for mesh in surfaces.meshes:
+    on_structure = [bool(j.arms) and all(lines[a.line].bridge for a in j.arms) for j in layout.junctions]
+    for j, mesh, up in zip(layout.junctions, surfaces.meshes, on_structure):
+        if elevated is not None and mesh and up:
+            elevated["roads"].add(len(carriageway.parts))
         carriageway.add(mesh)
-    for j in layout.junctions:
+    for j, up in zip(layout.junctions, on_structure):
+        marks = (len(sidewalks.parts), len(kerbs.parts))
         for k, (pts, ys) in enumerate(j.kerbs):
             dist = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
             kb = j.kerb_banks[k] if k < len(j.kerb_banks) else None
             c = Centreline(pts, offset_normals(pts), ys, dist, kb)  # carriageway on the left
             sidewalks.add(_strip(c, -SIDEWALK_WIDTH, 0.0, KERB_HEIGHT))
             kerbs.add(_wall(c, 0.0, 0.0, KERB_HEIGHT, facing_left=True))
+        if elevated is not None and up:
+            elevated["sidewalks"].update(range(marks[0], len(sidewalks.parts)))
+            elevated["kerbs"].update(range(marks[1], len(kerbs.parts)))
     for s in layout.zebras + layout.stop_lines:
         c = _sub_centreline(lines[s.line], s.d0, s.d1,
                             None if bank is None else (lambda dd, li=s.line: bank(li, dd)))
@@ -1034,7 +1048,7 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
     """
     style = STYLE.lighting
     mapped: list[Lamp] = []
-    road_lines = [LineString(pts) for nw, _, pts, _ in profiles if not nw.bridge and not nw.tunnel]
+    road_lines = [LineString(pts) for nw, _, pts, _ in profiles if not _structural(nw)]
     roads_union = shapely.union_all(road_lines) if road_lines else None
     road_edge = NearestEdge(roads_union) if roads_union is not None else None
     for n in osmium.FileProcessor(cfg.pbf, osmium.osm.NODE):
@@ -1054,7 +1068,7 @@ def _street_lights(cfg: RegionConfig, to_w, region_box, surf: Surface, profiles,
 
     generated: list[Lamp] = []
     for nw, prof, pts, _ in profiles:
-        if nw.bridge or nw.tunnel or not lit_by_way.get(nw.way_id, False):
+        if _structural(nw) or not lit_by_way.get(nw.way_id, False):
             continue
         half = prof.width / 2
         hanging = []
@@ -1545,10 +1559,20 @@ def _clearance(extras: structures.OsmExtras, path_ways, surf: Surface, over) -> 
     return c
 
 
+MAX_HALF_WIDTH = structures.MAX_TUBE_WIDTH / 2  # m, widest road the network and the structures take
+
+
+def _structural(nw: NetWay) -> bool:
+    """A way on a structure (bridge, tunnel, covered road): drawn at its decided level, not on the
+    ground."""
+    return nw.bridge or nw.tunnel or nw.covered
+
+
 def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarray, tags: dict) -> structures.StructureWay:
     """A drivable bridge/tunnel way with the network's profile, for the structures module."""
     return structures.StructureWay(nw.way_id, structures.ROAD, list(nw.nodes), np.asarray(pts, float), np.asarray(ys, float),
-                           nw.half_width, nw.layer, tags, nw.bridge, "tunnel" if nw.tunnel else None,
+                           nw.half_width, nw.layer, tags, nw.bridge,
+                           "covered" if nw.covered else "tunnel" if nw.tunnel else None,
                            (prof.sidewalk_left, prof.sidewalk_right))
 
 
@@ -1814,12 +1838,19 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if not LineString(xz).intersects(region_box):
             continue
         is_bridge = structures.is_bridge(tags)
-        is_tunnel = structures.tunnel_kind(tags) == "tunnel" and not is_bridge
+        kind = None if is_bridge else structures.tunnel_kind(tags)
+        is_tunnel = kind == "tunnel"
         layer = structures.layer_of(tags, 1 if is_bridge else (-1 if is_tunnel else 0))
         if prof is not None:
-            drivable.append((NetWay(w.id, list(ids), xz, prof.total_half_width, is_bridge, is_tunnel, layer,
-                                    prof.rank, structures.road_clearance(tags)), prof))
-            if is_bridge or is_tunnel:
+            # A bridge over a covered road clears its box and the soil the cover fill puts on it.
+            clear = structures.road_clearance(tags)
+            if kind == "covered":
+                clear = max(clear, structures.TUBE_HEIGHT[structures.ROAD] + structures.FILL_COVER)
+            # (half width capped: a broken width tag must not make km-sized holes or lifts)
+            drivable.append((NetWay(w.id, list(ids), xz, min(prof.total_half_width, MAX_HALF_WIDTH), is_bridge,
+                                    is_tunnel, layer,
+                                    prof.rank, clear, covered=kind == "covered"), prof))
+            if is_bridge or kind in ("tunnel", "covered"):
                 structure_tags[w.id] = dict(tags)
             lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
             road_meta.append((LineString(xz), {"osm_id": w.id, "highway": prof.highway, "name": tags.get("name", ""),
@@ -1831,6 +1862,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         else:
             path_ways.append((xz, pw, tags.get("footway") == "sidewalk", False))
 
+    # A short covered=yes stretch (under a building, a skywalk) is an ordinary ground road.
+    short = structures.short_covered([(nw.way_id, nw.nodes, nw.xz, structure_tags[nw.way_id])
+                                      for nw, _ in drivable if nw.covered])
+    for nw, _ in drivable:
+        if nw.way_id in short:
+            nw.covered = False
+            nw.clearance = structures.road_clearance(structure_tags.pop(nw.way_id))
     say("bridges and tunnels: rail, waterways, outlines")
     extras = structures.scan_osm(cfg.pbf, to_w, region_box)
     over = _ground_or_water(surf, water)
@@ -1838,7 +1876,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("road network: profiles")
     # The junction layout depends only on the plan view: lay it out once without heights to
     # know where each junction plane reaches, solve the profiles, then lay it out for real.
-    flat = [RoadLine(nw.nodes, nw.xz, nw.xz, np.zeros(len(nw.xz)), prof, nw.bridge or nw.tunnel)
+    flat = [RoadLine(nw.nodes, nw.xz, nw.xz, np.zeros(len(nw.xz)), prof, _structural(nw))
             for nw, prof in drivable]
     specs = junction_specs(build_junctions(flat, crossings - unmarked, signals, signal_dirs))
     net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs)
@@ -1846,7 +1884,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
     profiles = [(nw, prof, *net.profile(nw)) for nw, prof in drivable]
-    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, nw.bridge or nw.tunnel, nw.tunnel)
+    lines = [RoadLine(nw.nodes, nw.xz, pts, ys, prof, _structural(nw), nw.tunnel or nw.covered)
              for nw, prof, pts, ys in profiles]
     layout = build_junctions(lines, crossings - unmarked, signals, signal_dirs)
     bank_ends, shift_ends = apply_planes(layout, lines, net.planes)
@@ -1882,23 +1920,26 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("bridges and tunnels: profiles, decks, supports, tubes")
     on_path = {True: ROAD_LIFT - 0.02 + KERB_HEIGHT, False: ROAD_LIFT - 0.02}
     # Rail bridges/tunnels start at the height of the approaching track (rail.py decides it).
-    road_refs = [rail.RoadRef(nw.way_id, pts, ys, prof.width / 2, nw.bridge, prof.total_half_width, nw.tunnel)
+    road_refs = [rail.RoadRef(nw.way_id, pts, ys, prof.width / 2, nw.bridge, prof.total_half_width,
+                              nw.tunnel or nw.covered)
                  for nw, prof, pts, ys in profiles]
     ground_paths = [(xz, pw) for xz, pw, _, is_bridge in path_ways if not is_bridge]
     rail_data = rail.read(cfg.pbf, to_w, region_box, _road_widths)
     rail_beds = rail.BedIndex(road_refs, ground_paths, rail_data.squares, ways=rail_data.ways)
     other = structures.standalone(path_structures + structures.own_rail_structures(extras.rails, [
-                                      (nw.xz, nw.half_width) for nw, _ in drivable if nw.bridge or nw.tunnel]) +
+                                      (nw.xz, nw.half_width) for nw, _ in drivable if _structural(nw)]) +
                           [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
                           lambda w, p: rail.approach_level(rail_beds, w.tags, p, surf.sample)
                           if w.carries == structures.RAIL else None)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
-                   for nw, prof, pts, ys in profiles if nw.bridge or nw.tunnel] + other
+                   for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
-    tubes, holes, cuttings = structures.build_tubes(
-        struct_ways, surf.sample, lambda w: w.half + (FLAT_MARGIN + 2.0 if w.carries == structures.ROAD else 1.0))
+    spacing = max((t.spacing for t in tiles), default=1.6)
+    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing)
+    holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
+                                                 if not _structural(nw)], spacing)
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
         f"{len(holes)} portal holes")
     stacked = structures.stacking_conflicts(decks)
@@ -1924,11 +1965,11 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             elevated["kerbs"].update(range(marks[2], len(kerbs.parts)))
     say(f"junctions: {len(layout.junctions)} polygons, {len(net.planes)} on planes, {len(layout.zebras)} zebra "
         f"stripes, {len(layout.stop_lines)} stop lines")
-    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank)
-    _add_junction_caps(profiles, layout.joins, carriageway)
+    _add_junctions(layout, lines, carriageway, sidewalks, kerbs, markings, bank, elevated)
+    _add_junction_caps(profiles, layout.joins, carriageway, elevated["roads"])
     # Paths never lie on the carriageway: cut them where they cross a road or a junction.
     on_road = drivable_surface([(LineString(nw.xz), prof.width) for nw, prof in drivable
-                                if not (nw.bridge or nw.tunnel)], [j.polygon for j in layout.junctions])
+                                if not _structural(nw)], [j.polygon for j in layout.junctions])
     before = overlap_area(ground_paths, on_road)
     clipped_ways = [(piece, pw, raised) for xz, pw, raised, _ in path_ways for piece in clip_path(xz, on_road)]
     after = overlap_area([(xz, pw) for xz, pw, _ in clipped_ways], on_road)
@@ -1969,6 +2010,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # Rail beds blend out over up to MAX_BLEND (more than `reach` below): search wider for them.
     rail_box = _lines_bbox([(p, y, hw + rail.MAX_BLEND + 1.0) for p, y, hw in rail_lines])
     cutting_box = _lines_bbox(cuttings)
+    # Cover fill over the tubes (dense centrelines; reach = walls + one sample + margin).
+    fill_tubes = []
+    for tb in tubes:
+        if tb.carries != structures.WATER:
+            p = structures.densify(tb.pts, structures.DECK_STEP)
+            fill_tubes.append((p, np.interp(structures.arclength(p), structures.arclength(tb.pts), tb.y),
+                               tb.width / 2, tb.height, tb.portal_start, tb.portal_end))
+    fill_lines = [(p, y, half + structures.TUBE_SHELL + 4.0) for p, y, half, *_ in fill_tubes]
+    fill_box = _lines_bbox(fill_lines)
     deck_lines = [(d.pts, d.y, float(max(d.w_left.max(), d.w_right.max()))) for d in decks]
     deck_box = _lines_bbox(deck_lines)
     reach = 2.0 + 4.0 + 1.0  # FLAT_MARGIN + shoulder + a sample
@@ -2029,14 +2079,21 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             structures.carve(t.layer0_terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
             t.layer0_terrain.h = t.layer0_terrain.h.astype(np.float32)
         water.carve(t.terrain, t.to_w, t.from_w)
+        water_bed = t.terrain.h != before_water  # the cover fill raises these only to a tube's roof top
         # Rail beds after roads and water, never on road surfaces or water beds.
         rail.carve(t.terrain, moved([rail_lines[k] for k in near(rail_box)]),
                    protect=(road_weight >= 1.0) | (t.terrain.h != before_water),
                    keep=[(apply(t.from_w, np.column_stack([xz[:, 0], np.zeros(len(xz)), xz[:, 1]]))[:, [0, 2]], hw)
                          for xz, hw in (rail_keep[k] for k in near(keep_box))])
-        # Structures carve pass, last (contract tile-parts): tunnel approach cuttings to road
-        # level, then ground poking into a bridge deck cut below its underside.
+        # Structures carve pass, last (contract tile-parts): path tunnel cuttings to path level,
+        # the cover fill over tubes, then ground poking into a bridge deck cut below its underside.
+        protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail
         carve(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), ROAD_LIFT)
+        # Then the cover fill: the ground over a tube buries its roof (no terrain inside it).
+        near_tubes = near(fill_box)
+        structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
+                                    for k, (q, y, _) in zip(near_tubes, moved([fill_lines[k] for k in near_tubes]))],
+                        protect, water_bed)
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()
@@ -2064,7 +2121,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
 
     say("buildings")
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
-                                    if not nw.bridge and not nw.tunnel]) if profiles else None
+                                    if not _structural(nw)]) if profiles else None
     road_edge = NearestEdge(road_union) if road_union is not None and not road_union.is_empty else road_union
     buildings, building_polys, n_shopfronts = _buildings(cfg, surf, to_w, region_box, owners, road_edge,
                                                             frozenset(w for r in [*routes, *transit] for w in r.way_ids))
@@ -2076,7 +2133,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     say("vegetation and ground cover")
     water_polys = water.cover_polygons()
     rail_bed = rail_plan.footprint()
-    blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable if not nw.tunnel] +
+    blocked = shapely.union_all([LineString(nw.xz).buffer(nw.half_width + 1.0) for nw, _ in drivable if not (nw.tunnel or nw.covered)] +
                                 building_polys + water_polys + ([rail_bed] if rail_bed is not None else []))
     trees, ground_areas, surface_paints = _vegetation(cfg, to_w, region_box, blocked)
     surface_paints = SurfacePaints(surface_paints)
@@ -2121,9 +2178,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             y = tr.y - np.where(tr.bed == rail.EMBEDDED, GROUND_BELOW_ROAD, 0.0)
             centre_profiles.setdefault(tr.way.osm_id, []).append((tr.pts, y, RAIL_SNAP))
     rail_ways = set(centre_profiles) - {nw.way_id for nw, _, _, _ in profiles}
-    centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if nw.bridge or nw.tunnel else GROUND_BELOW_ROAD),
+    centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if _structural(nw) else GROUND_BELOW_ROAD),
                                          PROFILE_SNAP)] for nw, _, pts, ys in profiles})
-    struct_ways = {nw.way_id for nw, _, _, _ in profiles if nw.bridge or nw.tunnel}
+    struct_ways = {nw.way_id for nw, _, _, _ in profiles if _structural(nw)}
     pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
     for r in transit:
         seqs: dict[int, int] = {}

@@ -13,10 +13,11 @@ culverts and the terrain holes at tunnel portals. Code: `src/omniabus_importer/s
 |-----|--------|
 | `bridge=*` (not `no`) on `highway=*` or `railway=rail|light_rail|tram|subway|narrow_gauge|…` | deck |
 | `man_made=bridge` (closed way) | outline: gives type and material to the bridge ways running at least 60 % inside it. Every **road** on it gets its own deck (both carriageways of a motorway, ramps) at its own height; paths and tracks within 20 m of a road ride on that road's deck (widened to cover them, never wider than the outline; paths are levelled onto it). Without a road, the longest chain carries the rest (parallel tracks) |
-| `tunnel=yes|covered` on a highway or railway | tunnel (tube between portals, open cuttings where the ground is too low) |
+| `tunnel=yes` on a highway or railway, `tunnel=covered` on a minor road or railway | tunnel (tube from portal to portal at the OSM ends) |
+| `tunnel=covered` or `covered=yes` on a major road (`motorway` … `tertiary` and their links), or on any other road (not a path) with a `tunnel:name` | covered road ("Einhausung", cut-and-cover box at ground level): box tube from end to end, the road at its own level (a `covered=yes` system shorter than 50 m without `tunnel:name`, e.g. under a building or skywalk, gets no box) |
 | `tunnel=culvert|flooded` on `waterway=*` | culvert (pipe; `carries` = water) |
 | `tunnel=building_passage|passage` | left out as before (not a tunnel; contract `structures`) |
-| `covered=yes` (arcades) | ordinary ground way, no structure |
+| `covered=yes` on other ways (arcades, roofs over yards and platforms) | ordinary ground way, no structure |
 | tunnel components with fewer than two connections to ground roads | left out (underground garages, ramps) |
 
 `layer` orders crossings (default 1 on bridges, −1 in tunnels, 0 otherwise); `bridge:structure`
@@ -83,6 +84,20 @@ truss, suspension and cable-stayed bridges).
   rail 6.5 m; grade: road 7 %, path 8 %, tram 6 %, heavy rail 2.5 %. Rail is judged on the
   ground at the track centre (as RAIL's own `tunnel_profile`); `structure_profiles()` maps each
   OSM way id to its level (rail: track = formation + 0.65 m).
+- **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
+  portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
+  portals over the network (straight by distance along any one way), lowered under the same
+  ceiling as a chain, never lower than the grade allows from the portals, and grade-limited along
+  every link (before: each point between its two nearest portals, which left the Bindermichl
+  carriageways on two levels joined by 30 % links).
+- **Covered roads** are solved like tunnels, but without the cover ceiling: straight (or, in a
+  network, smoothly) between their portals. The terrain model may show the ground beside a raised
+  stretch, or not the road under the roof. They are drawn at their level like tunnel roads (no
+  street lights, not part of the ground surface), and a bridge over one clears its box
+  (5.5 m + 1.5 m roof and soil). A ground road mapped over a covered road's box without a layer (Niedernharter
+  Straße on the Einhausung Niedernhart) is lifted onto the soil over the roof (a lower bound in
+  the second pass, `RoadNetwork._over_covered`); roads joining the covered network (within 40 m
+  of a shared node) and roads clearly below it keep their level.
 - **Culverts**: straight between the ground (stream bed) at both ends.
 
 ## Decks and supports
@@ -121,22 +136,57 @@ truss, suspension and cable-stayed bridges).
 
 ## Tunnels
 
-The tube runs where the lowest ground across it covers the clear height + 0.8 m, at least 4 m
-long and never within the approach zone at the OSM ends (half width + 4 m for roads). Elsewhere
-the tunnel is an open cutting, carved like a road. Each portal gets a terrain hole (tube width
-+ 1 m each side) from the cutting outside up to where the ground is 1.5 m above the crown, so the
+Every tunnel way is in a tube from end to end: OSM maps a tunnel where it is, and the profile
+(above) keeps it under the ground where the grade allows. Ways are chained end to end where two
+tunnel ways meet; an end where another tunnel way continues is inside the tunnel (no portal).
+Each carriageway mapped as a way of its own gets a tube of its own (Bindermichl: one tube per
+direction), unless their clear spaces overlap or come within `SHARED_GAP` (3 m) of each other:
+then the wider tube takes the narrower in (`_merge_overlaps`), so no wall stands in a lane. That
+gives one shared tube for both directions in one bore (Römerbergtunnel), and a tube that widens
+where a ramp leaves or joins a carriageway underground (Bindermichl, Einhausung Niedernhart);
+the ramp's own tube starts where it is clear of the other. Tubes at different levels (one above
+the other) stay apart. A widened tube is cut into pieces wherever what it holds changes by more
+than `MERGE_TOLERANCE` (1.5 m); each piece is wide and high enough for all of it (contract: one
+width per tube record), its centre shifted towards the wider side, pieces OPEN where they meet.
+
+Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
+(a short one under an embankment) keeps under the highest ground over its tunnel system less
+0.8 m, never below `MIN_ROOM` (road 4 m, path 2.5 m, rail 4.5 m). Tube points follow the road
+profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
+
+Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
+nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it.
+Each portal gets a terrain hole (tube width + 1 m each side) from 4 m outside the portal to
+`PORTAL_HOLE_IN` (6 m) inside, or further until the ground is 1.5 m above the crown, so the
 heightfield does not cover the tube mouth. Holes are listed in every tile whose heightfield they
-touch (in that tile's frame). Tunnel roads are drawn at their real level (below the ground) and
-get no street lights; trees and buildings above them are unaffected.
+touch (in that tile's frame). A portal taken into a wider tube (a ramp whose tunnel starts beside
+the carriageway's) gets its own hole where none covers it, and a ground road running inside a tube
+(the approach of such a ramp reaching into it) gets a hole along that stretch
+(`inner_road_holes`; the ground mesh keeps the road at its level and the terrain between it and
+the cover fill would rise inside the tube). A junction whose arms are all on structures (ramps meeting in a tunnel or under a cover, a
+junction on a deck) is drawn at its level like its roads, not as ground. Paths, which have no approach road carved in front of their
+portals, get a cutting 12 m beyond each portal at the portal level. Tunnel roads are drawn at
+their real level (below the ground) and get no street lights; trees and buildings above them are
+unaffected.
+
+**Cover fill** (`structures.fill`): where the ground over a tube is lower than 1.5 m above its
+crown (a cut-and-cover tunnel whose roof the terrain model does not show, a covered road at
+ground level, the first metres behind a portal), it is raised to that over the tube and its
+walls (0.5 m), and to the roof top one sample further out. So no terrain reaches into a tube, and
+the roof carries the ground: grass, the park or the landuse on top, trees. Ground already higher
+stays, and so do roads and rails above the crown (a street over a shallow tunnel); a water bed is
+raised only to the roof top, never to the full cover (a river over a shallow tunnel keeps its bed
+where it is above the roof). At a
+portal the fill starts 1.5 samples inside: the approach road keeps its ground, and the slope
+between lies in the portal hole.
 
 ## Terrain carve passes
 
 Order (contract `tile-parts`): roads → water → rail → **structures** (last). The structures pass
-carves tunnel cuttings to road level (stopping before the portals, whose holes cover the gap) and
-cuts ground that pokes into a deck: below the underside − 0.3 m in the spans; within 3 m of a
+carves the path cuttings in front of tunnel portals, then the cover fill over the tubes, then cuts
+ground that pokes into a deck: below the underside − 0.3 m in the spans; within 3 m of a
 true end only 0.1 m below the deck top (the embankment is hidden inside the deck body there, the
-abutment stands in front of it). Ground lower than that, and the ground above tubes, stays
-natural.
+abutment stands in front of it). Ground lower than that stays natural.
 
 ## Tile split
 

@@ -11,13 +11,15 @@ and with RAIL; this module decides the HEIGHTS of those ways and the structure a
   Rail decks are a straight interpolation between the track heights at their ends (cross-pair
   rule with RAIL). Supports: abutments at both true ends, piers spaced by type that never stand
   on a way underneath and only where the deck is high enough.
-- Tunnels (tunnel=yes|covered, culverts): the way keeps its course; its level runs straight
-  between its ends and is lowered (grade-limited) where the ground would not cover the tube.
-  Where the ground is too low the tunnel is an open cutting (carved to road level); the tube
-  runs between portals where the cover suffices. At each portal a terrain hole removes the
-  ground that would cover the tube mouth.
-- Carve pass (last, after roads/water/rail): ground poking into a deck is cut below its
-  underside; tunnel cuttings are carved like roads; the ground above a tube stays natural.
+- Tunnels (tunnel=yes|covered, covered major roads, culverts): the way keeps its course; a
+  tunnel's level runs straight between its ends and is lowered (grade-limited) where the ground
+  would not cover the tube; a covered road ("Einhausung") stays at its ground level. The tube
+  runs from portal to portal (the OSM ends); carriageways close together share one tube, a tube
+  widens where a ramp branches off inside it. At each portal a terrain hole removes the ground
+  that would cover the tube mouth.
+- Carve pass (last, after roads/water/rail): path cuttings in front of portals; the cover fill
+  raises the ground over a tube to above its roof (cut-and-cover: the park on top); ground
+  poking into a deck is cut below its underside.
 
 Everything is decided once in the region's working frame; `split_by_owner` then cuts decks and
 tubes at tile edges (the cut point appears in both tiles, flagged OPEN) and `pack` writes a
@@ -62,6 +64,7 @@ OSM_WAY, OSM_RELATION = 1, 2
 
 DECK_STEP = 2.0  # m, max distance between deck points
 TUNNEL_STEP = 10.0  # m, max distance between tunnel points
+TUBE_TOLERANCE = 0.02  # m a tube's floor/centre may leave the road's own profile between its points
 TRACK_HEIGHT = 0.65  # m, rail track level above the formation (deck top / tube floor), cross-pair rule
 PARAPET_MARGIN = 0.5  # m, deck edge beyond the outermost surface (parapet)
 MIN_PIER_HEIGHT = 2.0  # m of free space under the deck before a pier is placed
@@ -72,13 +75,25 @@ CLEARANCE = {"road": 4.5, "path": 2.5, "rail": 5.7, "river": 3.0, "canal": 3.0, 
 # Clear height floor -> crown (contract tile-parts 14:15, binding for rail + structures).
 TUBE_HEIGHT = {ROAD: 5.5, PATH: 2.7, RAIL: 6.5}
 TRAM_TUBE_HEIGHT = 5.0  # m, tram / light rail / funicular
-MIN_COVER = 0.8  # m of ground above the tube roof for it to stay underground
 PROFILE_COVER = 1.5  # m of cover the tunnel profile is lowered to (coordinator rule 13:30)
 TUNNEL_GRADE = {ROAD: 0.07, PATH: 0.08}  # rail: tram/light rail 6 %, heavy rail 2.5 % (tunnel_grade)
 PORTAL_COVER = 1.5  # m above the crown: where the portal hole ends inside the hill
 HOLE_MARGIN = 1.0  # m, hole wider than the tube on each side
+PORTAL_HOLE_IN = 6.0  # m, a portal hole reaches at least this far into the tube (over the fill's edge)
 HOLE_OUTWARD = 4.0  # m, hole reaches this far out of the portal over the cutting
-MIN_TUBE = 4.0  # m, shorter covered runs stay open
+TUBE_SHELL = 0.5  # m, wall and roof thickness the game draws around a road/rail/path tube
+FILL_COVER = PORTAL_COVER  # m above the crown: the ground over a tube is filled up to this
+SHARED_GAP = 3.0  # m: tunnel carriageways whose clear spaces come closer than this share one tube
+MERGE_TOLERANCE = 1.5  # m a merged tube's walls, ceiling and floor may stand off what it holds
+MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
+MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
+MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
+ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
+COVERED_MIN_LENGTH = 50.0  # m: shorter covered=yes systems without tunnel:name / tunnel=covered get no box
+PATH_HIGHWAYS = ("footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor", "platform",
+                 "track")  # never a covered road: a covered path keeps its tunnel/ground handling
+COVERED_HIGHWAYS = ("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
+                    "secondary", "secondary_link", "tertiary", "tertiary_link")
 CUT_BELOW_SURFACE = 0.25  # m: the road carve puts the ground this far below the surface it is given
 CUT_EXTENSION = 12.0  # m, cuttings of path tunnels reach beyond the OSM end
 END_TAPER = 20.0  # m over which a girder thins towards a true end
@@ -182,15 +197,49 @@ def is_bridge(tags) -> bool:
 
 
 def tunnel_kind(tags) -> str | None:
-    """'tunnel' or 'culvert' for ways that run in a tube; None otherwise.
+    """'tunnel', 'covered' or 'culvert' for ways that run in a tube; None otherwise.
 
-    tunnel=building_passage/passage and covered=yes (arcades) are ordinary ground ways (contract)."""
+    'covered' = a road in a cut-and-cover box at its own (ground) level: tunnel=covered or
+    covered=yes on a major road (a motorway or main road under a cover, "Einhausung"), or on a
+    road (not a path) with a tunnel:name. Elsewhere tunnel=covered stays a tunnel, covered=yes (arcades, roofs over service
+    roads) and tunnel=building_passage/passage are ordinary ground ways (contract)."""
     t = tags.get("tunnel")
-    if t in ("yes", "covered"):
+    if t == "yes":
         return "tunnel"
     if t in ("culvert", "flooded"):
         return "culvert"
+    if t == "covered" or (t in (None, "no") and tags.get("covered") == "yes"):
+        hw = tags.get("highway")
+        if hw in COVERED_HIGHWAYS or (hw and hw not in PATH_HIGHWAYS and tags.get("tunnel:name")):
+            return "covered"
+        return "tunnel" if t == "covered" else None
     return None
+
+
+def short_covered(ways: Sequence[tuple[int, Sequence[int], np.ndarray, dict]]) -> set[int]:
+    """Covered roads (tunnel_kind 'covered') of systems (joined at nodes) shorter than
+    COVERED_MIN_LENGTH with no tunnel:name or tunnel=covered: a covered=yes stretch under a
+    building or a skywalk. They are ordinary ground roads (no box). ways: (id, nodes, points, tags)."""
+    parent = {w[0]: w[0] for w in ways}
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+    by_node: dict[int, int] = {}
+    for wid, nodes, _, _ in ways:
+        for n in nodes:
+            if n in by_node:
+                parent[root(wid)] = root(by_node[n])
+            by_node[n] = wid
+    length: dict[int, float] = {}
+    named: dict[int, bool] = {}
+    for wid, _, pts, tags in ways:
+        r = root(wid)
+        length[r] = length.get(r, 0.0) + float(arclength(np.asarray(pts, float))[-1])
+        named[r] = named.get(r, False) or bool(tags.get("tunnel:name")) or tags.get("tunnel") == "covered"
+    return {wid for wid, *_ in ways if length[root(wid)] < COVERED_MIN_LENGTH and not named[root(wid)]}
 
 
 def structure_type(tags) -> int:
@@ -380,22 +429,6 @@ def tunnel_profile(s: np.ndarray, y0: float, y1: float, ceiling: np.ndarray,
     for i in range(len(y) - 2, 0, -1):
         y[i] = min(y[i], y[i + 1] + g * (s[i + 1] - s[i]))
     return y
-
-
-def covered_runs(s: np.ndarray, covered: np.ndarray, min_length: float = MIN_TUBE) -> list[tuple[int, int]]:
-    """Index ranges [i, j] (inclusive) of consecutive covered stations at least `min_length` long."""
-    runs, i, n = [], 0, len(covered)
-    while i < n:
-        if not covered[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and covered[j + 1]:
-            j += 1
-        if s[j] - s[i] >= min_length:
-            runs.append((i, j))
-        i = j + 1
-    return runs
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1563,22 +1596,195 @@ def _arch_soffit(d: Deck, ground) -> None:
 # Tunnels
 
 
-def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
-                end_margin: Callable[[StructureWay], float]) -> tuple[list[Tube], list[np.ndarray], list]:
-    """Tubes, portal holes (polygons (n, 2), working frame) and open cuttings (points, ys,
-    half) for the tunnel ways (profiles already decided).
+@dataclass
+class _Bore:
+    """A tunnel chain on its way to tubes (dense points, working frame). Where a narrower tube
+    runs inside this one (a ramp branching off underground) this one is widened over it (`left`,
+    `right`, `lo`, `hi`) and the narrower one loses those stations (`keep`)."""
+    osm_id: int
+    shape: int
+    carries: int
+    flags: int
+    p: np.ndarray  # (n, 2)
+    floor: np.ndarray  # road surface / rail formation
+    half: float  # clear half width
+    height: float  # clear height
+    portal_start: bool
+    portal_end: bool
+    keep: np.ndarray = None
+    left: np.ndarray = None  # clear space to the left / right of the centreline
+    right: np.ndarray = None
+    lo: np.ndarray = None  # lowest floor and highest ceiling of what this tube holds
+    hi: np.ndarray = None
 
-    A tube runs where the ground covers it (clear height + MIN_COVER above the floor, judged on
-    the lowest ground across the tube); the first `end_margin(way)` metres at each end are always
-    open (the approach road's carve flattens them). The carve of a cutting flattens that far
-    around its points too, so a cutting stops `end_margin` before the portal; the portal hole
-    reaches out over the gap."""
+    def __post_init__(self):
+        n = len(self.p)
+        self.s = arclength(self.p)
+        self.keep = np.ones(n, bool)
+        self.left, self.right = np.full(n, self.half), np.full(n, self.half)
+        self.lo, self.hi = self.floor.copy(), self.floor + self.height
+
+
+def _widen(h: _Bore, g: _Bore) -> None:
+    """Where the clear space of `g` (the narrower tube, with whatever it has taken in already)
+    comes within SHARED_GAP of `h`'s (side by side, at heights that meet), `h` is widened over it
+    and `g` gives those stations up."""
+    line = LineString(h.p)
+    t = shapely.line_locate_point(line, shapely.points(g.p))
+    foot = shapely.get_coordinates(shapely.line_interpolate_point(line, t))
+    i = np.clip(np.searchsorted(h.s, t), 1, len(h.s) - 1)
+    tang = h.p[i] - h.p[i - 1]
+    tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
+    off = ((g.p - foot) * np.stack([tang[:, 1], -tang[:, 0]], axis=1)).sum(axis=1)  # left of h positive
+    j = np.where(t - h.s[i - 1] < h.s[i] - t, i - 1, i)  # nearest station of h
+    # Beside h, not beyond its ends (a tube continuing it), and not the node they share.
+    # (a point beside a bend of h sees its foot on a vertex, a little off the perpendicular)
+    along = ((g.p - foot) * tang).sum(axis=1)
+    dist = np.linalg.norm(g.p - foot, axis=1)
+    at_end = (t < 1e-6) | (t > h.s[-1] - 1e-6)
+    within = (np.abs(along) < 0.5 + 0.1 * dist) & ~(at_end & (dist < 0.01))
+    # g's clear space in h's terms: [off - to_right, off + to_left] across h.
+    tg = np.gradient(g.p, axis=0)
+    same = (tg * tang).sum(axis=1) >= 0.0
+    to_left = np.where(same, g.left, g.right)
+    to_right = np.where(same, g.right, g.left)
+    over = within & g.keep & (off - to_right < h.left[j] + SHARED_GAP) & (off + to_left > -h.right[j] - SHARED_GAP) & \
+        (g.lo < h.hi[j] + TUBE_SHELL) & (h.lo[j] < g.hi + TUBE_SHELL)
+    if not over.any():
+        return
+    # h reaches one station beyond each overlap: up to where g's own tube starts again.
+    reach = over.copy()
+    reach[1:] |= over[:-1]
+    reach[:-1] |= over[1:]
+    reach &= within
+    for k in np.nonzero(reach)[0]:
+        jk = j[k]
+        h.left[jk] = max(h.left[jk], off[k] + to_left[k])
+        h.right[jk] = max(h.right[jk], to_right[k] - off[k])
+        h.lo[jk] = min(h.lo[jk], g.lo[k])
+        h.hi[jk] = max(h.hi[jk], g.hi[k])
+    g.keep &= ~over
+
+
+def _merge_overlaps(bores: list[_Bore]) -> None:
+    """Tubes whose clear spaces overlap or come within SHARED_GAP (both carriageways in one bore,
+    a ramp leaving or joining a carriageway underground, roads side by side under one cover): the
+    wider one takes the other in, so no wall stands in a lane or in a gap too narrow for two walls
+    and rock. Carriageways clearly apart keep their own tubes."""
+    if len(bores) < 2:
+        return
+    lines = [LineString(b.p) for b in bores]
+    tree = shapely.STRtree(lines)
+    widest = max(b.half for b in bores)
+    rank = sorted(range(len(bores)), key=lambda k: (bores[k].half, float(bores[k].s[-1]), -bores[k].osm_id))
+    order = {k: r for r, k in enumerate(rank)}
+    for gi in rank:  # narrowest first: a tube taken in is gone before it could take others in
+        # (with the extents tubes have already been widened to)
+        g_ext = max(float(bores[gi].left.max()), float(bores[gi].right.max()))
+        widest = max(widest, max(max(float(b.left.max()), float(b.right.max())) for b in bores))
+        for hi in tree.query(lines[gi].buffer(g_ext + widest + SHARED_GAP)):
+            if order[hi] > order[gi]:  # (a footway or a tram beside a road in one bore, too)
+                _widen(bores[hi], bores[gi])
+
+
+def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """Index ranges [i, j] (inclusive) of consecutive True values."""
+    out, i, n = [], 0, len(mask)
+    while i < n:
+        if not mask[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and mask[j + 1]:
+            j += 1
+        out.append((i, j))
+        i = j + 1
+    return out
+
+
+def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
+    """The tubes of a bore: (tube, dense points, dense floor) per piece. Stations it gave up are
+    left out (OPEN ends there). The rest is cut into pieces wherever what the tube holds changes
+    by more than MERGE_TOLERANCE (a widening over a ramp); each piece is wide and high enough
+    for everything in it, its centre shifted towards the wider side. Pieces share their cut
+    stations."""
+    n = len(b.p)
+    nl = left_normals(b.p)
+    # A tube taken in maps onto every other station of a host running at an angle or with
+    # other spacing: spread what each station holds over its neighbours (no sawtooth floor
+    # standing above the lower road between them).
+    # (only between widened stations: the widening does not grow beyond the stretch it covers)
+    from scipy.ndimage import binary_closing, maximum_filter1d, minimum_filter1d
+    k = 2 * MERGE_SPREAD + 1
+    widened = (b.left > b.half + 1e-6) | (b.right > b.half + 1e-6) | (b.lo < b.floor - 1e-6) | \
+        (b.hi > b.floor + b.height + 1e-6)
+    if widened.any():
+        gaps = binary_closing(np.pad(widened, k), np.ones(k, bool))[k:-k]
+        b.left = np.where(gaps, np.maximum(b.left, maximum_filter1d(np.where(widened, b.left, 0.0), k)), b.left)
+        b.right = np.where(gaps, np.maximum(b.right, maximum_filter1d(np.where(widened, b.right, 0.0), k)), b.right)
+        b.lo = np.where(gaps, np.minimum(b.lo, minimum_filter1d(np.where(widened, b.lo, np.inf), k)), b.lo)
+        b.hi = np.where(gaps, np.maximum(b.hi, maximum_filter1d(np.where(widened, b.hi, -np.inf), k)), b.hi)
+    room = b.hi - b.lo
+    out = []
+    for i, j in _runs(b.keep):
+        k = i
+        while k < j:
+            c = k + 1
+            while c < j and all(float(np.ptp(v[k:c + 2])) <= MERGE_TOLERANCE for v in (b.left, b.right, room)):
+                c += 1
+            sl = slice(k, c + 1)
+            L, R = float(b.left[sl].max()), float(b.right[sl].max())
+            pts = b.p[sl] + nl[sl] * ((L - R) / 2)
+            tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, b.lo[sl].copy(), float(min(L + R, MAX_TUBE_WIDTH)),
+                      float(min(room[sl].max(), MAX_TUBE_HEIGHT)), b.portal_start and k == 0,
+                      b.portal_end and c == n - 1)
+            out.append((tb, tb.pts, tb.y))
+            k = c
+    return out
+
+
+def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
+                spacing: float = 1.6) -> tuple[list[Tube], list[np.ndarray], list]:
+    """Tubes, portal holes (polygons (n, 2), working frame) and path cuttings (points, ys, half)
+    for the tunnel ways (profiles already decided).
+
+    Every tunnel way is in a tube from end to end (OSM maps the tunnel where it is; a carriageway
+    of its own gets a tube of its own): bored tunnels under a hill as well as cut-and-cover
+    tunnels and covered roads at ground level, whose roof the cover fill (`fill`) buries. Where
+    tubes overlap (a ramp branching off underground) the wider one is widened over the other.
+    Each portal gets a terrain hole from HOLE_OUTWARD outside to where the (filled) ground covers
+    the crown by PORTAL_COVER, at least `portal_hole_in(spacing)` inside (over the edge of the
+    fill, which starts 1.5 heightfield samples of `spacing` inside the portal); paths, which have no approach road carved in front of them, get a
+    cutting CUT_EXTENSION beyond each portal."""
     tubes, holes, cuttings = [], [], []
     tunnels = [w for w in ways if w.tunnel]
     tunnel_nodes: dict[int, int] = {}
     for w in tunnels:
         for n in w.nodes:
             tunnel_nodes[n] = tunnel_nodes.get(n, 0) + 1
+    # Tunnel systems (tunnel ways joined at nodes): one shape for all of a system's tubes.
+    system = {w.osm_id: w.osm_id for w in tunnels}
+
+    def root(k):
+        while system[k] != k:
+            system[k] = system[system[k]]
+            k = system[k]
+        return k
+    by_node: dict[int, int] = {}
+    for w in tunnels:
+        for n in w.nodes:
+            if n in by_node:
+                system[root(w.osm_id)] = root(by_node[n])
+            by_node[n] = w.osm_id
+    system_length: dict[int, float] = {}
+    system_room: dict[int, float] = {}  # highest ground over a system's floor (its embankment or hill)
+    for w in tunnels:
+        r = root(w.osm_id)
+        system_length[r] = system_length.get(r, 0.0) + float(arclength(w.pts)[-1])
+        if w.carries != WATER:
+            floor = w.y - TRACK_HEIGHT if w.carries == RAIL else w.y
+            system_room[r] = max(system_room.get(r, -np.inf), float(np.max(ground(w.pts[:, 0], w.pts[:, 1]) - floor)))
+    bores = []
     for ch in _chains(tunnels):
         p, y, nodes = _concat(ch)
         w0 = ch[0][0]
@@ -1586,7 +1792,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             continue
         s = arclength(p)
         # An end where another tunnel way continues (a junction underground, a split way) is
-        # inside the tunnel: no portal, no approach zone, the tube runs on to it.
+        # inside the tunnel: no portal there.
         inner = (tunnel_nodes.get(nodes[0], 0) > 1, tunnel_nodes.get(nodes[-1], 0) > 1)
         if w0.carries == WATER:
             width = max(min(max(w.half for w, _ in ch) * 2, 6.0), 0.3)
@@ -1595,73 +1801,101 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                               not inner[0], not inner[1]))
             continue
         floor = y - TRACK_HEIGHT if w0.carries == RAIL else y
-        chain_half = max(w.half for w, _ in ch)
+        chain_half = float(np.clip(max(w.half for w, _ in ch), 0.5, 29.0))  # (a broken width tag)
         width = max(2.0 * chain_half + 1.0, 3.0)
-        height = tube_height(w0.tags, w0.carries)
-        nl = left_normals(p)
-        half = width / 2
-        g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * half, p - nl * half)])
-        margin = end_margin(w0)
-        covered = g >= floor + height + MIN_COVER
-        covered &= (s >= margin) | inner[0]
-        covered &= (s <= s[-1] - margin) | inner[1]
-        if inner[0]:
-            covered[0] = True
-        if inner[1]:
-            covered[-1] = True
-        runs = covered_runs(s, covered)
-        if runs:
-            # One tube from the first to the last covered stretch: where the cover dips in
-            # between (a street above a shallow tunnel) the tube shows, rather than portals
-            # opening mid-tunnel.
-            runs = [(runs[0][0], runs[-1][1])]
-            if inner[0]:
-                runs = [(0, runs[0][1])]
-            if inner[1]:
-                runs = [(runs[0][0], len(s) - 1)]
         flags = UNLIT if w0.tags.get("lit") == "no" else 0
-        shape = BOX if w0.tags.get("tunnel") == "covered" or s[-1] < 60.0 else ARCHED
-        # Cuttings are carved like roads (ground = surface - 0.25 m); rail cuts to the formation.
-        cut_y = floor + CUT_BELOW_SURFACE if w0.carries == RAIL else y
-
-        def cutting(a, b, extend_start=False, extend_end=False):
-            sel = (s >= a) & (s <= b)
-            if sel.sum() < 2:
-                return
-            q, qy = p[sel], cut_y[sel]
-            # Paths have no approach road carving in front of the OSM end: carry the cutting on
-            # beyond it, straight, at the end level. Rail has its own approach bed (rail.carve,
-            # graded with the track), so its cutting stops at the OSM end.
-            if extend_start and w0.carries == PATH:
-                d0 = (q[0] - q[1]) / max(float(np.linalg.norm(q[0] - q[1])), 1e-9)
-                q, qy = np.vstack([q[0] + d0 * CUT_EXTENSION, q]), np.concatenate([[qy[0]], qy])
-            if extend_end and w0.carries == PATH:
-                d1 = (q[-1] - q[-2]) / max(float(np.linalg.norm(q[-1] - q[-2])), 1e-9)
-                q, qy = np.vstack([q, q[-1] + d1 * CUT_EXTENSION]), np.concatenate([qy, [qy[-1]]])
-            qd = densify(q, DECK_STEP)
-            cuttings.append((qd, np.interp(arclength(qd), arclength(q), qy), chain_half))
-
-        if not runs:
-            if not any(inner):
-                cutting(0.0, s[-1], True, True)
-            continue
-        i, j = runs[0]
-        tp = densify_with(p[i:j + 1], floor[i:j + 1], TUNNEL_STEP)
-        tubes.append(Tube(w0.osm_id, shape, w0.carries, flags, tp[0], tp[1], width, height,
-                          not (inner[0] and i == 0), not (inner[1] and j == len(s) - 1)))
-        for k, inward, is_inner in ((i, 1, inner[0] and i == 0), (j, -1, inner[1] and j == len(s) - 1)):
-            if not is_inner:
-                holes.append(_portal_hole(p, s, floor, g, k, inward, half + HOLE_MARGIN, height,
-                                          max(HOLE_OUTWARD, margin + 2.0)))
-        if not inner[0]:
-            cutting(0.0, s[i] - margin, extend_start=True)
-        if not inner[1]:
-            cutting(s[j] + margin, s[-1], extend_end=True)
+        at_grade = any(w.tunnel == "covered" for w, _ in ch)
+        if at_grade and system_length[root(w0.osm_id)] < COVERED_MIN_LENGTH and \
+                not any(w.tags.get("tunnel:name") or w.tags.get("tunnel") == "covered" for w, _ in ch):
+            continue  # (tile_build demotes these to ground roads first: short_covered)
+        boxed = at_grade or any(w.tags.get("tunnel") == "covered" for w, _ in ch)
+        shape = BOX if boxed or system_length[root(w0.osm_id)] < 60.0 else ARCHED
+        height = tube_height(w0.tags, w0.carries)
+        if not at_grade:
+            # An underpass the profile could not lower far enough (a short one under an
+            # embankment): the tube keeps under what passes over it, down to MIN_ROOM. Judged on
+            # the whole tunnel system (a short way at a portal is part of the long tunnel).
+            room = system_room[root(w0.osm_id)] - TUBE_SHELL - ROOM_MARGIN
+            height = min(height, max(MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD]), room))
+        bores.append(_Bore(w0.osm_id, shape, w0.carries, flags, p, floor, width / 2, height,
+                           not inner[0], not inner[1]))
+        if w0.carries == PATH:
+            for end, nxt, is_inner in ((0, 1, inner[0]), (-1, -2, inner[1])):
+                if is_inner:
+                    continue
+                d = (p[end] - p[nxt]) / max(float(np.linalg.norm(p[end] - p[nxt])), 1e-9)
+                qd = densify(np.vstack([p[end] + d * CUT_EXTENSION, p[end]]), DECK_STEP)
+                cuttings.append((qd, np.full(len(qd), y[end]), chain_half))
+    _merge_overlaps(bores)
+    for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
+        for i, j in _runs(b.keep):
+            if i == j:
+                b.keep[i] = False
+    for b in bores:
+        for tb, pts, floor in _bore_tubes(b):
+            s = arclength(pts)
+            half = tb.width / 2
+            nl = left_normals(pts)
+            g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (pts, pts + nl * half, pts - nl * half)])
+            g = np.maximum(g, floor + tb.height + FILL_COVER)  # the cover fill buries the roof
+            for k, inward, portal in ((0, 1, tb.portal_start), (len(pts) - 1, -1, tb.portal_end)):
+                if portal:
+                    holes.append(_portal_hole(pts, s, floor, g, k, inward, half + HOLE_MARGIN, tb.height, HOLE_OUTWARD,
+                                              portal_hole_in(spacing)))
+            tp = densify_with(pts, floor, TUNNEL_STEP, TUBE_TOLERANCE)
+            tubes.append(replace(tb, pts=tp[0], y=tp[1]))
+    # A portal taken into a wider tube (a ramp starting beside a carriageway) whose opening no
+    # hole covers yet: the wider tube's pieces are open there, so it gets its own.
+    covered_by = [Polygon(h) for h in holes]
+    for b in bores:
+        for k, inward, portal in ((0, 1, b.portal_start), (len(b.p) - 1, -1, b.portal_end)):
+            if portal and not b.keep[k] and not any(h.contains(shapely.points(b.p[k])) for h in covered_by):
+                g = np.maximum(ground(b.p[:, 0], b.p[:, 1]), b.floor + b.height + FILL_COVER)
+                holes.append(_portal_hole(b.p, b.s, b.floor, g, k, inward, b.half + HOLE_MARGIN, b.height,
+                                          HOLE_OUTWARD, portal_hole_in(spacing)))
     return tubes, holes, cuttings
 
 
-def densify_with(p: np.ndarray, y: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
-    """Keep points of a dense polyline so consecutive kept points are <= `step` apart."""
+def inner_road_holes(tubes: list[Tube], roads: list[tuple[np.ndarray, np.ndarray, float]],
+                     spacing: float = 1.6) -> list[np.ndarray]:
+    """Terrain holes over ground roads where they run inside a tube (the approach of a ramp
+    reaching into the tube it joins, a road mapped beside a carriageway under one cover): the
+    ground mesh keeps such a road at its level, and the terrain between it and the cover fill
+    would rise inside the tube. Roads over a tube (above its crown) are not touched.
+
+    roads: (points (n, 2) <= DECK_STEP apart, surface y (n,), half width), working frame."""
+    dry = [t for t in tubes if t.carries != WATER]
+    if not dry or not roads:
+        return []
+    lines = [LineString(t.pts) for t in dry]
+    stations = [arclength(t.pts) for t in dry]
+    tree = shapely.STRtree(lines)
+    out = []
+    for p, y, half in roads:
+        if len(p) < 2:
+            continue
+        half = min(half, MAX_TUBE_WIDTH / 2)  # (a broken width tag)
+        q = shapely.points(p)
+        inside = np.zeros(len(p), bool)
+        for i in tree.query(LineString(p).buffer(half + MAX_TUBE_WIDTH / 2)):
+            t, ln = dry[i], lines[i]
+            u = shapely.line_locate_point(ln, q)
+            d = shapely.distance(q, ln)
+            fy = np.interp(u, stations[i], t.y)
+            inside |= (u > 0.0) & (u < ln.length) & (d < t.width / 2 + TUBE_SHELL + half) & \
+                (y > fy - 1.0) & (y < fy + t.height - 1.0)
+        for i, j in _runs(inside):
+            strip = LineString(p[max(i - 1, 0):min(j + 2, len(p))])
+            poly = strip.buffer(half + 2.0 * spacing, cap_style="flat").simplify(0.2)
+            if isinstance(poly, Polygon) and not poly.is_empty:
+                out.append(np.asarray(poly.exterior.coords)[:-1])
+    return out
+
+
+def densify_with(p: np.ndarray, y: np.ndarray, step: float, tol: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Keep points of a dense polyline so consecutive kept points are <= `step` apart; with
+    `tol`, also so the dropped points lie within `tol` of the straight line between their kept
+    neighbours (in plan and height: a tube floor never cuts a chord above the road in a sag)."""
     s = arclength(p)
     keep = [0]
     for i in range(1, len(p)):
@@ -1670,22 +1904,48 @@ def densify_with(p: np.ndarray, y: np.ndarray, step: float) -> tuple[np.ndarray,
     if keep[-1] != len(p) - 1:
         keep.append(len(p) - 1)
     keep = sorted(set(keep))
+    if tol is not None:
+        out, k = [keep[0]], 0
+        while k < len(keep) - 1:
+            a, b = keep[k], keep[k + 1]
+            stack = [(a, b)]
+            while stack:
+                i, j = stack.pop()
+                if j - i < 2:
+                    out.append(j)
+                    continue
+                f = (s[i + 1:j] - s[i]) / max(s[j] - s[i], 1e-9)
+                dev = np.maximum(np.abs(y[i + 1:j] - (y[i] + (y[j] - y[i]) * f)),
+                                 np.linalg.norm(p[i + 1:j] - (p[i] + (p[j] - p[i]) * f[:, None]), axis=1))
+                m = int(np.argmax(dev))
+                if dev[m] > tol:
+                    stack += [(i + 1 + m, j), (i, i + 1 + m)]  # left half first (LIFO)
+                else:
+                    out.append(j)
+            k += 1
+        keep = out
     return p[keep], y[keep]
 
 
-def _portal_hole(p, s, floor, g, k, inward, half, height, outward) -> np.ndarray:
+def portal_hole_in(spacing: float) -> float:
+    """How far a portal hole reaches into the tube at least: over the slope from the unfilled
+    ground at the portal to the cover fill (`fill` starts 1.5 samples inside), plus a metre."""
+    return max(PORTAL_HOLE_IN, 2.5 * spacing + 1.0)
+
+
+def _portal_hole(p, s, floor, g, k, inward, half, height, outward, hole_in=PORTAL_HOLE_IN) -> np.ndarray:
     """Terrain hole at the portal at index k: from `outward` metres outside the portal to where
     the ground is PORTAL_COVER above the crown (at least a few metres), across the tube + margin."""
     s0 = s[k]
     crown = floor + height + PORTAL_COVER
-    deep = s0 + inward * 6.0
+    deep = s0 + inward * hole_in
     idx = range(k, len(s)) if inward > 0 else range(k, -1, -1)
     for i in idx:
-        if g[i] >= crown[i] and abs(s[i] - s0) >= 3.0:
+        if g[i] >= crown[i] and abs(s[i] - s0) >= hole_in:
             deep = s[i]
             break
         deep = s[i]
-        if abs(s[i] - s0) > 40.0:
+        if abs(s[i] - s0) > max(40.0, hole_in):
             break
     a, b = sorted((s0 - inward * outward, deep))
     st = np.concatenate([[a], s[(s > a) & (s < b)], [b]])
@@ -1700,7 +1960,14 @@ def _portal_hole(p, s, floor, g, k, inward, half, height, outward) -> np.ndarray
             dvec /= max(float(np.linalg.norm(dvec)), 1e-9)
             q[end] = (p[0] + dvec * sv) if sv < 0 else (p[-1] + dvec * (sv - s[-1]))
     nl = left_normals(q) if len(q) >= 2 else np.array([[1.0, 0.0]])
-    return np.vstack([q + nl * half, (q - nl * half)[::-1]])
+    ring = np.vstack([q + nl * half, (q - nl * half)[::-1]])
+    poly = Polygon(ring)
+    if not poly.is_valid:  # a sharp bend folds the outline over itself: its outer boundary
+        fixed = shapely.make_valid(poly)
+        parts = [g for g in getattr(fixed, "geoms", [fixed]) if isinstance(g, Polygon) and not g.is_empty]
+        if parts:
+            ring = np.asarray(max(parts, key=lambda g: g.area).exterior.coords)[:-1]
+    return ring
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1943,6 +2210,66 @@ def carve(terrain, decks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
             limit = ys[k] - below[k]
             sub = h[rr[seg], cc[seg]]
             h[rr[seg], cc[seg]] = np.minimum(sub, limit).astype(h.dtype)
+
+
+def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, bool]],
+         protect: np.ndarray | None = None, water: np.ndarray | None = None) -> None:
+    """Cover fill for tubes (structures pass, after the cuttings): ground over a tube lower than
+    FILL_COVER above its crown is raised to that over the tube and its walls, and to the roof top
+    one sample further out, so no terrain triangle dips into the tube and a cut-and-cover tunnel
+    or a covered road at ground level carries the ground (park, grass) on its roof. Ground that is
+    already higher stays; so do `protect`ed samples (roads, rails, water) above the crown (a street
+    crossing over a shallow tunnel). `water` samples (beds carved by the water pass) are raised
+    only to the roof top: a river over a shallow tunnel keeps its bed above the roof.
+
+    At a portal the fill starts a sample and a half inside, so the ground in front of the portal
+    (under the approach road) keeps its level; the portal hole (PORTAL_HOLE_IN) covers the slope.
+
+    tubes: (points (n, 2) <= DECK_STEP apart, floor y (n,), clear half width, clear height,
+    portal at the start, portal at the end) in the tile frame."""
+    h = terrain.h
+    sp = terrain.spacing
+    inset = 1.5 * sp
+    for pts, ys, half, height, portal_start, portal_end in tubes:
+        if len(pts) < 2:
+            continue
+        nl = left_normals(pts)
+        sta = arclength(pts)
+        wall = half + TUBE_SHELL
+        reach = wall + sp
+        for k in range(len(pts)):
+            x, z = pts[k]
+            c0 = max(int(np.floor((x - reach - terrain.min_x) / sp)), 0)
+            c1 = min(int(np.ceil((x + reach - terrain.min_x) / sp)), h.shape[1] - 1)
+            r0 = max(int(np.floor((z - reach - terrain.min_z) / sp)), 0)
+            r1 = min(int(np.ceil((z + reach - terrain.min_z) / sp)), h.shape[0] - 1)
+            if c0 > c1 or r0 > r1:
+                continue
+            cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
+            dx = terrain.min_x + cc * sp - x
+            dz = terrain.min_z + rr * sp - z
+            lat = np.abs(dx * nl[k, 0] + dz * nl[k, 1])
+            along = dx * -nl[k, 1] + dz * nl[k, 0]
+            back = 0.5 * sp + (0.5 * float(np.linalg.norm(pts[k] - pts[k - 1])) if k > 0 else 0.0)
+            ahead = 0.5 * sp + (0.5 * float(np.linalg.norm(pts[k + 1] - pts[k])) if k < len(pts) - 1 else 0.0)
+            seg = (lat <= reach) & (along >= -back) & (along <= ahead)
+            if portal_start:
+                seg &= sta[k] + along >= inset
+            if portal_end:
+                seg &= sta[k] + along <= sta[-1] - inset
+            crown = ys[k] + height
+            target = np.where(lat[seg] <= wall, crown + FILL_COVER, crown + TUBE_SHELL)
+            sub = h[rr[seg], cc[seg]]
+            raise_ = sub < target
+            if protect is not None:
+                raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
+            if water is not None:  # a water bed only up to the roof top (never inside the roof slab)
+                wet = water[rr[seg], cc[seg]]
+                target = np.where(wet, np.minimum(target, crown + TUBE_SHELL), target)
+                raise_ = sub < target
+                if protect is not None:
+                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & (sub >= crown))
+            h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 
 # ---------------------------------------------------------------------------------------------
