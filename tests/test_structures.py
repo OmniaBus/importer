@@ -1812,3 +1812,13 @@ def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
     under = np.abs(terrain.min_z + np.arange(n) * terrain.spacing) <= 3.0
     assert np.allclose(terrain.h[under, 20], before[under, 20]), "the crossing street keeps its ground"
     assert terrain.h[5, 20] < 6.0, "the ramp is cut away from the street"
+
+    # A track on a 3 m embankment beside the ramp: its blend slope (protected, a rail bed change)
+    # reaches into the ramp, but only its bed covers cells; the ramp is cut over its whole width.
+    from omniabus_importer import rail
+    terrain = _grid(10.0, n=n, sp=1.0)
+    track = (np.column_stack([np.full(n, 6.0), zs]), np.full(n, 13.0), 1.6)
+    before = terrain.h.copy()
+    rail.carve(terrain, [track])
+    _carve_cuttings(terrain, [ramp], terrain.h != before, [track])
+    assert (terrain.h[20, core] < 6.0).all(), "the track's blend slope does not refill the ramp"

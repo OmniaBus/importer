@@ -1622,26 +1622,27 @@ def _near_lines(terrain: Terrain, lines, extra: float = 0.0, box=None) -> np.nda
     return out
 
 
-def _carve_cuttings(terrain: Terrain, lines, protect: np.ndarray, roads=(),
+def _carve_cuttings(terrain: Terrain, lines, protect: np.ndarray, surfaces=(),
                     beds: np.ndarray | None = None) -> None:
     """Open tunnel ramps (structures.build_tubes cuttings) carved down to their floor, blending
     back to the ground across their shoulders. Across the shoulders every `protect`ed cell (roads
-    with their flat margin, rails, water) keeps its ground. In the ramp's own flat zone only cells
-    another surface really covers keep theirs: a road within its half width (`roads`, the road
-    carve lines: a street crossing over an open stretch), or `beds` (rail beds, water), so the
-    flat margin of a carriageway beside a ramp in the median does not fill the ramp. The ramp's own
-    way is never protected (tunnel ways are not carved by the road or rail pass)."""
+    with their flat margin, rails with their slopes, water) keeps its ground. In the ramp's own
+    flat zone only cells another surface really covers keep theirs: a road or track within its
+    half width (`surfaces`, the road and rail carve lines: a street crossing over an open stretch)
+    or a water bed (`beds`), so neither the flat margin of a carriageway nor the blend slope of a
+    track beside a ramp fills the ramp. The ramp's own way is never protected (tunnel ways are not
+    carved by the road or rail pass)."""
     if not lines:
         return
     before = terrain.h.copy()
     carve(terrain, lines, ROAD_LIFT)
     core = _near_lines(terrain, lines, FLAT_MARGIN)
     covered = beds.copy() if beds is not None else np.zeros(core.shape, bool)
-    if core.any() and roads:
+    if core.any() and surfaces:
         rows, cols = np.nonzero(core)
         box = (terrain.min_x + cols.min() * terrain.spacing, terrain.min_z + rows.min() * terrain.spacing,
                terrain.min_x + cols.max() * terrain.spacing, terrain.min_z + rows.max() * terrain.spacing)
-        covered |= _near_lines(terrain, roads, 0.0, box)
+        covered |= _near_lines(terrain, surfaces, 0.0, box)
     keep = protect & (~core | covered)
     terrain.h[keep] = before[keep]
 
@@ -2146,10 +2147,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # Structures carve pass, last (contract tile-parts): open tunnel ramps cut down to their
         # floor, the cover fill over tubes, then ground poking into a bridge deck cut below its
         # underside.
-        beds = t.terrain.h != before_water  # water and rail beds
-        protect = (road_weight >= 1.0) | beds  # roads, water, rail
+        protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail (with slopes)
         _carve_cuttings(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), protect,
-                        moved([carve_lines[k] for k in near(carve_box)]), beds)
+                        moved([carve_lines[k] for k in near(carve_box)] + [rail_lines[k] for k in near(rail_box)]),
+                        water_bed)
         # The cover fill: the ground over a tube buries its roof (no terrain inside it).
         near_tubes = near(fill_box)
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
