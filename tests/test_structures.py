@@ -1753,3 +1753,19 @@ def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():
             _road_tube(2, [2, 1], [[20, 20], [0, 20], [0, 0]], y=0.2)]
     tubes, holes, cuts = st.build_tubes(ways, _flat(0.0))
     assert not tubes and not holes and cuts
+
+
+def test_a_short_way_at_the_mouth_left_open_hands_its_portal_to_the_tunnel_behind_it():
+    """Bindermichl south: an 8 m tunnel way mapped at the mouth (its roof above the ground) in front
+    of the long tunnel way: the short one is open cutting, the long one gets the portal (facade and
+    hole) instead of an open end standing in the cutting."""
+    mouth = _road_tube(1, [1, 2], [[0, 0], [8, 0]], y=0.0)
+    rest = _road_tube(2, [2, 3], [[8, 0], [300, 0]], y=0.0)
+    ramp = _road_tube(3, [4, 2], [[8, -60], [8, 0]], y=0.0, half=4.0)  # a link merging at the mouth
+    ramp.tags["highway"] = "motorway_link"
+    tubes, holes, cuts = st.build_tubes([mouth, rest, ramp], lambda x, z: np.where(
+        (np.asarray(x, float) > 10.0) | (np.asarray(z, float) < -6.0), 30.0, 0.0))
+    main = [t for t in tubes if t.osm_id == 2]
+    assert main and not any(t.osm_id == 1 for t in tubes)
+    assert main[0].portal_start and 8.0 <= main[0].pts[0, 0] <= 14.0
+    assert any(c[0][0, 0] == pytest.approx(0.0) for c in cuts) and holes

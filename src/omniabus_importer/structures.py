@@ -1806,7 +1806,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
         if w.carries != WATER:
             floor = w.y - TRACK_HEIGHT if w.carries == RAIL else w.y
             system_room[r] = max(system_room.get(r, -np.inf), float(np.max(ground(w.pts[:, 0], w.pts[:, 1]) - floor)))
-    bores = []
+    bores, bored = [], []
     for ch in _chains(tunnels):
         p, y, nodes = _concat(ch)
         w0 = ch[0][0]
@@ -1842,29 +1842,59 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             # the whole tunnel system (a short way at a portal is part of the long tunnel).
             room = system_room[root(w0.osm_id)] - TUBE_SHELL - ROOM_MARGIN
             height = min(height, max(MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD]), room))
-        portals = (not inner[0], not inner[1])
-        if not at_grade:
-            # From a portal the tube starts where the ground covers its roof: a ramp down from the
-            # street (a tram descending in the middle of a road, a car park ramp) stays an open
-            # cutting in front of it, with no roof standing on the street. A tunnel the ground
-            # covers nowhere (an underground ramp mapped at street level) gets no tube at all.
+        bored.append(dict(osm_id=w0.osm_id, shape=shape, carries=w0.carries, flags=flags, p=p, floor=floor, s=s,
+                          width=width, height=height, half=chain_half, at_grade=at_grade, inner=inner,
+                          ends=(nodes[0], nodes[-1])))
+    # From a portal a tube starts where the ground covers its roof: a ramp down from the street
+    # (a tram descending in the middle of a road, a car park ramp) stays an open cutting in front
+    # of it, with no roof standing on the street. A tunnel the ground covers nowhere (an
+    # underground ramp mapped at street level, a car park helix) gets no tube at all, and where
+    # an open chain ends, the chains continuing there get their portal (a short way mapped at the
+    # mouth of a long tunnel).
+    at_end: dict[int, list[int]] = {}
+    for k, c in enumerate(bored):
+        for n in c["ends"]:
+            at_end.setdefault(n, []).append(k)
+    opened: set[int] = set()
+
+    def portal(k, e):
+        n = bored[k]["ends"][e]
+        if not bored[k]["inner"][e]:
+            return True
+        # An open chain ending there brings the surface to that end.
+        return any(o in opened for o in at_end.get(n, []) if o != k)
+    trims: dict[int, tuple[int, int]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for k, c in enumerate(bored):
+            if k in opened or c["at_grade"]:
+                continue
+            p, floor, s = c["p"], c["floor"], c["s"]
+            portals = (portal(k, 0), portal(k, 1))
             nl = left_normals(p)
-            reach = width / 2 + TUBE_SHELL
+            reach = c["width"] / 2 + TUBE_SHELL
             g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * reach, p - nl * reach)])
-            buried = floor + height + TUBE_SHELL <= g + BURIED_TOLERANCE
+            buried = floor + c["height"] + TUBE_SHELL <= g + BURIED_TOLERANCE
             i0 = int(np.argmax(buried)) if portals[0] else 0
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
             trimmed = i0 > 0 or i1 < len(p) - 1
             if not buried.any() or i1 <= i0 or (trimmed and s[i1] - s[i0] < MIN_TUBE_LENGTH):
-                # All open (with or without portals: a car park helix mapped at street level).
-                cuttings.append((p, floor, chain_half))
+                opened.add(k)
+                changed = True
                 continue
-            for a, b in ((0, i0), (i1, len(p) - 1)):
-                if b > a:
-                    cuttings.append((p[a:b + 1], floor[a:b + 1], chain_half))
-            p, floor = p[i0:i1 + 1], floor[i0:i1 + 1]
-        bores.append(_Bore(w0.osm_id, shape, w0.carries, flags, p, floor, width / 2, height,
-                           portals[0], portals[1]))
+            trims[k] = (i0, i1, portals)
+    for k, c in enumerate(bored):
+        p, floor = c["p"], c["floor"]
+        if k in opened:
+            cuttings.append((p, floor, c["half"]))
+            continue
+        i0, i1, portals = trims.get(k, (0, len(p) - 1, (not c["inner"][0], not c["inner"][1])))
+        for a, b in ((0, i0), (i1, len(p) - 1)):
+            if b > a:
+                cuttings.append((p[a:b + 1], floor[a:b + 1], c["half"]))
+        bores.append(_Bore(c["osm_id"], c["shape"], c["carries"], c["flags"], p[i0:i1 + 1], floor[i0:i1 + 1],
+                           c["width"] / 2, c["height"], portals[0], portals[1]))
     _merge_overlaps(bores)
     for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
         for i, j in _runs(b.keep):
