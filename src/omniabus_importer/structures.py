@@ -1883,6 +1883,11 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
             trimmed = i0 > 0 or i1 < len(p) - 1
             if not buried.any() or i1 <= i0 or (trimmed and s[i1] - s[i0] < MIN_TUBE_LENGTH):
+                if any(bored[o]["at_grade"] for e in (0, 1) for o in at_end.get(c["ends"][e], []) if o != k):
+                    # A branch of a covered box (a ramp joining it at ground level) stays in a tube:
+                    # the box has no portal there to open onto.
+                    trims[k] = (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]))
+                    continue
                 opened.add(k)
                 changed = True
                 continue

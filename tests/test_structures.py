@@ -1832,3 +1832,18 @@ def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
     _carve_cuttings(terrain, [ramp], terrain.h != before, [across])
     under = np.abs(terrain.min_z + np.arange(n) * terrain.spacing) <= 1.6
     assert np.allclose(terrain.h[under, 20], bed[under, 20]), "the crossing track keeps its bed"
+
+def test_a_tunnel_branch_of_a_covered_box_stays_in_a_tube():
+    """A covered motorway (two ways joined at node 2) with a tunnel link joining it there at ground
+    level: the box has no portal at node 2, so the link is not opened into a cutting ending in the
+    box wall; it stays in a tube (taken into the box where they run side by side)."""
+    a = _road_tube(1, [1, 2], [[0, 0], [150, 0]], y=0.0, kind="covered", layer=0)
+    b = _road_tube(2, [2, 3], [[150, 0], [300, 0]], y=0.0, kind="covered", layer=0)
+    for w in (a, b):
+        w.tags["tunnel:name"] = "Einhausung"
+    link = _road_tube(3, [4, 2], [[150, -80], [150, 0]], y=0.0, half=4.0)
+    link.tags["highway"] = "motorway_link"
+    tubes, holes, cuts = st.build_tubes([a, b, link], _flat(0.0))
+    assert not cuts
+    for z in (-60.0, -30.0, -10.0):
+        assert _inside(tubes, 150.0, z, 0.5), z
