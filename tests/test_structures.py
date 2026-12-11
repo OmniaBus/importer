@@ -1786,20 +1786,29 @@ def test_tunnel_tagged_ways_at_a_negative_level_are_not_underground_ways():
 
 
 def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
-    """A tram ramp between two carriageways: the ramp is cut down to its floor, the protected
-    road cells its shoulder reaches keep their ground."""
-    from omniabus_importer.tile_build import _carve_cuttings
-    terrain = _grid(10.0, n=41, sp=1.0)  # x, z in -20..20
-    protect = np.zeros(terrain.h.shape, bool)
-    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
-    protect[:, np.abs(xs) >= 4.0] = True  # carriageways beside the 3 m wide ramp
-    ramp = np.column_stack([np.zeros(41), np.linspace(-20.0, 20.0, 41)])
-    _carve_cuttings(terrain, [(ramp, np.full(41, 5.0), 1.5)], protect)
-    assert terrain.h[20, 20] < 6.0  # the ramp is cut
-    assert (terrain.h[protect] == 10.0).all()
-    # A street crossing over the open stretch keeps its ground (no ribbon floating over a trench).
-    terrain = _grid(10.0, n=41, sp=1.0)
-    street = np.zeros(terrain.h.shape, bool)
-    street[18:23, :] = True
-    _carve_cuttings(terrain, [(ramp, np.full(41, 5.0), 1.5)], street)
-    assert (terrain.h[street] == 10.0).all() and terrain.h[5, 20] < 6.0
+    """A tram ramp in the median beside a carriageway (real road carve, its flat margin reaching
+    into the ramp): the ramp is cut down to its floor over its whole width, the carriageway keeps
+    its ground. A street crossing over the open stretch keeps its ground too."""
+    from omniabus_importer.road_network import carve
+    from omniabus_importer.tile_build import ROAD_LIFT, _carve_cuttings
+    n = 41
+    zs = np.linspace(-20.0, 20.0, n)
+    ramp = (np.column_stack([np.zeros(n), zs]), np.full(n, 5.0), 2.25)
+    road = (np.column_stack([np.full(n, -6.0), zs]), np.full(n, 10.0), 3.5)  # carriageway at x = -6
+    terrain = _grid(10.0, n=n, sp=1.0)  # x, z in -20..20
+    weight = carve(terrain, [road], ROAD_LIFT)
+    _carve_cuttings(terrain, [ramp], weight >= 1.0, [road])
+    xs = terrain.min_x + np.arange(n) * terrain.spacing
+    core = np.abs(xs) <= 2.25
+    assert (terrain.h[20, core] < 6.0).all(), "the whole ramp width is cut"
+    on_road = np.abs(xs + 6.0) <= 3.5
+    assert np.allclose(terrain.h[20, on_road], 10.0 - ROAD_LIFT - 0.0, atol=0.5), "the carriageway keeps its ground"
+
+    street = (np.column_stack([np.linspace(-20.0, 20.0, n), np.zeros(n)]), np.full(n, 10.0), 3.0)  # across at z=0
+    terrain = _grid(10.0, n=n, sp=1.0)
+    weight = carve(terrain, [street], ROAD_LIFT)
+    before = terrain.h.copy()
+    _carve_cuttings(terrain, [ramp], weight >= 1.0, [street])
+    under = np.abs(terrain.min_z + np.arange(n) * terrain.spacing) <= 3.0
+    assert np.allclose(terrain.h[under, 20], before[under, 20]), "the crossing street keeps its ground"
+    assert terrain.h[5, 20] < 6.0, "the ramp is cut away from the street"
