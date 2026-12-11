@@ -1822,3 +1822,13 @@ def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
     rail.carve(terrain, [track])
     _carve_cuttings(terrain, [ramp], terrain.h != before, [track])
     assert (terrain.h[20, core] < 6.0).all(), "the track's blend slope does not refill the ramp"
+
+    # A track crossing over the open stretch on a 1 m embankment keeps its bed.
+    terrain = _grid(10.0, n=n, sp=1.0)
+    across = (np.column_stack([np.linspace(-20.0, 20.0, n), np.zeros(n)]), np.full(n, 11.0), 1.6)
+    before = terrain.h.copy()
+    rail.carve(terrain, [across])
+    bed = terrain.h.copy()
+    _carve_cuttings(terrain, [ramp], terrain.h != before, [across])
+    under = np.abs(terrain.min_z + np.arange(n) * terrain.spacing) <= 1.6
+    assert np.allclose(terrain.h[under, 20], bed[under, 20]), "the crossing track keeps its bed"
