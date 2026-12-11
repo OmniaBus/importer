@@ -1769,3 +1769,31 @@ def test_a_short_way_at_the_mouth_left_open_hands_its_portal_to_the_tunnel_behin
     assert main and not any(t.osm_id == 1 for t in tubes)
     assert main[0].portal_start and 8.0 <= main[0].pts[0, 0] <= 14.0
     assert any(c[0][0, 0] == pytest.approx(0.0) for c in cuts) and holes
+
+
+def test_a_tunnel_along_a_hillside_is_judged_on_its_centreline():
+    """Cross slope 1:1, 4 m of cover over the crown at the centreline: still a tube (the valley side
+    of the wall is the fill's job), not an open cutting along its whole length."""
+    w = _road_tube(1, [1, 2], [[0, 0], [300, 0]], y=0.0, half=4.0)
+    crown = st.TUBE_HEIGHT[st.ROAD] + st.TUBE_SHELL
+    tubes, _, cuts = st.build_tubes([w], lambda x, z: crown + 4.0 + np.asarray(z, float))
+    assert len(tubes) == 1 and not cuts
+
+
+def test_tunnel_tagged_ways_at_a_negative_level_are_not_underground_ways():
+    assert not st.underground({"highway": "footway", "tunnel": "yes", "level": "-1"})
+    assert not st.underground({"highway": "service", "tunnel": "building_passage", "level": "-1"})
+
+
+def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
+    """A tram ramp between two carriageways: the ramp is cut down to its floor, the protected
+    road cells its shoulder reaches keep their ground."""
+    from omniabus_importer.tile_build import _carve_cuttings
+    terrain = _grid(10.0, n=41, sp=1.0)  # x, z in -20..20
+    protect = np.zeros(terrain.h.shape, bool)
+    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
+    protect[:, np.abs(xs) >= 4.0] = True  # carriageways beside the 3 m wide ramp
+    ramp = np.column_stack([np.zeros(41), np.linspace(-20.0, 20.0, 41)])
+    _carve_cuttings(terrain, [(ramp, np.full(41, 5.0), 1.5)], protect)
+    assert terrain.h[20, 20] < 6.0  # the ramp is cut
+    assert (terrain.h[protect] == 10.0).all()

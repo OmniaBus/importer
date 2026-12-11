@@ -222,6 +222,8 @@ def underground(tags) -> bool:
     """A way mapped below the surface without a tunnel tag (indoor mapping of a station's lower
     levels: steps, corridors, lifts at level=-1, location=underground): not drawn at the surface,
     and no portal where a tunnel way meets it."""
+    if tags.get("tunnel") not in (None, "no"):
+        return False  # tunnels (and building passages) are handled as such
     if tags.get("location") == "underground":
         return True
     try:
@@ -1863,19 +1865,20 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             return True
         # An open chain ending there brings the surface to that end.
         return any(o in opened for o in at_end.get(n, []) if o != k)
-    trims: dict[int, tuple[int, int]] = {}
+    trims: dict[int, tuple[int, int, tuple[bool, bool]]] = {}
+    # Cover judged on the centreline (a tunnel along a hillside is covered though the valley side
+    # of its wall is not; the cover fill takes care of that side).
+    buried_at = {k: c["floor"] + c["height"] + TUBE_SHELL <= ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE
+                 for k, c in enumerate(bored) if not c["at_grade"]}
     changed = True
     while changed:
         changed = False
         for k, c in enumerate(bored):
             if k in opened or c["at_grade"]:
                 continue
-            p, floor, s = c["p"], c["floor"], c["s"]
+            p, s = c["p"], c["s"]
             portals = (portal(k, 0), portal(k, 1))
-            nl = left_normals(p)
-            reach = c["width"] / 2 + TUBE_SHELL
-            g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (p, p + nl * reach, p - nl * reach)])
-            buried = floor + c["height"] + TUBE_SHELL <= g + BURIED_TOLERANCE
+            buried = buried_at[k]
             i0 = int(np.argmax(buried)) if portals[0] else 0
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
             trimmed = i0 > 0 or i1 < len(p) - 1

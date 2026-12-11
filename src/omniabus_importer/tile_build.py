@@ -1598,6 +1598,18 @@ def _structure_pieces(decks: list[structures.Deck], tubes: list[structures.Tube]
     return deck_pieces, tube_pieces, holes_w
 
 
+def _carve_cuttings(terrain: Terrain, lines, protect: np.ndarray) -> None:
+    """Open tunnel ramps (structures.build_tubes cuttings) carved down to their floor. Their
+    shoulders blend back to the ground but never lower `protect`ed cells (roads, rails, water
+    beyond the ramp itself: a tram ramp between the carriageways of a street)."""
+    if not lines:
+        return
+    before = terrain.h.copy()
+    weight = carve(terrain, lines, ROAD_LIFT)
+    keep = protect & (weight < 1.0)
+    terrain.h[keep] = before[keep]
+
+
 def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tuple[bytes | None, dict]:
     """structures.bin of one tile (None if it has no structures) and its tile.json header."""
     decks, tunnels, holes = [], [], []
@@ -2097,7 +2109,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # floor, the cover fill over tubes, then ground poking into a bridge deck cut below its
         # underside.
         protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail
-        carve(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), ROAD_LIFT)
+        _carve_cuttings(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), protect)
         # The cover fill: the ground over a tube buries its roof (no terrain inside it).
         near_tubes = near(fill_box)
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
