@@ -339,3 +339,28 @@ def test_a_short_covered_stretch_is_an_ordinary_ground_road(osm, tmp_path, flat_
     assert 301 in view.roads()
     ground = view.height(0.0, 240.0)
     assert ground == pytest.approx(view.height(-60.0, 240.0), abs=0.6)  # no cover mound
+
+
+def test_a_tram_tunnel_has_its_portal_at_the_surface_track_and_stays_buried_at_an_underground_end(
+        osm, tmp_path, hill_dem):
+    """daylight wiring: a tram tunnel joined by a surface track at its west end and by indoor steps
+    mapped at level=-1 (no tunnel tag) at its east end. Only the west end is a portal; the east end
+    stays under the ground (no portal there), and the level=-1 steps are not drawn."""
+    make_town(osm)
+    for nid, dx in ((400, -330), (401, -170), (402, 150), (403, 175)):
+        osm.node(nid, dx, 200)
+    osm.way(400, [400, 401], railway="tram")
+    osm.way(401, [401, 402], railway="tram", tunnel="yes", layer="-1")
+    osm.way(402, [402, 403], highway="steps", level="-1")
+    pbf = osm.write(tmp_path / "scene.osm.pbf")
+    out = tmp_path / "region"
+    build_town_region(pbf, hill_dem, out, samples=129)
+    view, decks, tunnels, holes = _structures(out)
+    tram = [t for t in tunnels if t["osm_id"] == 401]
+    assert tram and all(t["carries"] == st.RAIL for t in tram)
+    portals = [p for t in tram for p, flag in ((t["view"][0], st.START_OPEN), (t["view"][-1], st.END_OPEN))
+               if not t["flags"] & flag]
+    assert portals and all(float(p[0]) < 0.0 for p in portals), "a portal only at the surface track (west)"
+    east = max((p for t in tram for p in t["view"]), key=lambda p: float(p[0]))
+    assert view.height(east[0], east[2]) >= east[1] + st.TRAM_TUBE_HEIGHT, "the east end stays buried"
+    assert 402 not in set(view.roads())

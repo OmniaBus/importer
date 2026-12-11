@@ -2368,6 +2368,7 @@ class OsmExtras:
     waterways: list[RawWay] = field(default_factory=list)  # waterway lines (ground and culverts)
     outlines: list[Outline] = field(default_factory=list)  # man_made=bridge areas (closed ways)
     piers: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # bridge:support=pier nodes (x, z)
+    daylight: set[int] = field(default_factory=set)  # OSM nodes of tracks at the surface (also outside the box)
 
 
 RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
@@ -2412,10 +2413,13 @@ def scan_osm(pbf: str, to_w, region_box) -> OsmExtras:
                 if poly.is_valid and poly.area > 1.0 and poly.intersects(region_box):
                     out.outlines.append(Outline(w.id, poly, dict(tags)))
             continue
+        tk = tunnel_kind(tags)
+        if rw in RAILWAYS and (tk is None or tags.get("tunnel") in ("building_passage", "passage")):
+            # (before the box test: a portal at the region's edge meets a track outside it)
+            out.daylight.update(ids)
         if not LineString(xz).intersects(region_box):
             continue
         br = is_bridge(tags)
-        tk = tunnel_kind(tags)
         t = dict(tags)
         if rw in RAILWAYS:
             if tags.get("tunnel") in ("building_passage", "passage"):
@@ -2533,6 +2537,7 @@ def _buried_levels(chains, ground, lift, end_level, daylight) -> dict[int, dict[
     # Never lower than the grade allows from the portals (the chain profile keeps the grade).
     low: dict[int, float] = dict(anchor)
     heap = [(-v, n) for n, v in anchor.items()]
+    heapq.heapify(heap)
     while heap:
         v, u = heapq.heappop(heap)
         if -v < low.get(u, -np.inf) - 1e-9:

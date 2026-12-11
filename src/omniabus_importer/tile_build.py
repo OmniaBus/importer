@@ -1599,15 +1599,15 @@ def _structure_pieces(decks: list[structures.Deck], tubes: list[structures.Tube]
 
 
 def _carve_cuttings(terrain: Terrain, lines, protect: np.ndarray) -> None:
-    """Open tunnel ramps (structures.build_tubes cuttings) carved down to their floor. Their
-    shoulders blend back to the ground but never lower `protect`ed cells (roads, rails, water
-    beyond the ramp itself: a tram ramp between the carriageways of a street)."""
+    """Open tunnel ramps (structures.build_tubes cuttings) carved down to their floor, blending
+    back to the ground across their shoulders. `protect`ed cells (roads, rails, water: the
+    carriageways beside a tram ramp, a street crossing over an open stretch) keep their ground;
+    the ramp's own way is never among them (tunnel ways are not carved by the road or rail pass)."""
     if not lines:
         return
     before = terrain.h.copy()
-    weight = carve(terrain, lines, ROAD_LIFT)
-    keep = protect & (weight < 1.0)
-    terrain.h[keep] = before[keep]
+    carve(terrain, lines, ROAD_LIFT)
+    terrain.h[protect] = before[protect]
 
 
 def _structures_part(t: _Tile, ti: int, deck_pieces, tube_pieces, holes_w) -> tuple[bytes | None, dict]:
@@ -1946,7 +1946,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     own_rails = structures.own_rail_structures(extras.rails, [(nw.xz, nw.half_width) for nw, _ in drivable
                                                               if _structural(nw)])
     own_ids = {w.osm_id for w in own_rails}
-    # Tracks at the surface, and trams riding in a road tunnel (at the road's level).
+    # Tracks at the surface (also beyond the region box), and trams riding in a road tunnel (at
+    # the road's level).
+    daylight |= extras.daylight
     daylight.update(n for w in extras.rails if not w.tunnel or w.osm_id not in own_ids for n in w.nodes)
     other = structures.standalone(path_structures + own_rails + [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else

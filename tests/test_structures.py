@@ -1797,3 +1797,9 @@ def test_an_open_ramp_cutting_never_lowers_the_carriageways_beside_it():
     _carve_cuttings(terrain, [(ramp, np.full(41, 5.0), 1.5)], protect)
     assert terrain.h[20, 20] < 6.0  # the ramp is cut
     assert (terrain.h[protect] == 10.0).all()
+    # A street crossing over the open stretch keeps its ground (no ribbon floating over a trench).
+    terrain = _grid(10.0, n=41, sp=1.0)
+    street = np.zeros(terrain.h.shape, bool)
+    street[18:23, :] = True
+    _carve_cuttings(terrain, [(ramp, np.full(41, 5.0), 1.5)], street)
+    assert (terrain.h[street] == 10.0).all() and terrain.h[5, 20] < 6.0
