@@ -100,12 +100,19 @@ def test_route_pieces_and_stops_of_every_relation(transit_town, flat_dem, tmp_pa
     pieces = [r for meta in metas.values() for r in meta["routes"]]
     assert {r["osm_relation"] for r in pieces} == {500, 600, 601, 603, 604}
     for r in pieces:
-        assert set(r) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
+        assert set(r) - {"stops"} == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
         assert len(r["points"]) == len(r["lane_offsets"]) >= 2
     for meta in metas.values():  # seq numbers the passes of a relation through the tile
         for rel in {r["osm_relation"] for r in meta["routes"]}:
             assert sorted(r["seq"] for r in meta["routes"] if r["osm_relation"] == rel) == \
                 list(range(sum(r["osm_relation"] == rel for r in meta["routes"])))
+    # The stops each relation serves, on the piece that passes them. Both platforms lie north of the
+    # road: left of line 99 (eastbound), right of the tram (westbound). Relations without stops: no key.
+    served = {rel: [s for r in pieces if r["osm_relation"] == rel for s in r.get("stops", [])]
+              for rel in (500, 600, 601, 603, 604)}
+    assert served == {500: [[20, 0, "right"], [21, 0, "right"]], 600: [[20, 20, "right"], [-120, -120, "left"]],
+                      601: [], 603: [], 604: []}
+    assert all(r["stops"] for r in pieces if "stops" in r), "no empty list"
     # The tram runs east -> west; stitched from its first piece it covers the whole line.
     first = max((k for k, meta in metas.items() if any(r["osm_relation"] == 600 for r in meta["routes"])),
                 key=lambda k: TileId.parse(k).x)

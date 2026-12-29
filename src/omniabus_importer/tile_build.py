@@ -2244,12 +2244,18 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                          PROFILE_SNAP)] for nw, _, pts, ys in profiles})
     struct_ways = {nw.way_id for nw, _, _, _ in profiles if _structural(nw)}
     pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
+    platforms: dict[str, list[tuple[int, tuple[float, float]]]] = {}  # name -> (key, (lat, lon))
+    for key, name, at in sorted({(st.key, st.name, (st.lat, st.lon)) for r in transit for st in r.stops
+                                 if st.role == "platform" and st.name}):
+        platforms.setdefault(name, []).append((key, at))
     for r in transit:
         seqs: dict[int, int] = {}
         placed = pieces_of.setdefault(r.relation_id, [])
         offsets = [lane_offset(profile_by_way.get(wid)) for wid in r.point_ways]
+        stops_at = route_pieces_mod.place_stops(r, platforms)
         for chain in r.chains():
-            for piece in route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z):
+            split = route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z)
+            for piece, served in zip(split, route_pieces_mod.stops_of_pieces(split, stops_at.get(chain.start, []))):
                 o = tile_index.get(piece.tile)
                 if o is None or tiles[o].terrain is None:
                     continue  # not written by this build
@@ -2260,7 +2266,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 seqs[o] = seq + 1
                 route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "seq": seq,
                                         "points": _r(np.round(pt, 3).tolist(), 3),
-                                        "lane_offsets": [round(offsets[i], 2) for i in src]})
+                                        "lane_offsets": [round(offsets[i], 2) for i in src],
+                                        **({"stops": served} if served else {})})
                 placed.append((o, apply(tiles[o].to_w, pt), src, seq))
     lines_meta = []
     spawn = None

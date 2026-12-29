@@ -18,6 +18,8 @@ from dataclasses import dataclass
 import numpy as np
 
 EARTH_RADIUS_M = 6_371_008.8  # as catalogue.haversine_m
+# A stop farther from the route than this is no stop of it: a wrong member, or the route's ways are elsewhere.
+STOP_ROUTE_MAX_M = 150.0
 CANDIDATE_SLACK = 40.0  # m: a pass this much farther away than the nearest one is still considered
 LEFT_PENALTY = 10.0  # m: what a pass with the platform on the left counts as extra distance
 ORDER_TOLERANCE = 30.0  # m: two stops swapped by less (a pole mapped a little off) still are in order
@@ -69,6 +71,7 @@ class Track:
 class Match:
     s: float  # metres along the route
     distance: float  # metres from the stop to the route there
+    seg: int  # segment of the track it lies on
     in_order: bool  # False: this stop lies before the previous one (by more than ORDER_TOLERANCE)
 
 
@@ -85,6 +88,13 @@ def _project(track: Track, points: Sequence[LatLon]) -> Iterator[tuple[np.ndarra
     step = max(1, BLOCK // max(len(track.seg), 1))
     for i in range(0, len(p), step):
         yield from zip(*_nearest(*track.local(p[i:i + step])))
+
+
+def nearest_distance(track: Track, points: Sequence[LatLon]) -> list[float]:
+    """Distance in metres from each point to the nearest place of the route (inf without a route)."""
+    if not len(track.seg):
+        return [np.inf] * len(points)
+    return [float(d.min()) for _t, d in _project(track, points)]
 
 
 def _passes(track: Track, t: np.ndarray) -> np.ndarray:
@@ -127,22 +137,24 @@ def match_stops(track: Track, stops: Sequence[LatLon], platforms: Sequence[LatLo
         return None
     if not len(stops):
         return []
-    options: list[list[tuple[float, float, float]]] = []  # per stop: (s, distance, cost)
+    options: list[list[tuple[float, float, float, int]]] = []  # per stop: (s, distance, cost, segment)
     for platform, (t, d) in zip(platforms, _project(track, stops)):
         k = _passes(track, t)
         k = k[d[k] <= d.min() + CANDIDATE_SLACK]
-        places: list[tuple[float, float]] = []
-        for s, dist in zip((track.cum[k] + t[k] * track.seg[k]).tolist(), np.round(d[k], 3).tolist()):
-            if not places or s - places[-1][0] > 0.01:  # rounded to the mm: equal passes tie exactly
-                places.append((s, dist))
+        places: list[tuple[float, float, int]] = []
+        for s, dist, seg in zip((track.cum[k] + t[k] * track.seg[k]).tolist(), np.round(d[k], 3).tolist(), k.tolist()):
+            # Distances to the mm: equal passes tie exactly. The start of a chain is not the end of the one before.
+            if not places or s - places[-1][0] > 0.01 or seg in track.first_seg:
+                places.append((s, dist, seg))
         ambiguous = platform is not None and len(places) > 1
-        options.append([(s, dist, dist + (LEFT_PENALTY if ambiguous and side_of(track, s, platform) == "left" else 0.0))
-                        for s, dist in places])
+        lefts = [ambiguous and side_of(track, s, platform) == "left" for s, _dist, _seg in places]
+        options.append([(s, dist, dist + (LEFT_PENALTY if left else 0.0), seg)
+                        for (s, dist, seg), left in zip(places, lefts)])
     # Cheapest sequence; ties go to the earlier pass.
     best: list[list[tuple[float, int]]] = []  # per stop and option: (total cost, previous option)
     for i, opts in enumerate(options):
         row = []
-        for s, _d, cost in opts:
+        for s, _d, cost, _seg in opts:
             if i == 0:
                 row.append((cost, -1))
                 continue
@@ -152,8 +164,8 @@ def match_stops(track: Track, stops: Sequence[LatLon], platforms: Sequence[LatLo
     out: list[Match] = []
     k = min(range(len(best[-1])), key=lambda j: (best[-1][j][0], j))
     for i in range(len(options) - 1, -1, -1):
-        s, d, _cost = options[i][k]
+        s, d, _cost, seg = options[i][k]
         k_prev = best[i][k][1]
-        out.append(Match(s, d, i == 0 or s - options[i - 1][k_prev][0] >= -ORDER_TOLERANCE))
+        out.append(Match(s, d, seg, i == 0 or s - options[i - 1][k_prev][0] >= -ORDER_TOLERANCE))
         k = k_prev
     return out[::-1]

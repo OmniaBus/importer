@@ -111,6 +111,9 @@ def test_lines_38_and_33_stitch_end_to_end_with_their_stops(metas, relations, ri
         a, q, b = pts[i - 1], pts[i], pts[i + 1]
         t = np.hypot(*(q - a)[[0, 2]]) / np.hypot(*(b - a)[[0, 2]])
         assert abs(q[1] - (a[1] + t * (b[1] - a[1]))) < IN_LINE, (rid, i, q, a, b)
+    # The pieces carry the relation's stops in the catalogue's order, each with its platform on the right.
+    assert [e[0] for e in v["served"]] == [st.key for st in r.served]
+    assert all(e[1] and e[2] == "right" for e in v["served"]), v["served"]
     for s in v["stops"]:
         d = float(np.min(np.linalg.norm((pts - np.asarray(s["position"]))[:, [0, 2]], axis=1)))
         assert d < 40.0, (s, d)
@@ -125,6 +128,7 @@ def test_golden_line_38_matches_the_build(built):
         assert [(p["tile"], p["seq"]) for p in a["pieces"]] == [(p["tile"], p["seq"]) for p in b["pieces"]]
         assert np.abs(np.asarray(a["points"]) - np.asarray(b["points"])).max() <= 0.002
         assert [s["osm_id"] for s in a["stops"]] == [s["osm_id"] for s in b["stops"]]
+        assert a["served"] == b["served"]
 
 
 def test_a_tile_built_alone_is_identical_to_the_chunk(built, tmp_path):

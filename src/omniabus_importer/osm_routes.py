@@ -30,6 +30,16 @@ class Stop:
 
 
 @dataclass
+class ServedStop:
+    """A stop of one relation as the line catalogue lists it (`catalogue.pair_stops`)."""
+    key: int  # the catalogue's stop id: the stop position, else the platform
+    name: str
+    at: tuple[float, float]  # (lat, lon) in degrees
+    platform: int  # key of its platform (`key` itself if it only has a platform), 0 = none
+    platform_at: tuple[float, float] | None
+
+
+@dataclass
 class Route:
     relation_id: int
     ref: str
@@ -40,6 +50,7 @@ class Route:
     point_ways: list[int] = field(default_factory=list)  # way id of each point's segment
     way_ids: list[int] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
+    served: list[ServedStop] = field(default_factory=list)  # `routes_in_bbox` only
     gaps: int = 0  # places where consecutive ways do not connect
     # Indices into `points` where a new chain starts (after a gap): no segment ends there.
     breaks: list[int] = field(default_factory=list)
@@ -152,9 +163,9 @@ def routes_in_bbox(pbf_path: str, bbox: tuple[float, float, float, float],
     Ways are chained like the line catalogue chains them (`catalogue.chain_nodes`: a reversed first
     way and roundabouts are handled); a gap or a way missing from the extract starts a new chain
     (`Route.breaks`). Stops are the stop positions and platforms (`role` "stop"/"platform"; nodes,
-    and ways at the mean of their nodes) in member order."""
-    from .catalogue import chain_nodes
-    from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES
+    and ways at the mean of their nodes) in member order; `served` pairs them as the catalogue does."""
+    from .catalogue import chain_nodes, pair_stops, stop_id
+    from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES, e6
 
     rels: dict[int, dict] = {}
     for rel in osmium.FileProcessor(pbf_path, osmium.osm.RELATION):
@@ -219,5 +230,13 @@ def routes_in_bbox(pbf_path: str, bbox: tuple[float, float, float, float],
             seen.add((typ, ref))
             name, lon, lat = places[(typ, ref)]
             route.stops.append(Stop(typ, ref, name, lon, lat, kind))
+        members_at = {f"{typ}{ref}": {"name": places[(typ, ref)][0], "lat": e6(places[(typ, ref)][2]),
+                                      "lon": e6(places[(typ, ref)][1])}
+                      for typ, ref, _role in c["members"] if (typ, ref) in places}
+        for st in pair_stops(c["members"], members_at)[0]:
+            p = members_at.get(st.platform)
+            route.served.append(ServedStop(st.osm_id, st.name, (st.lat / 1e6, st.lon / 1e6),
+                                           stop_id(st.platform) if p else 0,
+                                           (p["lat"] / 1e6, p["lon"] / 1e6) if p else None))
         routes.append(route)
     return routes
