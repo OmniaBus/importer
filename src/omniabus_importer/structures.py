@@ -1768,6 +1768,12 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
             floor = b.hi[sl] - height
             if float(np.ptp(room[sl])) <= ROOM_TOLERANCE:
                 floor = np.maximum(b.lo[sl] - FLOOR_SLACK, floor)
+            # At a real portal the opening shows the floor: no pit under the road or track there
+            # (the roof gives instead; the portal facade covers it).
+            if b.portal_start and k == 0:
+                floor[0] = max(floor[0], b.lo[k] - FLOOR_SLACK)
+            if b.portal_end and c == n - 1:
+                floor[-1] = max(floor[-1], b.lo[c] - FLOOR_SLACK)
             floor = np.minimum(b.lo[sl], floor)  # (a room over MAX_TUBE_HEIGHT: the floor, not the roof)
             tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, floor, float(min(L + R, MAX_TUBE_WIDTH)),
                       height, b.portal_start and k == 0, b.portal_end and c == n - 1)

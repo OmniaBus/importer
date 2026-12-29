@@ -1790,6 +1790,29 @@ def test_where_a_lower_carriageway_comes_in_the_roof_does_not_jump_up():
         assert np.all(tb.y[holds_low] <= -2.0 + 1e-6), tb.osm_id
 
 
+def test_a_merged_piece_over_the_height_limit_keeps_its_floor_under_what_it_holds():
+    """A room over MAX_TUBE_HEIGHT (clamped): the roof gives, the floor stays under the floor held."""
+    p = st.densify(np.array([[0.0, 0.0], [40.0, 0.0]]), st.DECK_STEP)
+    b = st._Bore(1, st.BOX, st.ROAD, 0, p, np.zeros(len(p)), 6.0, 5.5, True, True)
+    b.hi = np.full(len(p), st.MAX_TUBE_HEIGHT + 3.0)  # something 18 m up held in it
+    (tb, _, floor), = st._bore_tubes(b)
+    assert tb.height == pytest.approx(st.MAX_TUBE_HEIGHT)
+    assert np.all(floor <= b.lo + 1e-9)
+
+
+def test_a_track_joining_inside_a_portal_leaves_no_pit_in_the_mouth():
+    """A second track 1.5 m lower joins one station inside the portal (a one-step piece at the
+    mouth): the portal floor stays at the track's formation (within FLOOR_SLACK)."""
+    p = st.densify(np.array([[0.0, 0.0], [60.0, 0.0]]), st.DECK_STEP)
+    b = st._Bore(1, st.ARCHED, st.RAIL, 0, p, np.zeros(len(p)), 3.0, 6.5, True, False)
+    b.lo[1:] = -1.5  # what it holds from the second station on: a lower track
+    b.hi[:] = 6.5
+    pieces = st._bore_tubes(b)
+    tb, _, floor = pieces[0]
+    assert tb.portal_start and floor[0] >= -st.FLOOR_SLACK - 1e-9  # the mouth
+    assert floor[0] + tb.height >= b.hi[0] - 1e-9  # the roof gives (the facade covers it)
+
+
 def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():
     """A car park helix of tunnel ways joined in a loop (no portal at any way end) lying at street
     level: no box on the street."""

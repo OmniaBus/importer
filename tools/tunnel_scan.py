@@ -41,15 +41,15 @@ from pathlib import Path
 
 import numpy as np
 
-MATCH = 50.0  # m between the middles of one way's defect pieces in two runs (compare)
+MATCH = 50.0  # m between one way's defect pieces in two runs that are taken as the same (compare)
 PORTAL_ZONE = 40.0  # m around a portal where the tube rises out of the ground by design
 STEEP = 0.10  # floor grade
 DEEP = 60.0  # m of ground over the roof
 SHELL = 0.5  # m, structures.TUBE_SHELL
 NOMINAL_H = {0: 5.5, 1: 6.5, 2: 2.7}  # structures.TUBE_HEIGHT by carries
 CARRIES = {0: "road", 1: "rail", 2: "path", 3: "mixed", 4: "water"}
-INFO_ONLY = {"deep", "step"}
-STEP_PIECE = 2.5  # m: the longest piece of one step (stations of a bore are <= 2 m apart)  # issues that do not count as a defect
+INFO_ONLY = {"deep", "step"}  # issues that do not count as a defect
+STEP_PIECE = 2.5  # m: the longest piece of one step (stations of a bore are <= 2 m apart)
 
 
 class _Done(Exception):
@@ -364,11 +364,19 @@ def cmd_compare(a) -> int:
     print("before", json.dumps(counts(b)))
     print("after ", json.dumps(counts(f)))
 
-    # A defect of one way in both runs is the same when their pieces lie within MATCH of each other
-    # (nearest middle points; a piece's worst point may move along it).
+    # A defect of one way in both runs is the same when the two pieces overlap or lie within MATCH
+    # of each other (a piece may be cut differently, or its worst point move along it).
+    def seg(p):
+        pts = [p["ends"][0], p["mid"], p["ends"][1]]
+        return [((q[1] - pts[0][1]) * 74_000, (q[0] - pts[0][0]) * 111_000) for q in pts], pts[0]
+
     def near(p, q):
-        return p["osm_id"] == q["osm_id"] and math.hypot((p["mid"][0] - q["mid"][0]) * 111_000,
-                                                          (p["mid"][1] - q["mid"][1]) * 74_000) <= MATCH
+        if p["osm_id"] != q["osm_id"]:
+            return False
+        from shapely.geometry import LineString
+        a, o = seg(p)
+        bq = [((x[1] - o[1]) * 74_000, (x[0] - o[0]) * 111_000) for x in [q["ends"][0], q["mid"], q["ends"][1]]]
+        return LineString(a).distance(LineString(bq)) <= MATCH
     bd, fd = [p for p in b if defect(p)], [p for p in f if defect(p)]
     pairs, used = [], set()
     for p in fd:
@@ -410,7 +418,7 @@ def main(argv=None) -> int:
     p.add_argument("--geoid", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--tag", default="scan")
-    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--jobs", type=lambda v: max(1, int(v)), default=2, help="cells at a time (at least 1)")
     p.add_argument("--dump", action="store_true", help="write <tag>-<x>-<y>.pkl dumps for replay")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("report")

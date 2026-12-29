@@ -90,3 +90,18 @@ def test_compare_matches_a_defect_whose_worst_point_moved(tmp_path, capsys):
     ts.main(["compare", "--before", b, "--after", a])
     out = capsys.readouterr().out
     assert "gone: 0, new: 0, in both: 1" in out
+
+
+def test_compare_matches_a_piece_cut_differently(tmp_path, capsys):
+    def run(name, ends, mid):
+        piece = dict(osm_id=7, carries="rail", way=None, width=9.0, height=5.6, portals=[False, True],
+                     at=[48.2814, 14.2814], mid=mid, ends=ends, floor=[0, 1], length=700.0,
+                     issues={"roof_above_surface": 0.5}, in_cell=True)
+        f = tmp_path / name
+        f.write_text(json.dumps({"cell": "11/1105/709", "pieces": [piece]}))
+        return str(f)
+    # 714 m before, the first 500 m of it after (middle 107 m further on)
+    b = run("b.json", [[48.2790, 14.2790], [48.2850, 14.2860]], [48.2820, 14.2825])
+    a = run("a.json", [[48.2790, 14.2790], [48.2832, 14.2839]], [48.2811, 14.2815])
+    ts.main(["compare", "--before", b, "--after", a])
+    assert "gone: 0, new: 0, in both: 1" in capsys.readouterr().out
