@@ -344,7 +344,8 @@ class DemMirror:
                         if not gone:  # unreachable or hanging: stop asking this base soon
                             with self._lock:
                                 n = self._base_failures.get(base, 0) + 1
-                                self._base_failures[base] = 0 if n >= BASE_FAILURES_MAX else n
+                                # After a rest the base is half-open: one more failure rests it again.
+                                self._base_failures[base] = BASE_FAILURES_MAX - 1 if n >= BASE_FAILURES_MAX else n
                                 if n >= BASE_FAILURES_MAX:
                                     self._base_down_until[base] = time.monotonic() + BASE_COOLDOWN_S
                         break
