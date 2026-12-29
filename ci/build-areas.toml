@@ -13,14 +13,21 @@ sha256 = "68682d850399d8d21a606a1b56b9d7372c06aa71c0de55379a48dff57f810377"
 # whose areas use several extracts is cut from each and merged. openstreetmap.fr, not Geofabrik:
 # download.geofabrik.de refuses connections from GitHub-hosted runners (checked 2026-12-04).
 # dem: rasters of one grid, first wins (BEV ALS DTM 1 m COGs in EPSG:3035, read by range
-# requests). geoid: a name from [geoid.*]. cc: countries of the area's tiles (ISO 3166-1).
-# weekly: include in the weekly rebuild.
+# requests). They must cover every chunk's DEM window — the cells' decision rings, not only the
+# bbox (tests/test_build_areas_dem.py). geoid: a name from [geoid.*]. cc: countries of the
+# area's tiles (ISO 3166-1). weekly: include in the weekly rebuild.
 [[area]]
 id = "linz"
 name = "Linz"
 bbox = [14.20, 48.24, 14.40, 48.37]
 osm = ["https://download.openstreetmap.fr/extracts/europe/austria/oberosterreich.osm.pbf"]
-dem = ["/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif"]
+# The 50 km tile with Linz, then its east, south and south-east neighbours: the decision rings of
+# the cells (DEM windows, docs/dem-mirror.md) reach ~0.9 km east of E 4 650 000 and ~3.5 km south
+# of N 2 800 000. All four exist in the 2025-09-15 release (read by publish-catalogue.yml).
+dem = ["/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif",
+       "/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4650000.tif",
+       "/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4600000.tif",
+       "/vsicurl/https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4650000.tif"]
 geoid = "at_bev_GEOID_GRS80_Oesterreich"
 cc = ["AT"]
 weekly = true

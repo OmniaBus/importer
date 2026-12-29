@@ -28,17 +28,28 @@ from BEV).
 
 | Need | Objects | Size |
 |---|---|---|
-| Linz (area `linz`, 4 chunks, 90 tiles) | 148 blocks of one BEV tile (`E4600000N2800000`) | ~1.8 GB (12 MB per block, measured on BEV data) |
+| Linz (area `linz`, 4 chunks, 90 tiles) | 186 blocks of four BEV tiles: 148 of `N2800000E4600000`, 12 of `N2800000E4650000`, 24 of `N2750000E4600000`, 2 of `N2750000E4650000` | ~2.2 GB (12 MB per block, measured on BEV data) |
 | Catalogue climb reads (Austria, 55 BEV tiles at 1/32) | 55 arrays of ~1563 x 1563 | ≤ ~340 MB (edge tiles are partly nodata) |
 | Geoid | 1 file | 30 KB |
 
 The catalogue needs far less than Linz: the climb reads only the 1/32 overviews, not the 1 m
 pixels. Mirroring all of Austria at 1 m (~84 000 km², ~150 GB) is not needed and not done.
-A chunk build downloads only its own blocks (≤ 64, ≤ ~770 MB); R2 has no egress fees.
+A chunk build downloads only its own blocks (≤ 80, ≤ ~1 GB); R2 has no egress fees.
 
-Note: Linz's windows reach past the one BEV tile the area names (east of E 4 650 000 and south
-of N 2 800 000, in the margin rings); those parts are nodata today and stay nodata through the
-mirror (the mirror reproduces exactly what the configured rasters give).
+**Several rasters per window.** A window may span several BEV tiles (Linz: the cells' decision
+rings reach ~0.9 km east of E 4 650 000 and ~3.5 km south of N 2 800 000, so the area names the
+tile with Linz and its east, south and south-east neighbours). Each raster is mirrored on its own
+grid and gets its own VRT; `cut_dem_window` mosaics them as before (first wins). A raster the
+window does not reach gets no blocks and leaves the window byte-identical; a window across a
+seam is byte-identical through the mirror, also with only some of its rasters mirrored (tests:
+`test_a_window_across_four_sources_…`, `test_a_source_away_from_the_window_changes_nothing`).
+`tests/test_build_areas_dem.py` checks that every chunk window of every area lies inside the
+area's rasters (by the BEV tile names) and that each named tile is one of the release's.
+
+A raster the manifest does not hold at all is opened at its source even if the window misses it
+(its header is needed to know that). So a seed always mirrors every raster of an area, and
+after a change to an area's rasters the order is: merge the change → seed (`seed-dem-mirror.yml`
+reads `main`'s configuration) → commit the new manifest → rebuild.
 
 ## Layout on the CDN
 
