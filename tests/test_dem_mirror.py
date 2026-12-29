@@ -6,6 +6,7 @@ import shutil
 
 import numpy as np
 import pytest
+from affine import Affine
 import rasterio
 from pyproj import Transformer
 from rasterio.enums import Resampling
@@ -314,3 +315,60 @@ def test_manifest_keys_and_base_are_strict():
     for base in ("http://cdn.omniabus.org/", "file:///tmp/", "https://cdn.omniabus.org"):
         with pytest.raises(dm.DemMirrorError):
             dm.check_manifest({**m, "base_url": base})
+
+
+def _quadrants(origin, tmp_path, seam=1150):
+    """Split the origin raster into 4 rasters of the same grid at a seam that is not on the
+    block grid (like BEV's 50 km tiles; order: the one with the tiles first)."""
+    with rasterio.open(origin) as src:
+        data, t, prof = src.read(1), src.transform, src.profile
+    out = []
+    for name, (c0, c1, r0, r1) in (("nw", (0, seam, 0, seam)), ("ne", (seam, 2000, 0, seam)),
+                                   ("sw", (0, seam, seam, 2000)), ("se", (seam, 2000, seam, 2000))):
+        win = rasterio.windows.Window(c0, r0, c1 - c0, r1 - r0)
+        p = tmp_path / "src" / f"q_{name}.tif"
+        with rasterio.open(p, "w", **dict(prof, width=c1 - c0, height=r1 - r0,
+                                           transform=rasterio.windows.transform(win, t))) as ds:
+            ds.write(data[r0:r1, c0:c1], 1)
+        out.append(str(p))
+    return out
+
+
+def test_a_window_across_four_sources_is_byte_identical_through_the_mirror(tmp_path, origin):
+    quads = _quadrants(origin, tmp_path)
+    r = dm.seed(tmp_path / "seed", dm.empty_manifest(), [dm.DemRead("t", quads, _tiles())], block_px=BLOCK)
+    m = r["manifest"]
+    assert set(m["sources"]) == set(quads), "every source the window touches is mirrored"
+    cut_dem_window(quads, _tiles(), str(tmp_path / "direct.tif"))
+    cut_dem_window([origin], _tiles(), str(tmp_path / "single.tif"))
+    with rasterio.open(tmp_path / "direct.tif") as a, rasterio.open(tmp_path / "single.tif") as b:
+        assert a.bounds == b.bounds and np.array_equal(a.read(1), b.read(1)), "the seam leaves no gap or shift"
+    # One source not mirrored: it is read directly, the others from the mirror; same bytes.
+    mixed = json.loads(json.dumps(m))
+    del mixed["sources"][quads[3]]
+    info = cut_dem_window(quads, _tiles(), str(tmp_path / "mixed.tif"), mirror=_mirror(tmp_path, tmp_path / "seed", mixed))
+    assert info["mirrored"] == 3 and _sha(tmp_path / "mixed.tif") == _sha(tmp_path / "direct.tif")
+    for q in quads:
+        shutil.move(q, q + ".hidden")
+    info = cut_dem_window(quads, _tiles(), str(tmp_path / "mirror.tif"), mirror=_mirror(tmp_path, tmp_path / "seed"),
+                          fallback=False)
+    assert info["mirrored"] == 4 and _sha(tmp_path / "mirror.tif") == _sha(tmp_path / "direct.tif")
+
+
+def test_a_source_away_from_the_window_changes_nothing(tmp_path, origin):
+    """Adding the neighbouring tiles to an area leaves the windows that do not reach them
+    byte-identical (their tiles are not rebuilt differently)."""
+    with rasterio.open(origin) as src:
+        prof, t = src.profile, src.transform
+    far = tmp_path / "src" / "far.tif"
+    with rasterio.open(far, "w", **dict(prof, width=500, height=500, transform=t @ Affine.translation(5000, 0))) as ds:
+        ds.write(np.full((500, 500), 1.0, np.float32), 1)
+    cut_dem_window([origin], _tiles(), str(tmp_path / "one.tif"))
+    cut_dem_window([origin, str(far)], _tiles(), str(tmp_path / "two.tif"))
+    assert _sha(tmp_path / "one.tif") == _sha(tmp_path / "two.tif")
+    r = dm.seed(tmp_path / "seed", dm.empty_manifest(), [dm.DemRead("t", [origin, str(far)], _tiles())],
+                block_px=BLOCK)
+    assert r["manifest"]["sources"][str(far)]["blocks"] == {}, "no block of a source the window misses"
+    info = cut_dem_window([origin, str(far)], _tiles(), str(tmp_path / "m.tif"),
+                          mirror=_mirror(tmp_path, tmp_path / "seed"), fallback=False)
+    assert info["mirrored"] == 2 and _sha(tmp_path / "m.tif") == _sha(tmp_path / "one.tif")
