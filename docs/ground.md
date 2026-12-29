@@ -50,10 +50,10 @@ Every face has a class:
   vertices are pinned to the sidewalk or wall top: the mesher then stands a solid wall across the
   lane (0.94 m high near the stop Langfeldstraße until 2026-12). `_close_slits` closes the
   outlines after the simplification; `_absorb_slits` gives what later rounding opens again, a
-  hairline face with ≥ 90 % of its outline on one decided class, that class. The tapering tip of a
-  real island stays ground. `tools/road_obstacles.py <region>` lists what still
-  stands in a carriageway (slits, bare ground, buildings, supports, parapets) with height and
-  collision told apart.
+  hairline face with ≥ 90 % of its outline on one decided class, that class. An island stays
+  ground, but a tip that is narrower than 2 cm for more than 10 cm is closed.
+  `tools/road_obstacles.py <region>` lists what still stands in a carriageway (slits, bare ground,
+  buildings, supports, parapets) with height and collision told apart.
 - **Simplification:** decided outlines are simplified to 2 cm and re-split to ≤ 5 m edges (their
   heights are linear in between); area outlines to 25 cm.
 - All coordinates and heights are snapped to the **millimetre lattice** (OverlayNG snap rounding);

@@ -188,7 +188,8 @@ def _close_slits(fp, grid_size: float = QUANT):
     """The decided footprint `fp` with its gaps narrower than SLIT filled (rounding, ribbons of one
     class meeting a few millimetres apart). A slit in a road would be a sliver of terrain pinned to
     the kerb or wall beside it, i.e. a wall across the lane (docs/ground.md). Only the gaps are
-    added: no outline vertex elsewhere moves."""
+    added; the outline elsewhere stays within a lattice step. The tip of an island counts as a gap
+    where it is narrower than SLIT for more than SLIT_LENGTH (from about 8 degrees down)."""
     half = SLIT / 2
     closed = shapely.buffer(shapely.buffer(fp, half, join_style="mitre"), -half, join_style="mitre")
     gaps = shapely.get_parts(shapely.difference(closed, fp))

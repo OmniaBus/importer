@@ -66,6 +66,17 @@ def test_ground_under_an_elevated_road_triangle_at_its_level_is_bare():
     assert ro.ground_findings(part, flat, ro._soup(tri + [0, 6.0, 0])) == []  # a bridge above it
 
 
+def test_bare_patches_are_judged_one_by_one_also_beside_a_bridge_over_the_same_face():
+    part = _part(0, WALL_TOP)
+    patch = np.array([[[8.5, 1.0, 1.0], [9.5, 1.0, 2.0], [9.5, 1.0, 4.0]]])
+    deck = np.array([[[8.0, 7.0, 6.0], [10.0, 7.0, 6.0], [10.0, 7.0, 19.0]]])  # 6 m up, larger
+    f, = ro.ground_findings(part, flat, ro._soup(np.concatenate([patch, deck])))
+    assert f["size"] == pytest.approx(1.0) and f["z"] < 4
+    second = patch + [0, 0.05, 15.0]
+    found = ro.ground_findings(part, flat, ro._soup(np.concatenate([patch, second])))
+    assert sorted((f["height"], f["size"]) for f in found) == [(pytest.approx(0.05), 1.0), (pytest.approx(0.1), 1.0)]
+
+
 def test_solids_count_between_the_step_and_the_bus_height_inside_the_carriageway():
     road = ro._soup(np.array([[[0, 0, 0], [8, 0, 0], [8, 0, 20.0]], [[0, 0, 0], [8, 0, 20.0], [0, 0, 20.0]]], float))
     core = shapely.buffer(box(0, 0, 8, 20), -ro.EDGE)
@@ -87,7 +98,7 @@ def test_supports_and_parapets_become_points():
     assert np.ptp(s[:, 2]) == pytest.approx(6.0) and np.ptp(s[:, 0]) == pytest.approx(1.0)
     assert s[:, 1].min() == -1 and s[:, 1].max() == 4
     p, _ = pts["parapet"]
-    assert np.allclose(np.abs(p[:, 2]), 3.0) and np.allclose(p[:, 1], 5.5)
+    assert np.allclose(np.abs(p[:, 2]), 3.0) and sorted(set(p[:, 1])) == [5.5, 6.0]
 
 
 def test_summary_tells_height_collision_and_route_apart():

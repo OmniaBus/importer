@@ -12,7 +12,8 @@ Kinds:
   Where that sliver reaches the kerb its vertices are pinned to the sidewalk or wall top and the
   game stands a wall across the lane. `height` = that wall's height, 0 = flush (invisible).
 - `bare`: a non-road ground face under a road triangle that is drawn as a `roads_elevated_*` mesh
-  at the same level: the ground shows through the road. `height` = the face above the road.
+  at the same level: the ground shows through the road; one finding per connected patch.
+  `height` = the face above the road.
 - `building`, `support`, `parapet`: these inside the carriageway, between `--step` and BUS_HEIGHT
   above a road surface there. `height` = the highest such point.
 
@@ -26,7 +27,6 @@ rules), tunnel walls (tunnel_scan.py), rails.
 from __future__ import annotations
 
 import argparse
-import collections
 import io
 import json
 import sys
@@ -52,6 +52,7 @@ ROUTE_REACH = 5.0  # m
 SAMPLE = 0.5  # m between the points tested on a building or structure
 LEVEL = 0.5  # m: an elevated road triangle this close to the ground face is at its level
 NEAR_HEIGHT = 5.0  # m: an explicit height of a ground face this near stands for the face there
+BARE_AREA = 0.2  # m²: a smaller bare patch is not reported
 PARAPET = 1.0  # m, where the part leaves the height to the game
 
 
@@ -72,25 +73,38 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
     out: list[dict] = []
     if elevated is not None and len(elevated.tri):
         fi, ti = shapely.STRtree(elevated.polys).query(polys, predicate="intersects")
-        area = collections.Counter()
-        under = elevated.footprint(0.01)
+        # Per face: the parts under elevated triangles at its level (not those under a bridge above).
+        level: dict[int, list[tuple]] = {}
+        outline: dict[int, tuple] = {}
         for f, t in zip(fi.tolist(), ti.tolist()):
-            if not is_road[f]:  # clipped first: a terrain face may have thousands of vertices
-                tri = elevated.polys[t]
-                area[f] += shapely.intersection(shapely.make_valid(shapely.clip_by_rect(polys[f], *tri.bounds)), tri).area
-        for f, a in area.items():
-            if a < 0.2:
+            if is_road[f]:
                 continue
-            p = shapely.point_on_surface(shapely.intersection(polys[f], under))
-            xz = np.array([[p.x, p.y]])
+            tri = elevated.polys[t]  # clipped first: a terrain face may have thousands of vertices
+            piece = shapely.intersection(shapely.make_valid(shapely.clip_by_rect(polys[f], *tri.bounds)), tri)
+            if piece.area < 1e-4:
+                continue
+            c = shapely.point_on_surface(piece)
+            xz = np.array([[c.x, c.y]])
+            if f not in outline:
+                h, v = np.concatenate(g.faces[f].heights), g.xz[np.concatenate(g.faces[f].rings)] * gm.QUANT
+                outline[f] = h[h != gm.HEIGHTFIELD] * gm.QUANT, v[h != gm.HEIGHTFIELD]
             # The nearest explicit height of the face's outline, else the terrain.
-            h, v = np.concatenate(g.faces[f].heights), g.xz[np.concatenate(g.faces[f].rings)] * gm.QUANT
-            d = np.where(h == gm.HEIGHTFIELD, np.inf, np.hypot(*(v - xz[0]).T))
-            near = int(np.argmin(d))
-            y = float(h[near] * gm.QUANT) if d[near] < NEAR_HEIGHT else float(terrain(xz[:, 0], xz[:, 1])[0])
-            dy = y - float(elevated.heights(xz)[0])
+            h, v = outline[f]
+            d = np.hypot(*(v - xz[0]).T)
+            near = int(np.argmin(d)) if len(d) else -1
+            y = float(h[near]) if near >= 0 and d[near] < NEAR_HEIGHT else float(terrain(xz[:, 0], xz[:, 1])[0])
+            dy = y - float(gm._plane_at(elevated.tri[[t]], xz)[0])
             if abs(dy) < LEVEL:
-                out.append({"kind": "bare", "x": p.x, "z": p.y, "size": round(a, 2), "height": round(max(dy, 0.0), 3),
+                level.setdefault(f, []).append((piece, c, dy))
+        for f, found in level.items():
+            for patch in shapely.get_parts(shapely.union_all([q for q, _, _ in found], grid_size=gm.QUANT)):
+                if patch.area < BARE_AREA:
+                    continue
+                here = [(dy, c.x, c.y) for _, c, dy in found if patch.distance(c) < 0.01]
+                if not here:
+                    continue
+                dy, x, z = max(here)
+                out.append({"kind": "bare", "x": x, "z": z, "size": round(patch.area, 2), "height": round(max(dy, 0.0), 3),
                             "collision": True, "class": gm.CLASSES[g.faces[f].cls]})
     if not is_road.any():
         return out
@@ -207,10 +221,11 @@ def structure_points(part_: dict) -> dict[str, tuple[np.ndarray, np.ndarray]]:
                                  (-1, 4, d["parapet_right"], d["parapet_height_right"])):
             if kind == 0:
                 continue
-            e = np.column_stack([p[:, 0] + side * n[:, 0] * p[:, w], p[:, 1] + (h or PARAPET) / 2,
-                                 p[:, 2] + side * n[:, 1] * p[:, w]])
-            par.append(_dense3(e))
-            par_own.append(np.full(len(par[-1]), i))
+            for up in (0.5, 1.0):  # the middle and the top edge
+                e = np.column_stack([p[:, 0] + side * n[:, 0] * p[:, w], p[:, 1] + (h or PARAPET) * up,
+                                     p[:, 2] + side * n[:, 1] * p[:, w]])
+                par.append(_dense3(e))
+                par_own.append(np.full(len(par[-1]), i))
     empty = (np.zeros((0, 3)), np.zeros(0, int))
     return {"support": (np.vstack(sup), np.concatenate(sup_own)) if sup else empty,
             "parapet": (np.vstack(par), np.concatenate(par_own)) if par else empty}

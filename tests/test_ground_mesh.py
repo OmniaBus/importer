@@ -904,9 +904,24 @@ def test_closing_keeps_real_gaps_and_the_outline():
     """A median of 20 cm between two carriageways stays; the closing moves no outline vertex."""
     a, f = strip(-3.25, 0.0, -40, 40, 0.1)
     b, g = strip(0.2, 3.25, -40, 40, 0.1)
-    fp = gm.Soup(np.vstack([a, b]), np.vstack([f, g + len(a)])).footprint()
+    fp = gm._close_slits(gm.Soup(np.vstack([a, b]), np.vstack([f, g + len(a)])).footprint())
     assert fp.geom_type == "MultiPolygon" and len(fp.geoms) == 2
     assert fp.area == pytest.approx((3.25 + 3.05) * 80, abs=1e-6)
+    # With a slit to close beside it, the outline and the median stay where they are.
+    c, h = strip(3.255, 6.0, -40, 40, 0.1)
+    slit = gm.Soup(np.vstack([a, b, c]), np.vstack([f, g + len(a), h + len(a) + len(b)])).footprint()
+    fp = gm._close_slits(slit)
+    assert len(slit.geoms) == 3 and len(fp.geoms) == 2
+    assert fp.symmetric_difference(slit.union(box(3.25, -40, 3.255, 40))).area < 1e-4  # a lattice step at its ends
+
+
+def test_build_leaves_no_hairline_face_in_a_road_whose_outline_still_has_one():
+    """Snap rounding can open a slit after the outlines were closed: `build` absorbs it."""
+    slit = Polygon([(-3.25, 0), (3.25, 0.002), (3.25, 0)])
+    part = gm.build(QUAD, {}, [], [], chunk=1000.0, ranked=[
+        ("road", box(-3.25, -40, 3.25, 40) - slit), ("sidewalk", box(3.25, -40, 5.25, 40))])
+    road = shapely.union_all([part.polygon(q) for q in part.faces if gm.CLASSES[q.cls] == "road"])
+    assert not _slits(road) and road.area == pytest.approx(6.5 * 80, abs=1e-6)
 
 
 def test_a_hairline_face_inside_a_road_takes_its_class_and_a_kerb_sliver_does_not():
