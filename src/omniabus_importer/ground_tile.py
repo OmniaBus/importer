@@ -316,6 +316,11 @@ def build_tile_ground(tile, quad_w: Polygon, h_ref: float,
         if boundary.unmatched:
             stats["unmatched_at_mm"] = boundary.unmatched  # x, z of the decided point, distance moved
         stats["invalid_faces"] = int(sum(not part.polygon(f).is_valid for f in part.faces))
+    # Faces the game's mesher cannot triangulate: one makes the game drop the tile's whole part.
+    rejected = gm.check_faces(part)
+    stats["rejected_faces"] = len(rejected)
+    if rejected:
+        stats["rejected_at_mm"] = [[i, c, *xz] for i, c, xz in rejected[:4]]  # face, class, x, z
     m = None
     if reference:
         axis = terrain.min_x + np.arange(0, terrain.h.shape[1], step) * terrain.spacing  # h is [z, x]

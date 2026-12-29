@@ -389,6 +389,7 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileB
             rings_xy.append((int(c), rs))
     if boundary is not None:
         rings_xy = _drop_spikes(rings_xy, boundary)
+    rings_xy = _untwist(rings_xy, boundary.stats if boundary is not None else None)
     allq = np.vstack([q for _, rs in rings_xy for q in rs]) if rings_xy else np.zeros((0, 2), np.int64)
     xz, inverse = np.unique(allq, axis=0, return_inverse=True)
     inverse = inverse.ravel()
@@ -477,6 +478,119 @@ def _drop_spikes(rings_xy: list, boundary: TileBoundary) -> list:
         if kept:
             out.append((c, kept))
     return out
+
+
+MAX_TWIST_AREA = 10_000  # mm² (0.01 m²): the largest loop _untwist cuts off a ring
+MAX_TWIST_VERTICES = 4  # vertices of such a loop
+
+
+def _crossing(q: np.ndarray) -> tuple[int, int] | None:
+    """The first pair of edges (i, j), i < j, of ring `q` ((n, 2) int mm; edge k runs from q[k] to
+    q[k+1]) that cross or touch away from a vertex they share, None if there is none. Edges
+    running between the same two points (a spur out and back) do not count: the game's
+    triangulation takes that constraint once."""
+    n = len(q)
+    if n < 4:
+        return None
+    a, b = q, np.roll(q, -1, axis=0)
+    segs = shapely.linestrings(np.stack([a, b], axis=1).astype(float))
+    i, j = shapely.STRtree(segs).query(segs, predicate="intersects")
+    keys = _pack(q).tolist()
+    for u, v in sorted(zip(i.tolist(), j.tolist())):
+        if u >= v:
+            continue
+        ends_u, ends_v = {keys[u], keys[(u + 1) % n]}, {keys[v], keys[(v + 1) % n]}
+        if ends_u == ends_v:
+            continue  # the same edge twice (a spur)
+        shared = ends_u & ends_v
+        if shared:
+            inter = shapely.intersection(segs[u], segs[v])
+            if shapely.get_type_id(inter) == 0:  # they meet in one point: the shared vertex only
+                continue
+        return u, v
+    return None
+
+
+def _untwist(rings_xy: list, stats: dict | None = None) -> list:
+    """Rings whose edges cross (a needle a fraction of a millimetre wide, which the snap rounding
+    and the fit onto the tile edge can fold over itself): the small loop between the two crossing
+    edges (at most MAX_TWIST_VERTICES vertices, MAX_TWIST_AREA) is cut off, so the face is valid
+    again; the faces beside keep those vertices (the face overlaps them by that sliver). The
+    game's mesher rejects a face with crossing edges and with it the tile's whole ground part."""
+    out = []
+    for c, rs in rings_xy:
+        kept = []
+        for k, q in enumerate(rs):
+            changed = False
+            for _ in range(len(q)):
+                pair = _crossing(q)
+                if pair is None:
+                    break
+                u, v = pair
+                n = len(q)
+                # The two loops the crossing splits the ring into: vertices u+1..v and v+1..u; the
+                # one cut off is the smaller (the folded tip).
+                x = shapely.intersection(shapely.LineString(q[[u, (u + 1) % n]].astype(float)),
+                                         shapely.LineString(q[[v, (v + 1) % n]].astype(float)))
+                at = np.asarray(shapely.get_coordinates(x))[:1]
+
+                def area(idx):
+                    pts = np.vstack([at, q[idx]])
+                    return abs(float(Polygon(pts).area)) if len(pts) >= 3 else 0.0
+                # Cutting a loop off joins the vertex before it to the one after it: what the ring
+                # loses or gains is the loop and the triangle that edge cuts across (through the
+                # crossing point).
+                loops = [(np.arange(u + 1, v + 1), u, (v + 1) % n),
+                         (np.concatenate([np.arange(v + 1, n), np.arange(0, u + 1)]), v, (u + 1) % n)]
+
+                def change(c):
+                    loop, before, after = c
+                    tri = np.vstack([q[[before]], at, q[[after]]])
+                    return area(loop) + (abs(float(Polygon(tri).area)) if len(tri) == 3 else 0.0)
+                best = min(loops, key=change)
+                loop = best[0]
+                if len(loop) > MAX_TWIST_VERTICES or change(best) > MAX_TWIST_AREA or n - len(loop) < 3:
+                    break  # a real self-crossing: left for the check (check_faces) to report
+                q = np.delete(q, loop, axis=0)
+                changed = True
+                if stats is not None:
+                    stats["untwisted"] = stats.get("untwisted", 0) + 1
+            if changed and (_ring_area(q) == 0 or (_ring_area(q) > 0) != (k == 0)):
+                if k == 0:
+                    kept = []
+                    break
+                continue
+            kept.append(q)
+        if kept:
+            out.append((c, kept))
+    return out
+
+
+def check_faces(part: GroundPart) -> list[tuple[int, str, list[int]]]:
+    """Faces the game's mesher cannot triangulate (its constrained Delaunay triangulation takes no
+    crossing constraints): two edges of the face's rings that cross or touch away from a vertex
+    they share. (face index, class, [x, z] mm where) per face; empty for a good part."""
+    bad = []
+    for fi, f in enumerate(part.faces):
+        segs, keys = [], []
+        for r in f.rings:
+            for k in range(len(r)):
+                a, b = int(r[k]), int(r[(k + 1) % len(r)])
+                segs.append((a, b))
+                keys.append(frozenset((a, b)))
+        a = part.xz[[s[0] for s in segs]]
+        b = part.xz[[s[1] for s in segs]]
+        lines = shapely.linestrings(np.stack([a, b], axis=1).astype(float))
+        i, j = shapely.STRtree(lines).query(lines, predicate="intersects")
+        for u, v in zip(i.tolist(), j.tolist()):
+            if u >= v or keys[u] == keys[v]:
+                continue
+            inter = shapely.intersection(lines[u], lines[v])
+            if keys[u] & keys[v] and shapely.get_type_id(inter) == 0:
+                continue  # neighbours meeting at their shared vertex (also rings touching at one)
+            bad.append((fi, CLASSES[f.cls], [int(round(float(c))) for c in shapely.get_coordinates(inter)[0]]))
+            break
+    return bad
 
 
 def _ring_area(q: np.ndarray) -> int:

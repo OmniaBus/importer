@@ -694,3 +694,62 @@ def test_spikes_left_by_snapping_are_dropped():
     other = np.array([[5000, 3000], [6000, 3000], [6000, 4000]], np.int64)
     kept = gm._drop_spikes([(1, [spiky]), (0, [other])], b)
     assert len(kept[0][1][0]) == len(spiky)
+
+
+# The needle of tile 14/8841/5676 (CDN generation 15, relative to its tip on the tile edge): a
+# ground face a fraction of a millimetre wide between a road and a path edge, folded over itself
+# where its tip was fitted onto the tile edge; the game's mesher rejected it and with it the
+# tile's whole ground part.
+NEEDLE = np.array([[0, 0], [425, -146], [4994, -1734], [9564, -3323], [14134, -4911], [18703, -6499], [23273, -8087],
+                   [27843, -9675], [32412, -11264], [36982, -12852], [41552, -14440], [46121, -16028],
+                   [47622, -16550], [47622, -9599], [45823, -8978], [41121, -7356], [36419, -5733], [31717, -4110],
+                   [27015, -2487], [22312, -864], [17610, 758], [12908, 2381], [8206, 4004], [3504, 5627],
+                   [2447, 2574], [1390, -479]], np.int64)
+
+
+def _orient(q, outer=True):
+    return q if (gm._ring_area(q) > 0) == outer else q[::-1]
+
+
+def test_a_folded_needle_is_untwisted():
+    ring = _orient(NEEDLE)
+    assert gm._crossing(ring) is not None
+    for rot in range(len(ring)):  # wherever the ring starts
+        st = {}
+        out = gm._untwist([(0, [np.roll(ring, -rot, axis=0)])], st)
+        q = out[0][1][0]
+        assert gm._crossing(q) is None, rot
+        assert Polygon(q).is_valid and st == {"untwisted": 1}
+        assert len(q) == len(ring) - 2  # the tip and the vertex beside it
+        assert abs(Polygon(q).area - Polygon(ring).area) < gm.MAX_TWIST_AREA
+
+
+def test_a_real_self_crossing_is_left_for_the_check():
+    bow = np.array([[0, 0], [10000, 0], [0, 10000], [10000, 10000]], np.int64)  # a bow tie: 50 m² loops
+    out = gm._untwist([(0, [bow])])
+    assert out[0][1][0].tolist() == bow.tolist()
+    part = gm.GroundPart(bow, [gm.Face(0, [np.arange(4)], [np.full(4, gm.HEIGHTFIELD)])])
+    bad = gm.check_faces(part)
+    assert [(i, c) for i, c, _ in bad] == [(0, "ground")] and bad[0][2] == [5000, 5000]
+
+
+def test_check_faces_takes_what_the_game_takes():
+    sq = np.array([[0, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
+    hf = gm.HEIGHTFIELD
+    # A spur out and back along one edge (the game inserts the constraint once) and a hole
+    # touching the outer ring at a shared vertex are fine.
+    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0]]])
+    spur = gm.Face(0, [np.array([0, 7, 1, 2, 4, 2, 3])], [np.full(7, hf)])
+    touch = gm.Face(0, [np.array([0, 7, 1, 2, 3]), np.array([7, 6, 5])], [np.full(5, hf), np.full(3, hf)])
+    assert gm.check_faces(gm.GroundPart(xz, [spur, touch])) == []
+    # The needle as it came out of the build: rejected.
+    needle = _orient(NEEDLE)
+    part = gm.GroundPart(needle, [gm.Face(0, [np.arange(len(needle))], [np.full(len(needle), hf)])])
+    assert len(gm.check_faces(part)) == 1
+
+
+def test_quantise_hands_the_game_no_folded_needle():
+    poly = Polygon(_orient(NEEDLE) * gm.QUANT)
+    assert not poly.is_valid
+    part = gm._quantise([poly], np.array([0]), {})
+    assert gm.check_faces(part) == []

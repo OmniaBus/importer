@@ -47,6 +47,15 @@ Every face has a class:
   heights are linear in between); area outlines to 25 cm.
 - All coordinates and heights are snapped to the **millimetre lattice** (OverlayNG snap rounding);
   shared edges have identical vertices (the arrangement is noded once).
+- **No crossing edges:** the game triangulates each face with crossing constraints not allowed,
+  and one face it cannot triangulate makes it ignore the tile's whole part (the tile keeps its
+  terrain and road meshes). A needle a fraction of a millimetre wide between two nearly
+  collinear outlines can fold over itself once its tip is fitted onto the tile edge (tile
+  14/8841/5676 until 2026-12): the small loop between the crossing edges (≤ 4 vertices,
+  ≤ 0.01 m²) is cut off (`untwisted` in the tile stats; the face beside overlaps that sliver). A
+  face still left with crossing edges is counted as `rejected_faces` (where: `rejected_at_mm`) and
+  the build warns (`ground_mesh.check_faces` takes what the game's mesher takes: a spur out and
+  back along one edge and rings touching at a shared vertex are fine).
 
 ## Tile edges (stage 3)
 
