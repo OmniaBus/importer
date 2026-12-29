@@ -49,16 +49,18 @@ Every face has a class:
   shared edges have identical vertices (the arrangement is noded once).
 - **No crossing edges:** the game triangulates each face, and at the coarse LODs each chunk's
   outline (edges with no other face of the chunk beside them), with crossing constraints not
-  allowed; one face or outline it cannot triangulate makes it ignore the tile's whole part (the
-  tile keeps its terrain and road meshes). A needle a fraction of a millimetre wide between two
-  nearly collinear outlines can fold over itself once its tip is fitted onto the tile edge (tile
-  14/8841/5676 until 2026-12): where a ring vertex lies within 5 mm of an edge it crosses, the
-  vertex is put into that edge in every face that has the edge (`untwisted` in the tile stats),
-  so the faces on both sides keep sharing it. A face whose rings or chunk outline still cross is
-  counted as `rejected_faces` (where: `rejected_at_mm`) and the build warns
-  (`ground_mesh.check_faces`: edges crossing properly or overlapping along a stretch; a spur out
-  and back along one edge, rings touching at a shared vertex and a vertex on another edge are
-  fine, as in the game).
+  allowed and no tolerance; one face or outline it cannot triangulate, or a ring with the wrong
+  orientation, makes it ignore the tile's whole part (the tile keeps its terrain and road
+  meshes). A needle a fraction of a millimetre wide between two nearly collinear outlines can
+  fold over itself once its tip is fitted onto the tile edge (tile 14/8841/5676 until 2026-12),
+  and a vertex can lie on another edge of its face (a T; scaled from millimetres to metres it
+  may land a hair off the edge): where a vertex lies on or within 5 mm of an edge it crosses or
+  touches, it is put into that edge in every face that has the edge (`untwisted` in the tile
+  stats), so the faces on both sides keep sharing it; the rings are oriented again afterwards. A
+  face whose rings or chunk outline still cross, overlap or touch in a T, or with a ring the
+  wrong way round or without area, is counted as `rejected_faces` (where: `rejected_at_mm`) and
+  the build warns (`ground_mesh.check_faces`; a spur out and back along one edge and rings
+  meeting at a shared vertex are fine, as in the game).
 
 ## Tile edges (stage 3)
 

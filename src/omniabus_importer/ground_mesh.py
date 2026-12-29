@@ -480,14 +480,15 @@ def _drop_spikes(rings_xy: list, boundary: TileBoundary) -> list:
     return out
 
 
-SNAP_EDGE = 5  # mm: a ring vertex this close to an edge it crosses is put into that edge
+SNAP_EDGE = 5  # mm: a ring vertex this close to an edge it crosses or touches is put into that edge
 
 
 def _bad_pair(a0, a1, b0, b1) -> bool:
-    """Whether segments a0-a1 and b0-b1 (int mm) are constraints the game's triangulation cannot
-    take together: they cross properly (each through the other's interior) or overlap along a
-    stretch. Meeting at an end point, or an end point on the other's interior (a T, which the
-    triangulation splits there), is fine, and so is the same edge twice (a spur out and back)."""
+    """Whether segments a0-a1 and b0-b1 (int mm) are constraints the game's triangulation may not
+    take together: they cross, overlap along a stretch, or one ends on the other's interior (a T:
+    the game scales the millimetres to metres, which can put the point a hair off the edge, and
+    its triangulation has no tolerance). Meeting at an end point both have is fine, and so is the
+    same edge twice (a spur out and back)."""
     if {tuple(a0), tuple(a1)} == {tuple(b0), tuple(b1)}:
         return False
     la = shapely.LineString([a0, a1])
@@ -495,84 +496,140 @@ def _bad_pair(a0, a1, b0, b1) -> bool:
     if not la.intersects(lb):
         return False
     x = la.intersection(lb)
-    if shapely.get_type_id(x) == 1:  # collinear overlap along a stretch
-        return x.length > 0
     if shapely.get_type_id(x) != 0:
-        return True
+        return True  # a stretch in common (or more than one point)
     p = np.asarray(x.coords[0])
-    return not any(np.array_equal(p, e) for e in (a0, a1, b0, b1))
+    return not (any(np.array_equal(p, e) for e in (a0, a1)) and any(np.array_equal(p, e) for e in (b0, b1)))
 
 
-def _ring_crossing(q: np.ndarray) -> tuple[int, int] | None:
-    """The first pair of edges (i, j) of ring `q` ((n, 2) int mm; edge k runs from q[k] to
-    q[k+1]) that _bad_pair rejects, None if there is none."""
-    n = len(q)
-    if n < 4 or shapely.is_simple(shapely.LinearRing(q.astype(float))):
+def _candidate_pairs(a: np.ndarray, b: np.ndarray, i: np.ndarray, j: np.ndarray) -> list[tuple[int, int]]:
+    """Of the edge pairs (i, j), i < j, whose boxes meet (edges a[k]-b[k], int mm), those _bad_pair
+    must look at: two edges sharing an end point and not collinear meet only there (most pairs:
+    neighbours along a ring), the rest go on."""
+    m = i < j
+    i, j = i[m], j[m]
+    share = (np.all(a[i] == a[j], axis=1) | np.all(a[i] == b[j], axis=1) |
+             np.all(b[i] == a[j], axis=1) | np.all(b[i] == b[j], axis=1))
+    di, dj = b[i] - a[i], b[j] - a[j]
+    cross = di[:, 0] * dj[:, 1] - di[:, 1] * dj[:, 0]
+    keep = ~share | (cross == 0)
+    return sorted(zip(i[keep].tolist(), j[keep].tolist()))
+
+
+def _face_edges(rings: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """(starts, ends) (n, 2) of every edge of a face's rings."""
+    a = np.vstack(rings)
+    b = np.vstack([np.roll(q, -1, axis=0) for q in rings])
+    return a, b
+
+
+def _face_bad_pair(rings: list[np.ndarray]) -> tuple[int, int] | None:
+    """The first pair of edges (indices into _face_edges) of a face that _bad_pair rejects, None if
+    there is none."""
+    a, b = _face_edges(rings)
+    if len(a) < 2:
         return None
-    b = np.roll(q, -1, axis=0)
-    segs = shapely.linestrings(np.stack([q, b], axis=1).astype(float))
+    segs = shapely.linestrings(np.stack([a, b], axis=1).astype(float))
     i, j = shapely.STRtree(segs).query(segs, predicate="intersects")
-    for u, v in sorted(zip(i.tolist(), j.tolist())):
-        if u < v and _bad_pair(q[u], b[u], q[v], b[v]):
+    for u, v in _candidate_pairs(a, b, i, j):
+        if _bad_pair(a[u], b[u], a[v], b[v]):
             return u, v
     return None
 
 
+def _needs_check(rings: list[np.ndarray]) -> bool:
+    """Whether a face may hold a pair _bad_pair rejects: a ring that is not simple, or rings that
+    meet (the cheap test; most faces have neither)."""
+    lr = [shapely.LinearRing(q.astype(float)) for q in rings if len(q) >= 3]
+    if len(lr) != len(rings) or not all(shapely.is_simple(r) for r in lr):
+        return True
+    return any(lr[i].intersects(lr[j]) for i in range(len(lr)) for j in range(i + 1, len(lr)))
+
+
 def _untwist(rings_xy: list, stats: dict | None = None) -> list:
-    """Repair rings whose edges cross where a vertex lies a few millimetres on the wrong side of
-    an edge (a needle a fraction of a millimetre wide between two nearly collinear outlines,
-    folded over itself once the snap rounding or the fit onto the tile edge moved its tip): the
-    vertex is put into that edge, in every ring that has the edge, so the faces on both sides
-    keep sharing it (no edge with one face only, which the game's chunk outlines would trip
-    over). Within SNAP_EDGE; a crossing farther off is left for check_faces to report. The game's
-    mesher rejects a face with crossing edges and with it the tile's whole ground part."""
-    rings = [[np.asarray(q, np.int64) for q in rs] for _, rs in rings_xy]
-    simple = [[len(q) < 4 or shapely.is_simple(shapely.LinearRing(q.astype(float))) for q in rs] for rs in rings]
-    todo = [(fi, ri) for fi, rs in enumerate(simple) for ri, ok in enumerate(rs) if not ok]
-    for fi, ri in todo:
-        for _ in range(4 * len(rings[fi][ri])):
-            q = rings[fi][ri]
-            pair = _ring_crossing(q)
+    """Repair faces whose edges cross or touch where a vertex lies on, or a few millimetres on the
+    wrong side of, an edge (a needle a fraction of a millimetre wide between two nearly collinear
+    outlines, folded over itself once the snap rounding or the fit onto the tile edge moved its
+    tip; a vertex of one ring on an edge of another): the vertex is put into that edge, in every
+    ring that has the edge, so the faces on both sides keep sharing it (no edge with one face
+    only, which the game's chunk outlines would trip over). Within SNAP_EDGE; a crossing farther
+    off is left for check_faces to report. Rings are oriented again afterwards (outer ring
+    positive, holes negative) and rings left without area dropped. The game's mesher rejects a
+    face with crossing or touching edges, and a ring with the wrong orientation, and with it the
+    tile's whole ground part."""
+    faces = [[np.asarray(q, np.int64) for q in rs] for _, rs in rings_xy]
+    todo = [fi for fi, rs in enumerate(faces) if _needs_check(rs)]
+    if not todo:
+        return rings_xy
+    where: dict[tuple, list[tuple[int, int]]] = {}  # undirected edge -> (face, ring) that have it
+
+    def index(fi, ri):
+        q = faces[fi][ri]
+        for p, n in zip(q.tolist(), np.roll(q, -1, axis=0).tolist()):
+            where.setdefault((min(tuple(p), tuple(n)), max(tuple(p), tuple(n))), []).append((fi, ri))
+    for fi, rs in enumerate(faces):
+        for ri in range(len(rs)):
+            index(fi, ri)
+    changed = set()
+    for fi in todo:
+        for _ in range(4 * sum(len(q) for q in faces[fi])):
+            pair = _face_bad_pair(faces[fi])
             if pair is None:
                 break
-            n = len(q)
+            a, b = _face_edges(faces[fi])
             best = None
             for e, o in (pair, pair[::-1]):  # a vertex of edge o onto edge e
-                a, b = q[e], q[(e + 1) % n]
-                seg = shapely.LineString([a, b])
-                for p in (q[o], q[(o + 1) % n]):
-                    if np.array_equal(p, a) or np.array_equal(p, b):
+                seg = shapely.LineString([a[e], b[e]])
+                for p in (a[o], b[o]):
+                    if np.array_equal(p, a[e]) or np.array_equal(p, b[e]):
                         continue
                     d = seg.distance(shapely.Point(p))
                     if best is None or d < best[0]:
-                        best = (d, a, b, p)
+                        best = (d, a[e], b[e], p)
             if best is None or best[0] > SNAP_EDGE:
                 break
-            _, a, b, p = best
-            for rs in rings:  # into the edge a-b (either way round) wherever it is
-                for k, r in enumerate(rs):
-                    m = len(r)
-                    nxt = np.roll(r, -1, axis=0)
-                    fwd = np.nonzero(np.all(r == a, axis=1) & np.all(nxt == b, axis=1))[0]
-                    bwd = np.nonzero(np.all(r == b, axis=1) & np.all(nxt == a, axis=1))[0]
-                    for j in sorted(fwd.tolist() + bwd.tolist(), reverse=True):
-                        rs[k] = r = np.insert(r, j + 1, p, axis=0)
+            _, ea, eb, p = best
+            key = (min(tuple(ea.tolist()), tuple(eb.tolist())), max(tuple(ea.tolist()), tuple(eb.tolist())))
+            for gi, ri in sorted(set(where.pop(key, []))):  # into the edge (either way round) wherever it is
+                r = faces[gi][ri]
+                nxt = np.roll(r, -1, axis=0)
+                hits = np.nonzero((np.all(r == ea, axis=1) & np.all(nxt == eb, axis=1)) |
+                                  (np.all(r == eb, axis=1) & np.all(nxt == ea, axis=1)))[0]
+                for j in sorted(hits.tolist(), reverse=True):
+                    r = np.insert(r, j + 1, p, axis=0)
+                faces[gi][ri] = r
+                index(gi, ri)
+                changed.add(gi)
             if stats is not None:
                 stats["untwisted"] = stats.get("untwisted", 0) + 1
-    return [(c, rs) for (c, _), rs in zip(rings_xy, rings)]
+    out = []
+    for fi, ((c, _), rs) in enumerate(zip(rings_xy, faces)):
+        if fi in changed:
+            kept = []
+            for k, q in enumerate(rs):
+                area = _ring_area(q)
+                if area == 0:
+                    if k == 0:
+                        break  # no area left: the face goes
+                    continue
+                kept.append(q if (area > 0) == (k == 0) else q[::-1])
+            if not kept:
+                continue
+            rs = kept
+        out.append((c, rs))
+    return out
 
 
 def check_faces(part: GroundPart, chunk: float = CHUNK) -> list[tuple[int, str, list[int]]]:
-    """Faces the game's mesher cannot triangulate (its constrained Delaunay triangulation takes no
-    crossing constraints, _bad_pair): two edges of the face's rings, or two edges of the outline
-    of the face's chunk (what the coarse LOD meshes: edges with no other face beside them in the
-    chunk), that cross or overlap. (face index, class, [x, z] mm where) per face; empty for a
-    part the game takes whole."""
+    """Faces the game cannot take: a ring with the wrong orientation or no area (its decoder refuses
+    the part), or, for its constrained Delaunay triangulation without tolerance, two edges of the
+    face's rings or of the outline of the face's chunk (what the coarse LOD meshes: edges with no
+    other face of the chunk beside them) that cross, overlap or touch in a T (_bad_pair).
+    (face index, class, [x, z] mm where) per face; empty for a part the game takes whole."""
     xz = part.xz
     bad: dict[int, tuple[int, str, list[int]]] = {}
     c = xz.astype(float)  # mm (GroundPart.polygon would scale the whole array per face)
     polys = [Polygon(c[f.rings[0]], [c[r] for r in f.rings[1:]]) for f in part.faces]
-    valid = shapely.is_valid(np.array(polys, dtype=object)) if polys else np.zeros(0, bool)
 
     def report(fi, a0, a1, b0, b1):
         p = shapely.LineString([a0, a1]).intersection(shapely.LineString([b0, b1]))
@@ -583,11 +640,12 @@ def check_faces(part: GroundPart, chunk: float = CHUNK) -> list[tuple[int, str, 
         if len(edges) < 2:
             return
         e = np.array([(a, b) for _, a, b in edges])
-        lines = shapely.linestrings(np.stack([xz[e[:, 0]], xz[e[:, 1]]], axis=1).astype(float))
+        ea, eb = xz[e[:, 0]], xz[e[:, 1]]
+        lines = shapely.linestrings(np.stack([ea, eb], axis=1).astype(float))
         i, j = shapely.STRtree(lines).query(lines, predicate="intersects")
-        for u, v in zip(i.tolist(), j.tolist()):
-            if u < v and _bad_pair(xz[e[u, 0]], xz[e[u, 1]], xz[e[v, 0]], xz[e[v, 1]]):
-                report(edges[u][0], xz[e[u, 0]], xz[e[u, 1]], xz[e[v, 0]], xz[e[v, 1]])
+        for u, v in _candidate_pairs(ea, eb, i, j):
+            if _bad_pair(ea[u], eb[u], ea[v], eb[v]):
+                report(edges[u][0], ea[u], eb[u], ea[v], eb[v])
     uses: dict[tuple[int, int], list[int]] = {}
     for fi, f in enumerate(part.faces):
         edges = []
@@ -596,7 +654,12 @@ def check_faces(part: GroundPart, chunk: float = CHUNK) -> list[tuple[int, str, 
                 a, b = int(r[k]), int(r[(k + 1) % len(r)])
                 edges.append((fi, a, b))
                 uses.setdefault((min(a, b), max(a, b)), []).append(fi)
-        if not valid[fi]:  # a valid polygon has no crossing edges
+        rings = [xz[r] for r in f.rings]
+        for k, q in enumerate(rings):  # the game's decoder takes outer rings positive, holes negative
+            area = _ring_area(q)
+            if area == 0 or (area > 0) != (k == 0):
+                bad.setdefault(fi, (fi, CLASSES[f.cls], [int(v) for v in q[0]]))
+        if _needs_check(rings):
             crossings(edges)
     # The chunk outlines: edges of a chunk's faces with no face of the same chunk on the other
     # side (the tile edge, holes, chunk lines; and an edge one face lost, which must not cross).

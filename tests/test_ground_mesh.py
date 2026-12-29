@@ -775,21 +775,31 @@ def test_a_real_self_crossing_is_left_for_the_check():
     assert out[0][1][0].tolist() == bow.tolist()
     part = gm.GroundPart(bow, [gm.Face(0, [np.arange(4)], [np.full(4, gm.HEIGHTFIELD)])])
     bad = gm.check_faces(part)
-    assert [(i, c) for i, c, _ in bad] == [(0, "ground")] and bad[0][2] == [5000, 5000]
+    assert [(i, c) for i, c, _ in bad] == [(0, "ground")]  # (no area in all: its decoder refuses it, too)
 
 
 def test_check_faces_takes_what_the_game_takes():
     sq = np.array([[0, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
     hf = gm.HEIGHTFIELD
-    # A spur out and back along one edge (the game inserts the constraint once), a hole touching
-    # the outer ring at a shared vertex and a vertex on another edge of the ring (a T, which the
-    # triangulation splits there) are fine.
-    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0], [3000, 0], [0, 5000]]])
+    # A spur out and back along one edge (the game inserts the constraint once) and a hole touching
+    # the outer ring at a shared vertex are fine.
+    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0]]])
     spur = gm.Face(0, [np.array([0, 7, 1, 2, 4, 2, 3])], [np.full(7, hf)])
-    touch = gm.Face(0, [np.array([0, 7, 1, 2, 3]), np.array([7, 6, 5])], [np.full(5, hf), np.full(3, hf)])
-    tee = gm.Face(0, [np.array([0, 1, 2, 3, 8, 9])], [np.full(6, hf)])  # a dent whose tip touches edge 0-1
-    for f in (spur, touch, tee):
+    touch = gm.Face(0, [np.array([0, 7, 1, 2, 3]), np.array([7, 5, 6])], [np.full(5, hf), np.full(3, hf)])
+    for f in (spur, touch):
         assert gm.check_faces(gm.GroundPart(xz, [f])) == []
+    # A vertex on another edge of the face (a T: the game scales mm to m, which can put it a hair
+    # off the edge, and its triangulation has no tolerance), sloped so it does not round exactly:
+    # rejected, and _untwist puts it into the edge.
+    a, b = np.array([0, 0]), np.array([10000, 3000])
+    tip = a + (b - a) * 3 // 10  # (3000, 900), exactly on a-b in mm
+    tee_ring = np.array([a, b, [10000, 10000], [5000, 10000], tip, [2000, 10000], [0, 10000]], np.int64)
+    assert gm.check_faces(_part_of([(0, [tee_ring])]))
+    st = {}
+    fixed = gm._untwist([(0, [tee_ring])], st)
+    assert st == {"untwisted": 1} and gm.check_faces(_part_of(fixed)) == []
+    # An outer ring the wrong way round: the game's decoder refuses the part.
+    assert gm.check_faces(gm.GroundPart(sq, [gm.Face(0, [np.array([0, 3, 2, 1])], [np.full(4, hf)])]))
     # The needle as it came out of the build, and two faces overlapping (the chunk outline of
     # one crosses the other's): rejected.
     assert len(gm.check_faces(_part_of([(0, [_orient(NEEDLE)])]))) == 1
