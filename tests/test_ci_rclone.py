@@ -14,7 +14,7 @@ SCRIPT = ROOT / "ci" / "install_rclone.sh"
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 INSTALL = "run: ci/install_rclone.sh"
 # What makes a job need rclone (comment lines are dropped first).
-USES = re.compile(r"\brclone (lsf|cat|copy|copyto)\b|tools/cdn/(upload|switch_head)\.sh|-s tools/cdn\b")
+USES = re.compile(r"\brclone (?!version\b)[a-z]+|tools/cdn/(upload|switch_head)\.sh|-s tools/cdn\b")
 
 
 def jobs():
