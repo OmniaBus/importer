@@ -199,10 +199,10 @@ def slits(fp, width: float) -> np.ndarray:
 
 def _close_slits(fp, grid_size: float = QUANT):
     """The decided footprint `fp` with its gaps narrower than SLIT filled (rounding, ribbons of one
-    class meeting a few millimetres apart). A slit in a road would be a sliver of terrain pinned to
+    class that just miss each other). A slit in a road would be a sliver of terrain pinned to
     the kerb or wall beside it, i.e. a wall across the lane (docs/ground.md). Only the gaps are
-    added; the outline elsewhere stays within a lattice step. The tip of an island counts as a gap
-    where it is narrower than SLIT for more than SLIT_LENGTH (from about 30 degrees down: up to 17 cm at 20)."""
+    added; the outline elsewhere stays within a lattice step. An island sharper
+    than about 20 degrees can lose the end of its tip: 20 cm at 10 degrees, 1 m at 3."""
     gaps = slits(fp, SLIT)
     # The closing also fills the tips of sharp concave corners: those are no slits.
     gaps = gaps[shapely.length(gaps) / 2 > SLIT_LENGTH]

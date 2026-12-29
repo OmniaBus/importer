@@ -52,7 +52,7 @@ Every face has a class:
   `_close_slits` closes the
   outlines after the simplification; `_absorb_slits` gives what later rounding opens again, a
   hairline face with ≥ 90 % of its outline on one decided class, that class. An island stays
-  ground, but a tip that is narrower than 6 cm for more than 10 cm is closed.
+  ground, but one sharper than about 20° can lose the end of its tip (20 cm at 10°, 1 m at 3°).
   `tools/road_obstacles.py <region>` lists what still stands in a carriageway (slits, bare ground,
   buildings, supports, parapets) with height and collision told apart.
 - **Simplification:** decided outlines are simplified to 2 cm and re-split to ≤ 5 m edges (their
