@@ -1354,28 +1354,6 @@ def test_fill_keeps_higher_ground_and_protected_roads_above_the_crown():
     assert np.all(terrain.h[:, street] == 6.0)
 
 
-def test_fill_leaves_a_track_beside_the_tube_at_its_level():
-    # An open track beside a tunnel track (Neue Westbahn m13 beside m14): the roof-top ring one
-    # sample beyond the walls does not raise the protected bed; unprotected ground there does.
-    terrain = _grid(0.0)
-    zs = terrain.min_z + np.arange(terrain.h.shape[0]) * terrain.spacing
-    half = 2.75
-    wall = half + st.TUBE_SHELL
-    beside = (zs > wall) & (zs <= wall + terrain.spacing)  # inside the ring, past the wall
-    assert beside.any()
-    protect = np.zeros(terrain.h.shape, bool)
-    protect[beside, :] = True
-    pts = st.densify(np.array([[-100.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
-    st.fill(terrain, [(pts, np.zeros(len(pts)), half, 6.5, False, False)], protect)
-    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
-    mid = np.abs(xs) < 90.0
-    assert np.all(terrain.h[np.ix_(beside, mid)] == 0.0)
-    other = (zs < -wall) & (zs >= -wall - terrain.spacing)
-    assert np.all(terrain.h[np.ix_(other, mid)] == pytest.approx(6.5 + st.TUBE_SHELL))
-    over = np.abs(zs) <= wall
-    assert np.all(terrain.h[np.ix_(over, mid)] == pytest.approx(6.5 + st.FILL_COVER))
-
-
 def test_fill_leaves_the_ground_in_front_of_a_portal_to_the_approach_road():
     terrain = _grid(0.0)
     pts = st.densify(np.array([[0.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
@@ -1805,6 +1783,11 @@ def test_where_a_lower_carriageway_comes_in_the_roof_does_not_jump_up():
     for tb in tubes:
         roof = tb.y + tb.height
         assert roof.max() <= st.TUBE_HEIGHT[st.ROAD] + st.ROOF_SLACK + 1e-6, (tb.osm_id, roof.max())
+        # ... and every piece still holds what is in it: the floor at or under the lower road where
+        # that road runs inside, the roof over the higher road's clear height.
+        assert roof.min() >= st.TUBE_HEIGHT[st.ROAD] - 1e-6, tb.osm_id
+        holds_low = (tb.pts[:, 1] - tb.width / 2 < 9.0 - 4.0) & (tb.pts[:, 1] + tb.width / 2 > 9.0 + 4.0)
+        assert np.all(tb.y[holds_low] <= -2.0 + 1e-6), tb.osm_id
 
 
 def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():

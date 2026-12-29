@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import os
 import subprocess
 import sys
@@ -40,13 +41,15 @@ from pathlib import Path
 
 import numpy as np
 
+MATCH = 50.0  # m between the middles of one way's defect pieces in two runs (compare)
 PORTAL_ZONE = 40.0  # m around a portal where the tube rises out of the ground by design
 STEEP = 0.10  # floor grade
 DEEP = 60.0  # m of ground over the roof
 SHELL = 0.5  # m, structures.TUBE_SHELL
 NOMINAL_H = {0: 5.5, 1: 6.5, 2: 2.7}  # structures.TUBE_HEIGHT by carries
 CARRIES = {0: "road", 1: "rail", 2: "path", 3: "mixed", 4: "water"}
-INFO_ONLY = {"deep", "step"}  # issues that do not count as a defect
+INFO_ONLY = {"deep", "step"}
+STEP_PIECE = 2.5  # m: the longest piece of one step (stations of a bore are <= 2 m apart)  # issues that do not count as a defect
 
 
 class _Done(Exception):
@@ -77,7 +80,9 @@ def _issues(t, ground, portals: np.ndarray, at_grade: bool) -> tuple[dict, dict]
         if slope > STEEP:
             # A piece of one step at a cut (not a short tube of its own) is where a merged tube changes what it
             # holds (a lower or higher carriageway comes in): its floor and roof step there by design.
-            issues["step" if len(p) == 2 and not (t.portal_start and t.portal_end) else "steep"] = round(slope, 3)
+            # (Short: a straight piece of a tube up to TUNNEL_STEP long has two points, too.)
+            one_step = len(p) == 2 and length <= STEP_PIECE and not (t.portal_start and t.portal_end)
+            issues["step" if one_step else "steep"] = round(slope, 3)
     if t.carries != 0 and (t.height > max(NOMINAL_H.get(t.carries, 6.5) * 1.5, 9.0) or t.width > 30.0):
         issues["bloated"] = round(float(max(t.height, t.width)), 1)
     if length < 0.5:
@@ -359,15 +364,28 @@ def cmd_compare(a) -> int:
     print("before", json.dumps(counts(b)))
     print("after ", json.dumps(counts(f)))
 
-    def key(p):
-        return (p["osm_id"], round(p["at"][0], 3), round(p["at"][1], 3))
-    bk = {key(p): p for p in b if defect(p)}
-    fk = {key(p): p for p in f if defect(p)}
-    gone = [p for k, p in bk.items() if k not in fk]
-    new = [p for k, p in fk.items() if k not in bk]
-    print(f"defects gone: {len(gone)}, new: {len(new)}")
+    # A defect of one way in both runs is the same when their pieces lie within MATCH of each other
+    # (nearest middle points; a piece's worst point may move along it).
+    def near(p, q):
+        return p["osm_id"] == q["osm_id"] and math.hypot((p["mid"][0] - q["mid"][0]) * 111_000,
+                                                          (p["mid"][1] - q["mid"][1]) * 74_000) <= MATCH
+    bd, fd = [p for p in b if defect(p)], [p for p in f if defect(p)]
+    pairs, used = [], set()
+    for p in fd:
+        cand = [i for i, q in enumerate(bd) if i not in used and near(p, q)]
+        if cand:
+            i = min(cand, key=lambda i: abs(bd[i]["mid"][0] - p["mid"][0]) + abs(bd[i]["mid"][1] - p["mid"][1]))
+            used.add(i)
+            pairs.append((bd[i], p))
+    kept = {id(p) for _, p in pairs}
+    gone = [q for i, q in enumerate(bd) if i not in used]
+    new = [p for p in fd if id(p) not in kept]
+    print(f"defects gone: {len(gone)}, new: {len(new)}, in both: {len(pairs)}")
     for p in new:
         print("  NEW " + line(p))
+    for q, p in pairs:
+        if q["issues"] != p["issues"]:
+            print(f"  CHANGED {q['issues']} -> " + line(p))
     return 0
 
 

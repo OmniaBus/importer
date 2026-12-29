@@ -1763,9 +1763,12 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
             # the road or the track bed). A piece of one step whose room changes more (where a
             # wider tube takes a lower or higher one in) keeps the ceiling and lowers the floor:
             # no roof standing up to MERGE_STEP above what it holds (out of the ground).
+            # (Where one-step pieces meet the next piece, the floor steps by up to MERGE_STEP: an
+            # open slot beside the roads like the wall slots between pieces of different widths.)
             floor = b.hi[sl] - height
             if float(np.ptp(room[sl])) <= ROOM_TOLERANCE:
                 floor = np.maximum(b.lo[sl] - FLOOR_SLACK, floor)
+            floor = np.minimum(b.lo[sl], floor)  # (a room over MAX_TUBE_HEIGHT: the floor, not the roof)
             tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, floor, float(min(L + R, MAX_TUBE_WIDTH)),
                       height, b.portal_start and k == 0, b.portal_end and c == n - 1)
             out.append((tb, tb.pts, tb.y))
@@ -2350,18 +2353,14 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             target = np.where(lat[seg] <= wall, crown + FILL_COVER, crown + TUBE_SHELL)
             sub = h[rr[seg], cc[seg]]
             raise_ = sub < target
-            # Beyond the walls (the roof-top ring one sample out) a road, track or water bed
-            # beside the tube keeps its level (an open track beside a tunnel track, a street
-            # beside a covered road): only the ground over the tube and its walls is filled.
-            outside = lat[seg] > wall
             if protect is not None:
-                raise_ &= ~(protect[rr[seg], cc[seg]] & ((sub >= crown) | outside))
+                raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
             if water is not None:  # a water bed only up to the roof top (never inside the roof slab)
                 wet = water[rr[seg], cc[seg]]
                 target = np.where(wet, np.minimum(target, crown + TUBE_SHELL), target)
-                raise_ = (sub < target) & ~(wet & outside)
+                raise_ = sub < target
                 if protect is not None:
-                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & ((sub >= crown) | outside))
+                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & (sub >= crown))
             h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 

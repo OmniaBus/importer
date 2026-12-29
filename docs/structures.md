@@ -154,7 +154,9 @@ highest ceiling it holds and its floor within `FLOOR_SLACK` (0.3 m) below the lo
 under the road or track bed), so a shared tube's roof never stands out of the ground where the
 room it needs is smaller than somewhere else in the piece (the tram tunnel to Linz Hbf, Neue
 Westbahn). Where a lower or higher carriageway comes in (a piece of one step between two room
-levels), the piece keeps the ceiling and the floor steps down under it.
+levels), the piece keeps the ceiling and the floor steps down under it; where it meets the next
+piece the floor steps by up to `MERGE_STEP` (an open slot beside the roads, like the wall slots
+between pieces of different widths: the contract has no end faces for OPEN ends).
 
 Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
 (a short one under an embankment) keeps under the highest ground over its tunnel system less
@@ -181,9 +183,7 @@ crown (a cut-and-cover tunnel whose roof the terrain model does not show, a cove
 ground level, the first metres behind a portal), it is raised to that over the tube and its
 walls (0.5 m), and to the roof top one sample further out. So no terrain reaches into a tube, and
 the roof carries the ground: grass, the park or the landuse on top, trees. Ground already higher
-stays, and so do roads and rails above the crown (a street over a shallow tunnel) and, in the
-ring beyond the walls, every road, rail and water bed (an open track beside a tunnel track, Neue
-Westbahn at Ebelsberg; a street beside a covered road); a water bed is
+stays, and so do roads and rails above the crown (a street over a shallow tunnel); a water bed is
 raised only to the roof top, never to the full cover (a river over a shallow tunnel keeps its bed
 where it is above the roof). At a
 portal the fill starts 1.5 samples inside: the approach road keeps its ground, and the slope

@@ -2,6 +2,7 @@
 data and runs outside the tests)."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,9 @@ def test_steep_and_step_and_deep():
     issues = ts._issues(step, flat(100.0), np.zeros((0, 2)), False)[0]
     assert "step" in issues and not ts.defect({"issues": issues})
     assert ts.defect({"issues": {"steep": 0.2}}) and not ts.defect({"issues": {"deep": 80.0}})
+    # A straight tube 10 m long has two points, too: steep is steep there.
+    ramp = _tube([[0, 0], [10, 0]], [0.0, 2.0], ps=True, pe=False)
+    assert "steep" in ts._issues(ramp, flat(100.0), np.zeros((0, 2)), False)[0]
     deep = _tube([[0, 0], [100, 0]], [0.0, 0.0])
     assert ts._issues(deep, flat(100.0), np.zeros((0, 2)), False)[0]["deep"] == pytest.approx(94.0)
 
@@ -72,3 +76,17 @@ def test_chunk_ground_matches_the_ground_it_was_taken_from():
     assert np.allclose(g(x, z), ground(x, z), atol=1e-3)
     with pytest.raises(ValueError):
         g(np.array([5000.0]), np.array([0.0]))  # outside the dump
+
+
+def test_compare_matches_a_defect_whose_worst_point_moved(tmp_path, capsys):
+    def run(name, at):
+        piece = dict(osm_id=7, carries="rail", way=None, width=9.0, height=5.6, portals=[False, True],
+                     at=at, mid=[48.2814, 14.2814], ends=[[48.28, 14.28], [48.283, 14.283]], floor=[0, 1],
+                     length=322.5, issues={"roof_above_surface": 0.5}, in_cell=True)
+        f = tmp_path / name
+        f.write_text(json.dumps({"cell": "11/1105/709", "pieces": [piece]}))
+        return str(f)
+    b, a = run("b.json", [48.2816, 14.2816]), run("a.json", [48.2812, 14.2812])
+    ts.main(["compare", "--before", b, "--after", a])
+    out = capsys.readouterr().out
+    assert "gone: 0, new: 0, in both: 1" in out
