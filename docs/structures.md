@@ -154,7 +154,9 @@ highest ceiling it holds and its floor within `FLOOR_SLACK` (0.3 m) below the lo
 under the road or track bed), so a shared tube's roof never stands out of the ground where the
 room it needs is smaller than somewhere else in the piece (the tram tunnel to Linz Hbf, Neue
 Westbahn). Where a lower or higher carriageway comes in (a piece of one step between two room
-levels), the piece keeps the ceiling and the floor steps down under it; where it meets the next
+levels), the piece keeps the ceiling and the floor steps down under it (except at a real portal:
+there the floor stays at what it holds, within `FLOOR_SLACK`, and the roof rises instead, behind
+the portal facade); where it meets the next
 piece the floor steps by up to `MERGE_STEP` (an open slot beside the roads, like the wall slots
 between pieces of different widths: the contract has no end faces for OPEN ends).
 

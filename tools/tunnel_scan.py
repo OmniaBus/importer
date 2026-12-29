@@ -378,17 +378,17 @@ def cmd_compare(a) -> int:
         bq = [((x[1] - o[1]) * 74_000, (x[0] - o[0]) * 111_000) for x in [q["ends"][0], q["mid"], q["ends"][1]]]
         return LineString(a).distance(LineString(bq)) <= MATCH
     bd, fd = [p for p in b if defect(p)], [p for p in f if defect(p)]
-    pairs, used = [], set()
+    # gone / new: no defect of the other run near it at all (a piece cut in two, or two merged,
+    # is neither); pairs (nearest) for the changed values
+    gone = [q for q in bd if not any(near(p, q) for p in fd)]
+    new = [p for p in fd if not any(near(p, q) for q in bd)]
+    pairs = []
     for p in fd:
-        cand = [i for i, q in enumerate(bd) if i not in used and near(p, q)]
+        cand = [q for q in bd if near(p, q)]
         if cand:
-            i = min(cand, key=lambda i: abs(bd[i]["mid"][0] - p["mid"][0]) + abs(bd[i]["mid"][1] - p["mid"][1]))
-            used.add(i)
-            pairs.append((bd[i], p))
-    kept = {id(p) for _, p in pairs}
-    gone = [q for i, q in enumerate(bd) if i not in used]
-    new = [p for p in fd if id(p) not in kept]
-    print(f"defects gone: {len(gone)}, new: {len(new)}, in both: {len(pairs)}")
+            q = min(cand, key=lambda q: abs(q["mid"][0] - p["mid"][0]) + abs(q["mid"][1] - p["mid"][1]))
+            pairs.append((q, p))
+    print(f"defects gone: {len(gone)}, new: {len(new)}, in both: {len(fd) - len(new)}")
     for p in new:
         print("  NEW " + line(p))
     for q, p in pairs:

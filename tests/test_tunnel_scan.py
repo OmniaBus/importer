@@ -105,3 +105,22 @@ def test_compare_matches_a_piece_cut_differently(tmp_path, capsys):
     a = run("a.json", [[48.2790, 14.2790], [48.2832, 14.2839]], [48.2811, 14.2815])
     ts.main(["compare", "--before", b, "--after", a])
     assert "gone: 0, new: 0, in both: 1" in capsys.readouterr().out
+
+
+def test_compare_does_not_call_a_split_piece_new(tmp_path, capsys):
+    def piece(ends, mid):
+        return dict(osm_id=7, carries="rail", way=None, width=9.0, height=5.6, portals=[False, False],
+                    at=mid, mid=mid, ends=ends, floor=[0, 1], length=300.0,
+                    issues={"roof_above_surface": 0.5}, in_cell=True)
+
+    def run(name, pieces):
+        f = tmp_path / name
+        f.write_text(json.dumps({"cell": "11/1105/709", "pieces": pieces}))
+        return str(f)
+    whole = piece([[48.2790, 14.2790], [48.2830, 14.2840]], [48.2810, 14.2815])
+    halves = [piece([[48.2790, 14.2790], [48.2810, 14.2815]], [48.2800, 14.28025]),
+              piece([[48.2810, 14.2815], [48.2830, 14.2840]], [48.2820, 14.28275])]
+    ts.main(["compare", "--before", run("b.json", [whole]), "--after", run("a.json", halves)])
+    assert "gone: 0, new: 0, in both: 2" in capsys.readouterr().out
+    ts.main(["compare", "--before", run("b2.json", halves), "--after", run("a2.json", [whole])])
+    assert "gone: 0, new: 0, in both: 1" in capsys.readouterr().out

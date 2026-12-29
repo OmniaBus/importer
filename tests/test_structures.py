@@ -1800,17 +1800,24 @@ def test_a_merged_piece_over_the_height_limit_keeps_its_floor_under_what_it_hold
     assert np.all(floor <= b.lo + 1e-9)
 
 
-def test_a_track_joining_inside_a_portal_leaves_no_pit_in_the_mouth():
+@pytest.mark.parametrize("at_end", [False, True])
+def test_a_track_joining_inside_a_portal_leaves_no_pit_in_the_mouth(at_end):
     """A second track 1.5 m lower joins one station inside the portal (a one-step piece at the
-    mouth): the portal floor stays at the track's formation (within FLOOR_SLACK)."""
+    mouth): the portal floor stays at the track's formation (within FLOOR_SLACK). Portal at the
+    start or at the end of the bore."""
     p = st.densify(np.array([[0.0, 0.0], [60.0, 0.0]]), st.DECK_STEP)
-    b = st._Bore(1, st.ARCHED, st.RAIL, 0, p, np.zeros(len(p)), 3.0, 6.5, True, False)
-    b.lo[1:] = -1.5  # what it holds from the second station on: a lower track
+    b = st._Bore(1, st.ARCHED, st.RAIL, 0, p, np.zeros(len(p)), 3.0, 6.5, not at_end, at_end)
+    if at_end:
+        b.lo[:-1] = -1.5  # what it holds up to the last station but one: a lower track
+    else:
+        b.lo[1:] = -1.5
     b.hi[:] = 6.5
     pieces = st._bore_tubes(b)
-    tb, _, floor = pieces[0]
-    assert tb.portal_start and floor[0] >= -st.FLOOR_SLACK - 1e-9  # the mouth
-    assert floor[0] + tb.height >= b.hi[0] - 1e-9  # the roof gives (the facade covers it)
+    tb, _, floor = pieces[-1] if at_end else pieces[0]
+    mouth = -1 if at_end else 0
+    assert (tb.portal_end if at_end else tb.portal_start)
+    assert floor[mouth] >= -st.FLOOR_SLACK - 1e-9
+    assert floor[mouth] + tb.height >= b.hi[mouth] - 1e-9  # the roof gives (the facade covers it)
 
 
 def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():
