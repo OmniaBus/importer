@@ -31,6 +31,7 @@ on:
       - .github/workflows/publish-catalogue.yml
       - ci/catalogue.toml
       - ci/catalogue_build.py
+      - ci/install_rclone.sh
       - ci/world_stage.py
       - src/omniabus_importer/overview.py
       - src/omniabus_importer/catalogue.py
@@ -88,10 +89,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - name: Install the importer and rclone
-        run: |
-          python -m pip install -e .
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Install rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         with:
           name: catalogue
@@ -174,7 +175,7 @@ jobs:
           python-version: "3.14"  # compression.zstd in the standard library
       - name: Install rclone
         if: steps.cdn.outputs.live == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         if: steps.cdn.outputs.live == 'true'
         with:

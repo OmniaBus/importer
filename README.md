@@ -203,7 +203,8 @@ merged; after that it gets no new releases. The curated regions (ADR 0017: built
 - **simulate** (no secrets, also on pull requests that touch the pipeline): the same publish
   steps (`tools/cdn/upload.sh`, `switch_head.sh`, `omnia_cdn.py`) into a local rclone remote,
   then `ci/verify_world.py` walks pointer → head → release index → manifests → parts like the
-  game and checks every hash. This is the dry run.
+  game and checks every hash. This is the dry run. Every CI job installs
+  the same pinned rclone release (`ci/install_rclone.sh`, sha256-checked).
 - **publish** (environment `publish`): only on a manual dispatch on `main` without `dry-run`.
   A merge publishes nothing: every release needs a higher number, which is a decision. Order:
   refuse a release not above the live one → upload content (immutable, idempotent) → check

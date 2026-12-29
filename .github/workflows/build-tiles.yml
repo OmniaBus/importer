@@ -57,6 +57,7 @@ on:
       - .github/workflows/build-tiles.yml
       - ci/build-areas.toml
       - ci/compat.toml
+      - ci/install_rclone.sh
       - ci/plan_build.py
       - ci/sources_build.py
       - ci/build_chunk.py
@@ -230,7 +231,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install rclone
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         with:
           pattern: tiles-*
@@ -331,7 +332,7 @@ jobs:
           python-version: "3.14"  # compression.zstd in the standard library
       - name: Install rclone
         if: steps.cdn.outputs.live == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         if: steps.cdn.outputs.live == 'true'
         with:
