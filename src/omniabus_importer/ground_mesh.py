@@ -193,6 +193,7 @@ def slits(fp, width: float) -> np.ndarray:
     fp = shapely.set_precision(fp, 0)
     closed = shapely.buffer(shapely.buffer(fp, half, join_style="mitre"), -half, join_style="mitre")
     gaps = shapely.get_parts(shapely.difference(closed, fp))
+    gaps = gaps[shapely.area(gaps) > QUANT**2 / 4]  # not the zero-width noise along straight edges
     return gaps[shapely.area(gaps) < 1.05 * width * shapely.length(gaps) / 2]
 
 

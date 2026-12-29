@@ -925,7 +925,17 @@ def test_closing_never_fills_a_courtyard():
     assert gm._close_slits(ring).equals(ring)
     assert not len(gm.slits(ring, gm.SLIT))
     slit = Polygon([(586.9, -627.001), (586.9, -627.0), (587.95, -627.0)])  # a real one is still closed
-    assert gm._close_slits(ring - slit).symmetric_difference(ring).area < 0.1
+    assert slit.intersection(ring).area > 4e-4
+    assert slit.intersection(ring).difference(gm._close_slits(ring - slit)).area < 1e-6
+
+
+def test_closing_leaves_sound_outlines_alone():
+    """Neither the tip of a sharp concave corner nor the rounding noise along an edge is a slit."""
+    corner = box(0, 0, 10, 10) - Polygon([(5, 5), (10, 4.2), (10, 5.8)])
+    assert gm._close_slits(corner).equals(corner)
+    v, f = strip(-3.25, 3.25, -40, 40, 0.1, n=43)
+    for deg in (7, 34.6, 55.3, 81):
+        assert not len(gm.slits(gm.Soup(_turned(v, deg), f).footprint(), gm.SLIT))
 
 
 def test_build_leaves_no_hairline_face_in_a_road_whose_outline_still_has_one():
