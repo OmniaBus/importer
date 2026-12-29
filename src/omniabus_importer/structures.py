@@ -87,7 +87,10 @@ BURIED_TOLERANCE = 0.3  # m a tube roof (with its shell) may stand above the gro
 MIN_TUBE_LENGTH = 6.0  # m: a shorter buried stretch between a portal and the other end is no tube (open cutting)
 SHARED_GAP = 3.0  # m: tunnel carriageways whose clear spaces come closer than this share one tube
 MERGE_STEP = 2.5  # m: tubes whose floors differ more (stacked levels of a station) keep their own tubes
-MERGE_TOLERANCE = 1.5  # m a merged tube's walls, ceiling and floor may stand off what it holds
+MERGE_TOLERANCE = 1.5  # m a merged tube's walls may stand off what it holds
+ROOF_SLACK = 0.3  # m a merged tube's roof may stand above the highest ceiling it holds
+FLOOR_SLACK = 0.3  # m its floor may lie below the lowest floor it holds
+ROOM_TOLERANCE = ROOF_SLACK + FLOOR_SLACK  # m the room (ceiling - floor) may vary along one piece
 MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
@@ -1748,14 +1751,23 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
         k = i
         while k < j:
             c = k + 1
-            while c < j and all(float(np.ptp(v[k:c + 2])) <= MERGE_TOLERANCE for v in (b.left, b.right, room)):
+            while c < j and all(float(np.ptp(v[k:c + 2])) <= MERGE_TOLERANCE for v in (b.left, b.right)) and \
+                    float(np.ptp(room[k:c + 2])) <= ROOM_TOLERANCE:
                 c += 1
             sl = slice(k, c + 1)
             L, R = float(b.left[sl].max()), float(b.right[sl].max())
             pts = b.p[sl] + nl[sl] * ((L - R) / 2)
-            tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, b.lo[sl].copy(), float(min(L + R, MAX_TUBE_WIDTH)),
-                      float(min(room[sl].max(), MAX_TUBE_HEIGHT)), b.portal_start and k == 0,
-                      b.portal_end and c == n - 1)
+            height = float(min(room[sl].max(), MAX_TUBE_HEIGHT))
+            # One height per piece: its roof (floor + height) follows the highest ceiling it holds
+            # (within ROOF_SLACK), its floor at most FLOOR_SLACK below the lowest floor (hidden under
+            # the road or the track bed). A piece of one step whose room changes more (where a
+            # wider tube takes a lower or higher one in) keeps the ceiling and lowers the floor:
+            # no roof standing up to MERGE_STEP above what it holds (out of the ground).
+            floor = b.hi[sl] - height
+            if float(np.ptp(room[sl])) <= ROOM_TOLERANCE:
+                floor = np.maximum(b.lo[sl] - FLOOR_SLACK, floor)
+            tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, floor, float(min(L + R, MAX_TUBE_WIDTH)),
+                      height, b.portal_start and k == 0, b.portal_end and c == n - 1)
             out.append((tb, tb.pts, tb.y))
             k = c
     return out
@@ -2338,14 +2350,18 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             target = np.where(lat[seg] <= wall, crown + FILL_COVER, crown + TUBE_SHELL)
             sub = h[rr[seg], cc[seg]]
             raise_ = sub < target
+            # Beyond the walls (the roof-top ring one sample out) a road, track or water bed
+            # beside the tube keeps its level (an open track beside a tunnel track, a street
+            # beside a covered road): only the ground over the tube and its walls is filled.
+            outside = lat[seg] > wall
             if protect is not None:
-                raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
+                raise_ &= ~(protect[rr[seg], cc[seg]] & ((sub >= crown) | outside))
             if water is not None:  # a water bed only up to the roof top (never inside the roof slab)
                 wet = water[rr[seg], cc[seg]]
                 target = np.where(wet, np.minimum(target, crown + TUBE_SHELL), target)
-                raise_ = sub < target
+                raise_ = (sub < target) & ~(wet & outside)
                 if protect is not None:
-                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & (sub >= crown))
+                    raise_ &= ~(protect[rr[seg], cc[seg]] & ~wet & ((sub >= crown) | outside))
             h[rr[seg], cc[seg]] = np.where(raise_, target, sub).astype(h.dtype)
 
 

@@ -1354,6 +1354,28 @@ def test_fill_keeps_higher_ground_and_protected_roads_above_the_crown():
     assert np.all(terrain.h[:, street] == 6.0)
 
 
+def test_fill_leaves_a_track_beside_the_tube_at_its_level():
+    # An open track beside a tunnel track (Neue Westbahn m13 beside m14): the roof-top ring one
+    # sample beyond the walls does not raise the protected bed; unprotected ground there does.
+    terrain = _grid(0.0)
+    zs = terrain.min_z + np.arange(terrain.h.shape[0]) * terrain.spacing
+    half = 2.75
+    wall = half + st.TUBE_SHELL
+    beside = (zs > wall) & (zs <= wall + terrain.spacing)  # inside the ring, past the wall
+    assert beside.any()
+    protect = np.zeros(terrain.h.shape, bool)
+    protect[beside, :] = True
+    pts = st.densify(np.array([[-100.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
+    st.fill(terrain, [(pts, np.zeros(len(pts)), half, 6.5, False, False)], protect)
+    xs = terrain.min_x + np.arange(terrain.h.shape[1]) * terrain.spacing
+    mid = np.abs(xs) < 90.0
+    assert np.all(terrain.h[np.ix_(beside, mid)] == 0.0)
+    other = (zs < -wall) & (zs >= -wall - terrain.spacing)
+    assert np.all(terrain.h[np.ix_(other, mid)] == pytest.approx(6.5 + st.TUBE_SHELL))
+    over = np.abs(zs) <= wall
+    assert np.all(terrain.h[np.ix_(over, mid)] == pytest.approx(6.5 + st.FILL_COVER))
+
+
 def test_fill_leaves_the_ground_in_front_of_a_portal_to_the_approach_road():
     terrain = _grid(0.0)
     pts = st.densify(np.array([[0.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
@@ -1744,6 +1766,45 @@ def test_stacked_tubes_of_a_station_are_not_merged_into_one_tall_tube():
     tubes, _, _ = st.build_tubes([a, b], _flat(0.0))
     assert sorted(t.osm_id for t in tubes) == [1, 2]
     assert all(t.height <= st.TRAM_TUBE_HEIGHT + 1e-6 for t in tubes)
+
+
+def test_a_shared_tube_keeps_its_roof_on_what_it_holds():
+    """Two tram tracks side by side in one tube, one dipping 1.2 m below the other in the middle
+    (Neue Westbahn, the tram tunnel to Linz Hbf): the shared tube's roof follows the higher
+    ceiling it holds and its floor the lower floor, each within the slack, everywhere along it
+    (no piece whose one height, the largest room in it, lifts its roof out of the ground)."""
+    xs = np.linspace(0.0, 300.0, 151)
+    dip = -1.2 * np.sin(np.pi * xs / 300.0)
+    track_a = _way(1, [1, 2], [[0, 0], [300, 0]], -10.0 + st.TRACK_HEIGHT, carries=st.RAIL, half=st.RAIL_HALF,
+                   bridge=False, tunnel="tunnel", layer=-1, tags={"railway": "tram"})
+    track_b = _way(2, [3, 4], [[0, 4.5], [300, 4.5]], 0.0, carries=st.RAIL, half=st.RAIL_HALF,
+                   bridge=False, tunnel="tunnel", layer=-1, tags={"railway": "tram"})
+    track_b.y = np.interp(track_b.pts[:, 0], xs, -10.0 + dip) + st.TRACK_HEIGHT
+    tubes, _, _ = st.build_tubes([track_a, track_b], _flat(30.0))
+    held = [t for t in tubes if t.width > 2 * st.RAIL_HALF + 1.0 + 1.0]  # the shared pieces
+    assert held
+    spread = 0.1  # m: what a station holds also spreads to its neighbours (MERGE_SPREAD, on the slope)
+    for tb in held:
+        x = tb.pts[:, 0]
+        floor_b = np.interp(x, xs, -10.0 + dip)
+        lo = np.minimum(-10.0, floor_b)
+        hi = np.maximum(-10.0, floor_b) + st.TRAM_TUBE_HEIGHT
+        assert np.all(tb.y + tb.height <= hi + st.ROOF_SLACK + spread)
+        assert np.all(tb.y + tb.height >= hi - 1e-6)  # the clear height above both tracks
+        assert np.all(tb.y >= lo - st.FLOOR_SLACK - spread)
+        assert np.all(tb.y <= lo + 1e-6)
+
+
+def test_where_a_lower_carriageway_comes_in_the_roof_does_not_jump_up():
+    """A carriageway 2 m lower joining a shared tube from the side (Einhausung Niedernhart): the
+    piece of one step where the tube widens keeps the roof of what it holds, it does not stand
+    MERGE_STEP above it at the narrow end."""
+    main = _road_tube(1, [1, 2], [[0, 0], [300, 0]], y=0.0, half=4.0)
+    low = _road_tube(2, [3, 4], [[100, 9], [300, 9]], y=-2.0, half=4.0)
+    tubes, _, _ = st.build_tubes([main, low], _flat(30.0))
+    for tb in tubes:
+        roof = tb.y + tb.height
+        assert roof.max() <= st.TUBE_HEIGHT[st.ROAD] + st.ROOF_SLACK + 1e-6, (tb.osm_id, roof.max())
 
 
 def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():

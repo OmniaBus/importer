@@ -145,9 +145,16 @@ then the wider tube takes the narrower in (`_merge_overlaps`), so no wall stands
 gives one shared tube for both directions in one bore (Römerbergtunnel), and a tube that widens
 where a ramp leaves or joins a carriageway underground (Bindermichl, Einhausung Niedernhart);
 the ramp's own tube starts where it is clear of the other. Tubes at different levels (one above
-the other) stay apart. A widened tube is cut into pieces wherever what it holds changes by more
-than `MERGE_TOLERANCE` (1.5 m); each piece is wide and high enough for all of it (contract: one
-width per tube record), its centre shifted towards the wider side, pieces OPEN where they meet.
+the other) stay apart. A widened tube is cut into pieces wherever its width changes by more than
+`MERGE_TOLERANCE` (1.5 m) or its room (highest ceiling − lowest floor of what it holds) by more
+than `ROOM_TOLERANCE` (0.6 m); each piece is wide and high enough for all of it (contract: one
+width and one height per tube record), its centre shifted towards the wider side, pieces OPEN
+where they meet. A piece's roof (floor + its one height) stays within `ROOF_SLACK` (0.3 m) of the
+highest ceiling it holds and its floor within `FLOOR_SLACK` (0.3 m) below the lowest floor (hidden
+under the road or track bed), so a shared tube's roof never stands out of the ground where the
+room it needs is smaller than somewhere else in the piece (the tram tunnel to Linz Hbf, Neue
+Westbahn). Where a lower or higher carriageway comes in (a piece of one step between two room
+levels), the piece keeps the ceiling and the floor steps down under it.
 
 Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
 (a short one under an embankment) keeps under the highest ground over its tunnel system less
@@ -174,7 +181,9 @@ crown (a cut-and-cover tunnel whose roof the terrain model does not show, a cove
 ground level, the first metres behind a portal), it is raised to that over the tube and its
 walls (0.5 m), and to the roof top one sample further out. So no terrain reaches into a tube, and
 the roof carries the ground: grass, the park or the landuse on top, trees. Ground already higher
-stays, and so do roads and rails above the crown (a street over a shallow tunnel); a water bed is
+stays, and so do roads and rails above the crown (a street over a shallow tunnel) and, in the
+ring beyond the walls, every road, rail and water bed (an open track beside a tunnel track, Neue
+Westbahn at Ebelsberg; a street beside a covered road); a water bed is
 raised only to the roof top, never to the full cover (a river over a shallow tunnel keeps its bed
 where it is above the roof). At a
 portal the fill starts 1.5 samples inside: the approach road keeps its ground, and the slope
@@ -195,3 +204,18 @@ everywhere). The cut point lies on the original centreline and appears in both t
 interpolated width, depth and height; the piece ends get the OPEN flag there. Supports belong to
 the piece above them. A tile without structures has no `structures.bin` and no `structures`
 entry in `tile.json`.
+
+## Checking the tubes of a region
+
+`tools/tunnel_scan.py` decides one z11 cell up to its tubes (a `build-tiles` run stopped right
+after `build_tubes`, minutes instead of the whole build) and writes every tube piece with its
+issues as JSON: the roof standing above the natural ground away from portals (`roof_above_surface`,
+covered roads at grade left out), a floor steeper than 10 % (`steep`), a centreline crossing or
+turning back on itself (`twisted`), rail/path tubes merged far beyond their size (`bloated`);
+for information, deep cover (`deep`) and the steps of merged tubes where a carriageway comes in
+(`step`). `run` scans several cells side by side, `report` lists the worst pieces, `compare`
+counts two runs (each piece counted in the cell that owns it). `scan --dump` also writes the
+decided tunnel ways and the ground around them, and `replay` runs `build_tubes` of the importer
+on the path on such a dump in seconds (profiles upstream of `build_tubes` need a real scan). Run
+it with the importer to test on the path (`PYTHONPATH=<checkout>/src`), from local OSM extracts
+and DEM windows of the cells (`extract`, `dem-window`, as `ci/build_chunk.py` cuts them).

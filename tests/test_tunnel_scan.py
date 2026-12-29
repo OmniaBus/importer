@@ -1,0 +1,74 @@
+"""tools/tunnel_scan.py: the per-piece issues and the dump ground (the cell scan itself needs real
+data and runs outside the tests)."""
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from omniabus_importer import structures as st
+from omniabus_importer.geo import EnuFrame
+
+_spec = importlib.util.spec_from_file_location("tunnel_scan", Path(__file__).parent.parent / "tools" / "tunnel_scan.py")
+ts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ts)
+
+
+def _tube(pts, y, width=9.0, height=5.5, ps=True, pe=True, carries=st.ROAD):
+    return st.Tube(1, st.ARCHED, carries, 0, np.asarray(pts, float), np.asarray(y, float), width, height, ps, pe)
+
+
+def flat(h):
+    return lambda x, z: np.full(np.shape(x), float(h))
+
+
+def test_a_buried_tube_has_no_issue_and_one_out_of_the_ground_has():
+    pts = [[x, 0.0] for x in np.arange(0.0, 301.0, 10.0)]
+    buried = _tube(pts, np.zeros(len(pts)))
+    issues, m = ts._issues(buried, flat(10.0), np.array([pts[0], pts[-1]]), False)
+    assert issues == {} and m["roof_above_max"] < 0
+    issues, m = ts._issues(buried, flat(5.0), np.array([pts[0], pts[-1]]), False)
+    assert issues["roof_above_surface"] == pytest.approx(1.0)  # 5.5 + shell 0.5 over a 5 m ground
+    assert m["above_length"] == pytest.approx(200.0)  # points 50..250 m: beyond the 40 m portal zones
+    # A covered road at grade is buried by the fill on purpose; near a portal it rises by design.
+    assert "roof_above_surface" not in ts._issues(buried, flat(5.0), np.zeros((0, 2)), True)[0]
+    short = _tube(pts[:5], np.zeros(5))
+    assert "roof_above_surface" not in ts._issues(short, flat(0.0), np.array([pts[0], pts[4]]), False)[0]
+
+
+def test_steep_and_step_and_deep():
+    steep = _tube([[0, 0], [10, 0], [20, 0]], [0.0, 2.0, 4.0])
+    assert ts._issues(steep, flat(100.0), np.zeros((0, 2)), False)[0]["steep"] == pytest.approx(0.2)
+    # A piece of one step at a cut (a merged tube changing what it holds) is a step, not a defect.
+    step = _tube([[0, 0], [2, 0]], [0.0, 2.0], ps=False, pe=True)
+    issues = ts._issues(step, flat(100.0), np.zeros((0, 2)), False)[0]
+    assert "step" in issues and not ts.defect({"issues": issues})
+    assert ts.defect({"issues": {"steep": 0.2}}) and not ts.defect({"issues": {"deep": 80.0}})
+    deep = _tube([[0, 0], [100, 0]], [0.0, 0.0])
+    assert ts._issues(deep, flat(100.0), np.zeros((0, 2)), False)[0]["deep"] == pytest.approx(94.0)
+
+
+def test_scan_tubes_lists_every_piece_with_its_place():
+    frame = EnuFrame(14.3, 48.3)
+    way = st.StructureWay(1, st.ROAD, [1, 2], np.array([[0.0, 0.0], [100.0, 0.0]]), np.zeros(2), 4.0, -1,
+                          {"highway": "primary", "name": "X"}, False, "tunnel")
+    culvert = st.Tube(2, st.PIPE, st.WATER, 0, np.array([[0.0, 50.0], [10.0, 50.0]]), np.zeros(2), 1.0, 1.0)
+    out = ts.scan_tubes([way], [_tube([[0, 0], [100, 0]], [0.0, 0.0]), culvert], flat(20.0), frame)
+    (p,) = out["pieces"]  # culverts left out
+    assert p["osm_id"] == 1 and p["way"]["name"] == "X" and p["issues"] == {}
+    assert p["mid"][0] == pytest.approx(48.3, abs=1e-3) and p["mid"][1] == pytest.approx(14.3, abs=2e-3)
+
+
+def test_chunk_ground_matches_the_ground_it_was_taken_from():
+    way = st.StructureWay(1, st.ROAD, [1, 2], np.array([[0.0, 0.0], [100.0, 30.0]]), np.zeros(2), 4.0, -1, {},
+                          False, "tunnel")
+
+    def ground(x, z):
+        return 300.0 + 0.05 * np.asarray(x) - 0.02 * np.asarray(z)
+    chunks = ts._ground_chunks([way], ground)
+    g = ts.ChunkGround(chunks)
+    x, z = np.array([0.3, 55.5, 120.0, -40.2]), np.array([0.7, 12.25, 60.0, -30.0])
+    assert np.allclose(g(x, z), ground(x, z), atol=1e-3)
+    with pytest.raises(ValueError):
+        g(np.array([5000.0]), np.array([0.0]))  # outside the dump
