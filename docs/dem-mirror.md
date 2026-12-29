@@ -39,7 +39,9 @@ A chunk build downloads only its own blocks (≤ 80, ≤ ~1 GB); R2 has no egres
 **Several rasters per window.** A window may span several BEV tiles (Linz: the cells' decision
 rings reach ~0.9 km east of E 4 650 000 and ~3.5 km south of N 2 800 000, so the area names the
 tile with Linz and its east, south and south-east neighbours). Each raster is mirrored on its own
-grid and gets its own VRT; `cut_dem_window` mosaics them as before (first wins). A raster the
+grid and gets its own VRT; `cut_dem_window` mosaics them as before (first wins). BEV tiles are
+50001 x 50001 px (pixel centres on whole metres), so neighbours overlap by one pixel; there the
+first raster in the list wins, through the mirror too (tested). A raster the
 window does not reach gets no blocks and leaves the window byte-identical; a window across a
 seam is byte-identical through the mirror, also with only some of its rasters mirrored (tests:
 `test_a_window_across_four_sources_…`, `test_a_source_away_from_the_window_changes_nothing`).

@@ -1,8 +1,9 @@
 """ci/build-areas.toml: the DEM rasters of every area cover every chunk's DEM window.
 
 BEV ALS DTM tiles are named by their south-west corner in EPSG:3035
-(…_CRS3035RES50000mN<north>E<east>.tif = a 50 km square of 1 m pixels; read by
-publish-catalogue.yml as 50000 x 50000 px). The window of a chunk is its z11 cell's decided tiles
+(…_CRS3035RES50000mN<north>E<east>.tif: 50001 x 50001 pixels of 1 m centred on whole metres, so
+the raster spans <east> - 0.5 … <east> + 50000.5 and neighbours overlap by one pixel; checked
+against data.bev.gv.at on 2026-12-29). The test takes the 50 km square inside it. The window of a chunk is its z11 cell's decided tiles
 (the cell plus margin rings) + DEFAULT_MARGIN_M, as `dem-window` reads it (dem_mirror.build_windows).
 """
 

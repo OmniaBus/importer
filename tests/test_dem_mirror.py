@@ -372,3 +372,31 @@ def test_a_source_away_from_the_window_changes_nothing(tmp_path, origin):
     info = cut_dem_window([origin, str(far)], _tiles(), str(tmp_path / "m.tif"),
                           mirror=_mirror(tmp_path, tmp_path / "seed"), fallback=False)
     assert info["mirrored"] == 2 and _sha(tmp_path / "m.tif") == _sha(tmp_path / "one.tif")
+
+
+def test_overlapping_sources_first_wins_through_the_mirror(tmp_path, origin):
+    """BEV neighbours overlap by one pixel: the first raster's values win, also through the
+    mirror (here the second raster differs in the shared column)."""
+    with rasterio.open(origin) as src:
+        data, t, prof = src.read(1), src.transform, src.profile
+    seam = 1150
+    paths = []
+    for name, c0, c1, bump in (("w", 0, seam + 1, 0.0), ("e", seam, 2000, 100.0)):  # column `seam` in both
+        win = rasterio.windows.Window(c0, 0, c1 - c0, 2000)
+        p = tmp_path / "src" / f"o_{name}.tif"
+        with rasterio.open(p, "w", **dict(prof, width=c1 - c0, transform=rasterio.windows.transform(win, t))) as ds:
+            d = data[:, c0:c1].copy()
+            d[d != -9999.0] += bump
+            ds.write(d, 1)
+        paths.append(str(p))
+    cut_dem_window(paths, _tiles(), str(tmp_path / "direct.tif"))
+    cut_dem_window([origin], _tiles(), str(tmp_path / "single.tif"))
+    with rasterio.open(tmp_path / "direct.tif") as a, rasterio.open(tmp_path / "single.tif") as b:
+        col = int(round((t.c + seam * t.a - a.transform.c) / a.transform.a))
+        assert np.array_equal(a.read(1)[:, col], b.read(1)[:, col]), "the shared column comes from the first raster"
+    dm.seed(tmp_path / "seed", dm.empty_manifest(), [dm.DemRead("t", paths, _tiles())], block_px=BLOCK)
+    for q in paths:
+        shutil.move(q, q + ".hidden")
+    info = cut_dem_window(paths, _tiles(), str(tmp_path / "mirror.tif"), mirror=_mirror(tmp_path, tmp_path / "seed"),
+                          fallback=False)
+    assert info["mirrored"] == 2 and _sha(tmp_path / "mirror.tif") == _sha(tmp_path / "direct.tif")
