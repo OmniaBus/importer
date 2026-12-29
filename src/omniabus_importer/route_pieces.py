@@ -135,7 +135,8 @@ def place_stops(route: Route, platforms: dict[str, list[tuple[int, LatLon]]]) ->
         if st.platform_at is not None:
             side = side_of(track, m.s, st.platform_at)
         elif st.name:
-            near = sorted((_length([st.at[::-1], at[::-1]]), key, at) for key, at in platforms.get(st.name, []))
+            near = sorted((_length([st.at[::-1], at[::-1]]), key, at) for key, at in platforms.get(st.name, [])
+                          if key != st.key)  # another relation may list the stop itself as a platform
             platform = next((key for d, key, at in near
                              if d <= PLATFORM_REACH and side_of(track, m.s, at) == "right"), 0)
         k = bisect.bisect_right(track.first_seg, m.seg) - 1

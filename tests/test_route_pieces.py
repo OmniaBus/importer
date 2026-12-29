@@ -219,6 +219,15 @@ def test_place_stops_falls_back_to_a_platform_of_the_name_on_the_right():
     assert first(names(p1=(200, 4))) == [7, 0, "right"], "left of the bus: not its platform"
     assert first(names(p1=(245, -4))) == [7, 0, "right"], "more than 40 m away"
     assert place_stops(r, names())[0][1][1] == [6, 0, "right"], "an unnamed stop matches no name"
+    assert first(names(p7=(200, 0), p2=(200, -4))) == [7, 2, "right"], "the stop itself is not its platform"
+    assert first(names(p7=(200, 0))) == [7, 0, "right"]
+
+
+def test_a_stop_just_before_the_next_chain_is_on_that_chain():
+    """A gap of 20 m: the chains' end and start are the same distance along the route, but not the same place."""
+    r = _served_route([(0, 0), (300, 0), (320, 0), (900, 0)], [(1, "", (318, 0), 0, None)], breaks=[2])
+    got = {k: [(round(s), e[0]) for s, e in v] for k, v in place_stops(r, {}).items()}
+    assert got == {0: [], 2: [(0, 1)]}
 
 
 def test_place_stops_skips_stops_away_from_the_route_and_splits_at_gaps():
