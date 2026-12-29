@@ -26,19 +26,24 @@ def _extent(src: str):
     return e, n, e + size, n + size  # left, bottom, right, top
 
 
+def _axis(lo: float, hi: float, step: float) -> list[float]:
+    """lo, lo + step, … and always hi itself (the far edge is checked too)."""
+    n = int((hi - lo) // step)
+    return [lo + i * step for i in range(n + 1)] + ([hi] if lo + n * step < hi else [])
+
+
 def _uncovered(box, extents, step=100.0) -> int:
-    """Grid points (every `step` m) of `box` outside every extent."""
+    """Grid points (every `step` m, edges included) of `box` outside every extent."""
     left, bottom, right, top = box
-    out = 0
-    y = bottom
-    while y <= top:
-        x = left
-        while x <= right:
-            if not any(a <= x <= c and b <= y <= d for a, b, c, d in extents):
-                out += 1
-            x += step
-        y += step
-    return out
+    return sum(1 for y in _axis(bottom, top, step) for x in _axis(left, right, step)
+               if not any(a <= x <= c and b <= y <= d for a, b, c, d in extents))
+
+
+def test_coverage_check_sees_a_strip_at_the_far_edges():
+    inside = [(0.0, 0.0, 1000.0, 1000.0)]
+    assert _uncovered((0.0, 0.0, 1000.0, 1000.0), inside) == 0
+    assert _uncovered((0.0, 0.0, 1050.0, 1000.0), inside) > 0, "a 50 m strip in the east"
+    assert _uncovered((0.0, 0.0, 1000.0, 1050.0), inside) > 0, "a 50 m strip in the north"
 
 
 def test_every_chunk_window_lies_inside_the_area_rasters():

@@ -46,6 +46,11 @@ seam is byte-identical through the mirror, also with only some of its rasters mi
 `tests/test_build_areas_dem.py` checks that every chunk window of every area lies inside the
 area's rasters (by the BEV tile names) and that each named tile is one of the release's.
 
+A raster the manifest does not hold at all is opened at its source even if the window misses it
+(its header is needed to know that). So a seed always mirrors every raster of an area, and
+after a change to an area's rasters the order is: merge the change → seed (`seed-dem-mirror.yml`
+reads `main`'s configuration) → commit the new manifest → rebuild.
+
 ## Layout on the CDN
 
 ```
