@@ -79,6 +79,8 @@ def main(argv=None) -> int:
     ap.add_argument("manifest")
     ap.add_argument("base")
     ap.add_argument("--only-new", metavar="DIR", help="check only the objects under DIR (one seed's cdn/ tree)")
+    ap.add_argument("--write-objects", metavar="FILE",
+                    help="write every key the manifest names (for `upload.sh check`), derived from the manifest")
     ap.add_argument("--exact", action="store_true",
                     help="BASE (a local directory) holds only files the manifest names, all under mirror/")
     a = ap.parse_args(argv)
@@ -88,6 +90,8 @@ def main(argv=None) -> int:
         print(f"error: {a.manifest} is not a DEM mirror manifest", file=sys.stderr)
         return 2
     want = expected(manifest, doc)
+    if a.write_objects:
+        Path(a.write_objects).write_text("".join(k + "\n" for k in sorted(want)), encoding="utf-8")
     if a.only_new:
         root = Path(a.only_new)
         want = {k: v for k, v in want.items() if (root / k).is_file()}

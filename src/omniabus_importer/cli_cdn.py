@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import tempfile
@@ -23,6 +24,11 @@ def _progress(m: str) -> None:
 
 
 def _cmd_dem_window(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as stack:  # the default mirror cache is removed afterwards
+        return _dem_window(args, stack)
+
+
+def _dem_window(args: argparse.Namespace, stack: contextlib.ExitStack) -> int:
     try:
         if args.tiles:
             tiles = [TileId.parse(t) for t in args.tiles]
@@ -36,7 +42,7 @@ def _cmd_dem_window(args: argparse.Namespace) -> int:
             print("error: --mirror-only, --mirror-base and --mirror-cache need --mirror", file=sys.stderr)
             return 2
         if args.mirror:
-            cache = args.mirror_cache or tempfile.mkdtemp(prefix="omniabus-dem-mirror-")
+            cache = args.mirror_cache or stack.enter_context(tempfile.TemporaryDirectory(prefix="omniabus-dem-mirror-"))
             mirror = DemMirror.load(args.mirror, cache, args.mirror_base, progress=_progress)
         else:
             mirror = None
@@ -95,9 +101,14 @@ def _cmd_dem_mirror(args: argparse.Namespace) -> int:
             recs = prove(manifest, args.base, args.out, windows, climb, progress=_progress)
             Path(args.out, "prove.json").write_text(json.dumps(recs, indent=1) + "\n", encoding="utf-8")
             bad = [r["read"] for r in recs if not r["same"]]
+            if not windows and not climb:
+                print("prove: no windows or climb reads requested (files are checked against their pins)")
+                return 0
             print(f"prove: {len(recs) - len(bad)} of {len(recs)} reads identical"
                   + (f"; DIFFERENT: {', '.join(bad)}" if bad else ""))
-            return 1 if bad or not recs else 0
+            if not recs and (windows or climb):
+                return 1
+            return 1 if bad else 0
         r = seed(args.out, manifest, windows, climb, files=files, block_px=args.block_px, progress=_progress,
                  count_only=args.action == "plan")
     except (DemMirrorError, DemWindowError, OSError, ValueError, tomllib.TOMLDecodeError) as e:

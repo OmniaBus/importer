@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
 import tempfile
@@ -26,6 +27,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
 
 def _cmd_catalogue(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as stack:  # the default mirror cache is removed afterwards
+        return _catalogue(args, stack)
+
+
+def _catalogue(args: argparse.Namespace, stack: contextlib.ExitStack) -> int:
     if args.country is not None and not re.fullmatch(r"[A-Za-z]{2}", args.country):
         print("error: --country must be a two-letter ISO 3166-1 code", file=sys.stderr)
         return 2
@@ -38,7 +44,7 @@ def _cmd_catalogue(args: argparse.Namespace) -> int:
         mirror = None
         if args.dem and args.dem_mirror:
             from .dem_mirror import DemMirror
-            cache = args.dem_mirror_cache or tempfile.mkdtemp(prefix="omniabus-dem-mirror-")
+            cache = args.dem_mirror_cache or stack.enter_context(tempfile.TemporaryDirectory(prefix="omniabus-dem-mirror-"))
             mirror = DemMirror.load(args.dem_mirror, cache, args.dem_mirror_base, progress=_progress)
         dem = (ClimbDem(args.dem, args.dem_resolution, progress=_progress, mirror=mirror,
                         fallback=not args.dem_mirror_only) if args.dem else None)

@@ -49,6 +49,7 @@ on:
       - tools/cdn/**
       - src/omniabus_importer/cdn_release.py
       - src/omniabus_importer/dem_window.py
+      - src/omniabus_importer/dem_mirror.py
 
 permissions:
   contents: read

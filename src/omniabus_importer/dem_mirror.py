@@ -64,6 +64,8 @@ FILE_PREFIX = "mirror/files/1/"   # pinned whole files (<sha256>.<ext>)
 BLOCK_PX = 2500                   # 2.5 km of the 1 m BEV grid, ~12 MB per block
 GUARD_PX = 2                      # extra pixels around a window (merge rounds its read window)
 FETCH_ATTEMPTS = 3
+FETCH_TIMEOUT_S = 60
+BASE_FAILURES_MAX = 2  # a base that failed this many objects (network errors) is not tried again
 FETCH_PARALLEL = 6
 
 # Licence and attribution of what may be mirrored, by URL prefix (CLAUDE.md "Data sources").
@@ -137,8 +139,8 @@ def check_manifest(m) -> dict:
         raise DemMirrorError(f"not a {FORMAT} manifest")
     if m.get("format_version") != FORMAT_VERSION:
         raise DemMirrorError(f"unsupported {FORMAT} format_version {m.get('format_version')!r}")
-    if not isinstance(m.get("base_url"), str) or not m["base_url"].endswith("/"):
-        raise DemMirrorError("base_url must be a URL ending in /")
+    if not isinstance(m.get("base_url"), str) or not re.fullmatch(r"https://[^/?#]+/(?:[^?#]*/)?", m["base_url"]):
+        raise DemMirrorError("base_url must be an https:// URL ending in /")
     for key, s in m.get("sources", {}).items():
         try:
             if len(s["transform"]) != 6 or s["dtype"] not in _GDAL_TYPES:
@@ -159,8 +161,9 @@ def check_manifest(m) -> dict:
             raise DemMirrorError(f"source {key}: malformed ({e})") from e
     for url, e in m.get("files", {}).items():
         _check_obj(f"file {url}", e)
-        if not isinstance(e.get("key"), str) or not e["key"].startswith(FILE_PREFIX):
-            raise DemMirrorError(f"file {url}: key must lie under {FILE_PREFIX}")
+        if not isinstance(e.get("key"), str) or not re.fullmatch(re.escape(FILE_PREFIX + e["sha256"]) + r"(\.[a-z0-9]{1,8})?",
+                                                                   e["key"]):
+            raise DemMirrorError(f"file {url}: key must be {FILE_PREFIX}<its sha256>[.<ext>]")
     return m
 
 
@@ -281,6 +284,7 @@ class DemMirror:
         self.fetched = 0
         self.failed: list[str] = []
         self._lock = threading.Lock()
+        self._base_failures: dict[str, int] = {}
 
     @classmethod
     def load(cls, path: str | Path, cache_dir: str | Path, base_url: str | Sequence[str] | None = None,
@@ -304,12 +308,15 @@ class DemMirror:
         dst.parent.mkdir(parents=True, exist_ok=True)
         why = []
         for base in self.bases:
+            if self._base_failures.get(base, 0) >= BASE_FAILURES_MAX:
+                why.append(f"{base}: skipped after {BASE_FAILURES_MAX} failed objects")
+                continue
             url = urllib.parse.urljoin(base, key)
             for attempt in range(FETCH_ATTEMPTS):
                 tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.partial")
                 try:
                     req = urllib.request.Request(url, headers={"User-Agent": f"omniabus-importer/{__version__}"})
-                    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+                    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as r, open(tmp, "wb") as f:
                         shutil.copyfileobj(r, f, 1 << 20)
                     got_size = tmp.stat().st_size
                     if got_size != size:  # cut off (or a different object): try again
@@ -331,6 +338,9 @@ class DemMirror:
                         isinstance(e, urllib.error.URLError) and isinstance(e.reason, FileNotFoundError))
                     if gone or attempt + 1 == FETCH_ATTEMPTS:
                         why.append(f"{url}: {e}")
+                        if not gone:  # unreachable or hanging: stop asking this base soon
+                            with self._lock:
+                                self._base_failures[base] = self._base_failures.get(base, 0) + 1
                         break
                     time.sleep(2 * (attempt + 1))
         with self._lock:

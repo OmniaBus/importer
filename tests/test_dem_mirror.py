@@ -219,7 +219,8 @@ def test_cli_seed_plan_prove_and_dem_window(tmp_path, origin, capsys):
     rc = main(["dem-window", "--tile", *tiles, "--src", str(tmp_path / "copy.tif"), "--out", str(tmp_path / "b.tif"),
                "--mirror", str(out / "dem-mirror.json"), "--mirror-base", base, "--mirror-only"])
     assert rc == 3
-    assert _sha(tmp_path / "a.tif") != "" and (tmp_path / "a.tif").exists()
+    cut_dem_window([origin], _tiles(), str(tmp_path / "direct.tif"))
+    assert _sha(tmp_path / "a.tif") == _sha(tmp_path / "direct.tif")
 
 
 def test_build_windows_match_the_build_plan():
@@ -268,3 +269,32 @@ def test_incremental_seed_does_not_read_climb_rasters_again(tmp_path, origin, mo
     monkeypatch.setattr(climb, "climb_read", lambda *a, **k: pytest.fail("read again"))
     again = dm.seed(tmp_path / "again", r["manifest"], climb_sources=[origin])
     assert again["stats"]["climb_new"] == 0
+
+
+def test_a_base_that_keeps_failing_is_skipped(tmp_path, origin, monkeypatch):
+    out, r = _seed(tmp_path, origin, climb=False)
+    calls = []
+
+    def hang(req, timeout=None):
+        calls.append(req.full_url)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(dm.urllib.request, "urlopen", hang)
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    mirror = dm.DemMirror(r["manifest"], tmp_path / "cache", "https://cdn.invalid/")
+    blocks = [v for v in r["manifest"]["sources"][origin]["blocks"].values() if not v.get("empty")]
+    for b in blocks[:5]:
+        assert mirror._fetch(f"{dm.DEM_PREFIX}{b['sha256']}.tif", b["sha256"], b["size"]) is None
+    assert len(calls) == dm.BASE_FAILURES_MAX * dm.FETCH_ATTEMPTS, "no requests after the base gave up"
+
+
+def test_manifest_keys_and_base_are_strict():
+    m = dm.empty_manifest()
+    sha = "a" * 64
+    for key in (f"{dm.FILE_PREFIX}{sha}.tif", f"{dm.FILE_PREFIX}{sha}"):
+        dm.check_manifest({**m, "files": {"u": {"sha256": sha, "size": 1, "key": key}}})
+    for key in (f"{dm.FILE_PREFIX}../../heads/1/x.json", f"{dm.FILE_PREFIX}{'b' * 64}.tif"):
+        with pytest.raises(dm.DemMirrorError):
+            dm.check_manifest({**m, "files": {"u": {"sha256": sha, "size": 1, "key": key}}})
+    for base in ("http://cdn.omniabus.org/", "file:///tmp/", "https://cdn.omniabus.org"):
+        with pytest.raises(dm.DemMirrorError):
+            dm.check_manifest({**m, "base_url": base})

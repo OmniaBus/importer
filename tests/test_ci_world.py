@@ -503,10 +503,38 @@ def test_dem_window_synthetic_if_unmirrored_never_reads_the_source(tmp_path, cap
                  "--dem-mirror-only"]) == 2
 
 
-def test_curated_dry_run_never_reads_bev():
+@pytest.mark.parametrize("pr", [False, True])
+def test_curated_build_passes_the_mirror_to_dem_window(tmp_path, monkeypatch, pr):
+    bc = _load("build_curated")
+    calls = []
+
+    def fake_fetch(url, dst, algo=None, **kw):
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        Path(dst).write_bytes(b"g")
+        return url, hashlib.sha256(b"g").hexdigest(), None
+
+    def fake_run(*argv):
+        calls.append(list(argv))
+        if "--out" in argv:
+            out = Path(argv[list(argv).index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"x") if argv[0] != "build-region" else out.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bc, "fetch", fake_fetch)
+    monkeypatch.setattr(bc, "run", fake_run)
+    cfg = tmp_path / "curated.toml"
+    cfg.write_text(f'[geoid.g]\nurl = "https://x/g.tif"\nsha256 = "{hashlib.sha256(b"g").hexdigest()}"\n'
+                   '[[region]]\nid = "r"\nrefs = ["38"]\nbbox = [14.2, 48.2, 14.4, 48.4]\n'
+                   'dem = ["/vsicurl/https://data.bev.gv.at/x.tif"]\ngeoid = "g"\n')
+    (tmp_path / "town.osm.pbf").write_bytes(b"osm")
+    monkeypatch.setattr(sys, "argv", ["build_curated.py", "--config", str(cfg), "--release", "1", "--work",
+                                      str(tmp_path / "w"), "--out", str(tmp_path / "o"), "--osm",
+                                      str(tmp_path / "town.osm.pbf"), *(["--pull-request"] if pr else [])])
+    assert bc.main() == 0
+    dw = next(c for c in calls if c[0] == "dem-window")
+    assert dw[dw.index("--mirror") + 1] == str(ROOT / "ci" / "dem-mirror.json")
+    assert ("--synthetic-if-unmirrored" in dw) == pr
     text = (ROOT / ".github/workflows/publish-world.yml").read_text()
     assert '[ "$EVENT" != pull_request ] || set -- --pull-request' in text
-    assert "--synthetic-if-unmirrored" in (ROOT / "ci/build_curated.py").read_text()
 
 
 def test_sources_script_takes_the_geoid_from_the_mirror(tmp_path, monkeypatch):
@@ -578,7 +606,8 @@ def test_verify_mirror_script(tmp_path, capsys):
     assert vm.main([str(tmp_path / "m.json"), str(bucket)]) == 1
     assert vm.main([str(tmp_path / "m.json"), str(bucket), "--only-new", str(tmp_path / "nothing")]) == 0
     (bucket / f"{dm.DEM_PREFIX}{sha}.tif").write_bytes(body)
-    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact"]) == 0
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact", "--write-objects", str(tmp_path / "o")]) == 0
+    assert (tmp_path / "o").read_text().split() == sorted(vm.expected(m, doc)), "the check list comes from the manifest"
     (bucket / "heads/1").mkdir(parents=True)
     (bucket / "heads/1/x.json").write_text("{}")
     assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact"]) == 1, "only mirror objects may be uploaded"

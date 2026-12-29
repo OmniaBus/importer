@@ -128,7 +128,7 @@ jobs:
           path: mirror
       # The artifact may hold only mirror objects the new manifest names (never heads/, tiles/, …).
       - name: Check the artifact before uploading it
-        run: python -I ci/verify_mirror.py mirror/dem-mirror.json mirror/cdn --exact
+        run: python -I ci/verify_mirror.py mirror/dem-mirror.json mirror/cdn --exact --write-objects mirror.objects
       - name: Upload the new objects (immutable, idempotent)
         env:
           RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
@@ -138,7 +138,8 @@ jobs:
         env:
           RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
           RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
-        run: tools/cdn/upload.sh check mirror/mirror.objects "$BUCKET"
+        # The list comes from the manifest itself (verify step above), not from the artifact.
+        run: tools/cdn/upload.sh check mirror.objects "$BUCKET"
       - name: Fetch every new object from https://cdn.omniabus.org/ and check its hash
         run: python -I ci/verify_mirror.py mirror/dem-mirror.json "$CDN_BASE" --only-new mirror/cdn
       - name: Summary
