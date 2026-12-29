@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import rasterio
@@ -32,7 +33,11 @@ from pyproj import Transformer
 from rasterio.enums import Resampling
 
 from .dem_window import _gdal_env
+from .dem_mirror import RasterMeta
 from .elevation import ElevationModel
+
+if TYPE_CHECKING:
+    from .dem_mirror import DemMirror
 
 CLIMB_STEP_M = 50.0
 DEM_RESOLUTION_M = 32.0
@@ -75,7 +80,7 @@ class ClimbDem:
     as a whole, averaged down to about `resolution_m` (its overviews, if it has them)."""
 
     def __init__(self, sources: Sequence[str], resolution_m: float = DEM_RESOLUTION_M,
-                 progress: Progress | None = None):
+                 progress: Progress | None = None, mirror: "DemMirror | None" = None, fallback: bool = True):
         if not sources:
             raise ValueError("no terrain rasters")
         if not resolution_m > 0.0:
@@ -83,6 +88,8 @@ class ClimbDem:
         self.sources = list(sources)
         self.resolution_m = resolution_m
         self.progress = progress
+        self.mirror = mirror
+        self.fallback = fallback
 
     def heights(self, lon, lat) -> tuple[np.ndarray, np.ndarray]:
         """(heights, covered): heights where `covered`, 0 elsewhere."""
@@ -117,25 +124,69 @@ class ClimbDem:
 
     def _read(self, src, lon, lat, todo, projected):
         """(model, factor, width, height, sample indices) of the raster `src` averaged down, or
-        model None when none of the samples `todo` lies inside it (then it is not read)."""
-        with rasterio.open(src) as ds:
-            if ds.crs is None:
-                raise ClimbError(f"terrain raster {src} has no CRS")
-            key = ds.crs.to_wkt()
-            if key not in projected:
-                projected[key] = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True).transform(lon, lat)
-            x, y = projected[key][0][todo], projected[key][1][todo]
-            b = ds.bounds
-            idx = todo[(x >= b.left) & (x <= b.right) & (y >= b.bottom) & (y <= b.top)]
-            if not idx.size:
-                return None, 0, 0, 0, idx
-            # Pixel height in metres (degrees of latitude in a geographic CRS).
-            px_m = abs(ds.res[1]) * (METRES_PER_DEGREE if ds.crs.is_geographic else 1.0)
-            factor = max(1, math.floor(self.resolution_m / px_m))
-            w, hh = max(2, -(-ds.width // factor)), max(2, -(-ds.height // factor))
-            data = ds.read(1, out_shape=(hh, w), resampling=Resampling.average)
-            transform = ds.transform @ Affine.scale(ds.width / w, ds.height / hh)
-            return ElevationModel.from_array(data, transform, ds.crs, ds.nodata), factor, w, hh, idx
+        model None when none of the samples `todo` lies inside it (then it is not read). With a
+        mirror that holds `src`, its header comes from the manifest and the averaged read from
+        the mirror (the same array); the source is opened only for what the mirror lacks."""
+        meta = self.mirror.meta(src) if self.mirror is not None else None
+        if meta is None:
+            if self.mirror is not None and not self.fallback:
+                if self.progress:
+                    self.progress(f"climb: {src.rsplit('/', 1)[-1]} is not mirrored, skipped")
+                return None, 0, 0, 0, todo[:0]
+            with rasterio.open(src) as ds:
+                return self._read_from(src, RasterMeta.of(ds), lambda: ds, lon, lat, todo, projected)
+        return self._read_from(src, meta, None, lon, lat, todo, projected)
+
+    def _read_from(self, src, meta, open_ds, lon, lat, todo, projected):
+        if meta.crs is None:
+            raise ClimbError(f"terrain raster {src} has no CRS")
+        key = meta.crs.to_wkt()
+        if key not in projected:
+            projected[key] = Transformer.from_crs("EPSG:4326", meta.crs, always_xy=True).transform(lon, lat)
+        x, y = projected[key][0][todo], projected[key][1][todo]
+        b = meta.bounds
+        idx = todo[(x >= b.left) & (x <= b.right) & (y >= b.bottom) & (y <= b.top)]
+        if not idx.size:
+            return None, 0, 0, 0, idx
+        w, hh = climb_shape(meta.width, meta.height, meta.res[1], meta.crs.is_geographic, self.resolution_m)
+        factor = climb_factor(meta.res[1], meta.crs.is_geographic, self.resolution_m)
+        data = None
+        if open_ds is None:
+            data = self.mirror.climb_array(src, w, hh)
+            if data is None:
+                if not self.fallback:
+                    if self.progress:
+                        self.progress(f"climb: no mirrored read of {src.rsplit('/', 1)[-1]}, skipped")
+                    return None, 0, 0, 0, idx[:0]
+                if self.progress:
+                    self.progress(f"climb: reading {src.rsplit('/', 1)[-1]} from the source")
+                with rasterio.open(src) as ds:
+                    data, _t, _s = climb_read(ds, self.resolution_m)
+        else:
+            data, _t, _s = climb_read(open_ds(), self.resolution_m)
+        transform = meta.transform @ Affine.scale(meta.width / w, meta.height / hh)
+        return ElevationModel.from_array(data, transform, meta.crs, meta.nodata), factor, w, hh, idx
+
+
+def climb_factor(px: float, geographic: bool, resolution_m: float = DEM_RESOLUTION_M) -> int:
+    """Averaging factor for a raster with pixel height `px` (degrees if `geographic`)."""
+    px_m = abs(px) * (METRES_PER_DEGREE if geographic else 1.0)
+    return max(1, math.floor(resolution_m / px_m))
+
+
+def climb_shape(width: int, height: int, px: float, geographic: bool,
+                resolution_m: float = DEM_RESOLUTION_M) -> tuple[int, int]:
+    """(width, height) a raster is read at for the climb."""
+    factor = climb_factor(px, geographic, resolution_m)
+    return max(2, -(-width // factor)), max(2, -(-height // factor))
+
+
+def climb_read(ds, resolution_m: float = DEM_RESOLUTION_M) -> tuple[np.ndarray, Affine, str]:
+    """(array, its transform, "<w>x<h>") of the open raster `ds` averaged down for the climb (its
+    overviews, if it has them). The DEM mirror stores exactly this array."""
+    w, hh = climb_shape(ds.width, ds.height, ds.res[1], ds.crs.is_geographic, resolution_m)
+    data = ds.read(1, out_shape=(hh, w), resampling=Resampling.average)
+    return data, ds.transform @ Affine.scale(ds.width / w, ds.height / hh), f"{w}x{hh}"
 
 
 def variant_climbs(variants: Sequence[Sequence[Chain]], dem: ClimbDem,

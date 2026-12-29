@@ -186,6 +186,13 @@ Since ADR 0019 the game reads one global tile index, the line catalogue and the 
 `retire-tiles.yml` publish it; formats, rules, rollout and the developer source are in
 [docs/world-index.md](docs/world-index.md).
 
+## DEM mirror
+
+Builds read the BEV terrain from our own CDN first (`mirror/`, immutable, sha256-checked
+against the committed manifest `ci/dem-mirror.json`; byte-identical to reading BEV) and fall
+back to `data.bev.gv.at`; pull-request dry runs never read BEV. Seeded by the manual workflow
+`seed-dem-mirror.yml`; design, sizes and steps in [docs/dem-mirror.md](docs/dem-mirror.md).
+
 ## World releases (CDN, ADR 0016/0017) — frozen
 
 The release-2 chain below stays live, unchanged, until the game's ADR 0019 data layer is
@@ -203,7 +210,8 @@ merged; after that it gets no new releases. The curated regions (ADR 0017: built
 - **simulate** (no secrets, also on pull requests that touch the pipeline): the same publish
   steps (`tools/cdn/upload.sh`, `switch_head.sh`, `omnia_cdn.py`) into a local rclone remote,
   then `ci/verify_world.py` walks pointer → head → release index → manifests → parts like the
-  game and checks every hash. This is the dry run.
+  game and checks every hash. This is the dry run. Every CI job that runs rclone
+  installs the same pinned release (`ci/install_rclone.sh`, sha256-checked).
 - **publish** (environment `publish`): only on a manual dispatch on `main` without `dry-run`.
   A merge publishes nothing: every release needs a higher number, which is a decision. Order:
   refuse a release not above the live one → upload content (immutable, idempotent) → check

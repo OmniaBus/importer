@@ -41,9 +41,9 @@ content)
 	# Only the immutable content prefixes (ADR 0016 §2): never latest/ or keys/ by accident.
 	stray=$(find "$SRC" -mindepth 1 -maxdepth 1 ! -name tiles ! -name manifests ! -name packs \
 		! -name assets ! -name releases ! -name heads ! -name sources ! -name index ! -name catalogue \
-		! -name overview ! -name attribution)
+		! -name overview ! -name attribution ! -name mirror)
 	if [ -n "$stray" ]; then
-		echo "refusing to upload: not a content prefix (tiles manifests packs assets releases heads sources index catalogue overview attribution):" >&2
+		echo "refusing to upload: not a content prefix (tiles manifests packs assets releases heads sources index catalogue overview attribution mirror):" >&2
 		echo "$stray" >&2
 		exit 1
 	fi

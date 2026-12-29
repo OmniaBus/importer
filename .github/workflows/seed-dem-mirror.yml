@@ -1,0 +1,152 @@
+# Seed the DEM mirror on the CDN (docs/dem-mirror.md). Manual only: dispatched from main by a
+# maintainer (write access) and published from the environment `publish`.
+#
+#   seed      no secrets. Reads from data.bev.gv.at (the one job that needs it) every block the
+#             tile builds of the chosen areas need (all margins and z11-cell rings, ci/build-areas.toml),
+#             the climb reads of ci/catalogue.toml and the pinned geoids, that ci/dem-mirror.json
+#             does not hold yet. Then proves every read: each chunk's DEM window and each climb read
+#             once from BEV and once through the mirror (the new objects, then the live CDN) must be
+#             byte-identical. Artifact dem-mirror = cdn/ (new objects), dem-mirror.json (the new
+#             manifest), mirror.objects, seed.json, prove.json.
+#   publish   environment `publish`, standard library + rclone only. Uploads the new objects
+#             (immutable, content-addressed, under mirror/ which the CDN garbage collector never
+#             deletes), checks that every object the new manifest names is present, and fetches each
+#             new one from https://cdn.omniabus.org/ and checks its hash.
+#
+# Builds use the mirror only once the new manifest is committed: download the artifact's
+# dem-mirror.json and commit it as ci/dem-mirror.json (pull request). Nothing here touches
+# latest/ or any world head.
+name: seed-dem-mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      areas:
+        description: Build areas whose tile windows to mirror (comma-separated ids of ci/build-areas.toml, "all", or "" for none)
+        type: string
+        default: all
+      catalogue:
+        description: Mirror the climb reads of every raster in ci/catalogue.toml
+        type: boolean
+        default: true
+      publish:
+        description: Upload to the CDN (off = seed and prove only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-dem-mirror
+  cancel-in-progress: false
+
+env:
+  GDAL_HTTP_USERAGENT: omniabus-importer-ci (+https://github.com/OmniaBus/importer)
+  CDN_BASE: https://cdn.omniabus.org/
+
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Seed (read the missing blocks from the sources)
+        env:
+          AREAS: ${{ inputs.areas }}
+          CATALOGUE: ${{ inputs.catalogue }}
+        run: |
+          set -- --areas "$AREAS"
+          [ "$CATALOGUE" != true ] || set -- "$@" --catalogue ci/catalogue.toml
+          omniabus-import dem-mirror plan --manifest ci/dem-mirror.json "$@" --out "$RUNNER_TEMP/plan"
+          omniabus-import dem-mirror seed --manifest ci/dem-mirror.json "$@" --out mirror
+      - name: Prove (every read from the sources = the same read through the mirror)
+        env:
+          AREAS: ${{ inputs.areas }}
+          CATALOGUE: ${{ inputs.catalogue }}
+        run: |
+          set -- --areas "$AREAS"
+          [ "$CATALOGUE" != true ] || set -- "$@" --catalogue ci/catalogue.toml
+          omniabus-import dem-mirror prove --manifest mirror/dem-mirror.json "$@" \
+            --base "file://$PWD/mirror/cdn/" "$CDN_BASE" --out "$RUNNER_TEMP/prove"
+          cp "$RUNNER_TEMP/prove/prove.json" mirror/
+      - name: Summary
+        run: |
+          {
+            echo "### DEM mirror seed"
+            echo
+            echo '```'
+            cat mirror/seed.json
+            echo '```'
+            echo
+            echo "Next: commit the artifact's dem-mirror.json as ci/dem-mirror.json (after publish)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dem-mirror
+          path: |
+            mirror/cdn/
+            mirror/dem-mirror.json
+            mirror/mirror.objects
+            mirror/seed.json
+            mirror/prove.json
+          retention-days: 7
+
+  publish:
+    needs: seed
+    if: github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: publish
+    # The credentials are set only on the steps that run rclone; this job installs no Python packages.
+    env:
+      RCLONE_CONFIG_CDN_TYPE: s3
+      RCLONE_CONFIG_CDN_PROVIDER: ${{ vars.CDN_PROVIDER }}
+      RCLONE_CONFIG_CDN_ENDPOINT: ${{ vars.CDN_ENDPOINT }}
+      RCLONE_CONFIG_CDN_NO_CHECK_BUCKET: "true"
+      BUCKET: cdn:${{ vars.CDN_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install rclone
+        run: ci/install_rclone.sh
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: dem-mirror
+          path: mirror
+      # The artifact may hold only mirror objects the new manifest names (never heads/, tiles/, …).
+      - name: Check the artifact before uploading it
+        run: python -I ci/verify_mirror.py mirror/dem-mirror.json mirror/cdn --exact --write-objects mirror.objects
+      - name: Upload the new objects (immutable, idempotent)
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        run: tools/cdn/upload.sh --apply content mirror/cdn "$BUCKET"
+      - name: Check that every object the new manifest names is present
+        env:
+          RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
+        # The list comes from the manifest itself (verify step above), not from the artifact.
+        run: tools/cdn/upload.sh check mirror.objects "$BUCKET"
+      - name: Fetch every new object from https://cdn.omniabus.org/ and check its hash
+        run: python -I ci/verify_mirror.py mirror/dem-mirror.json "$CDN_BASE" --only-new mirror/cdn
+      - name: Summary
+        run: |
+          {
+            echo "### DEM mirror published"
+            echo
+            echo "Commit the artifact's \`dem-mirror.json\` as \`ci/dem-mirror.json\` (pull request); builds use the"
+            echo "mirror from then on."
+          } >> "$GITHUB_STEP_SUMMARY"

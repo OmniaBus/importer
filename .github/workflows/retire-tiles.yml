@@ -80,7 +80,7 @@ jobs:
           python-version: "3.14"  # compression.zstd in the standard library
       - name: Install rclone
         if: steps.cdn.outputs.live == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: ci/install_rclone.sh
       - name: Stage the retirement against the live CDN
         id: stage
         if: steps.cdn.outputs.live == 'true'

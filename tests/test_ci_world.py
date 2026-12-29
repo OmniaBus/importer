@@ -436,3 +436,190 @@ def test_check_live_from_a_head_file(tmp_path):
     head_file.write_bytes((live / wi.HEAD_KEY).read_bytes())  # now generation 1 is live: the plan is stale
     r = _stage(*args)
     assert r.returncode == 2 and "run this one again" in r.stderr
+
+
+# --- DEM mirror (docs/dem-mirror.md) --------------------------------------------------------------
+
+def _chunk_plan(tmp_path):
+    src = tmp_path / "sources"
+    (src / "osm").mkdir(parents=True)
+    (src / "osm/0.osm.pbf").write_bytes(b"x")
+    (src / "extracts.json").write_text(json.dumps({"https://x/o.pbf": "osm/0.osm.pbf", "g": "geoid/g.tif"}))
+    (src / "inputs.json").write_text(json.dumps({"linz": {"osm": [{"url": "https://x/o.pbf", "snapshot": "20261207T000000Z"}]}}))
+    plan = {"area_names": {"linz": "Linz"}, "chunks": [{"chunk": "c000", "area": "linz", "tiles": "14/8842/5674",
+                                                         "count": 1, "context": "14/8842/5674 14/8843/5674",
+                                                         "bbox": "1 2 3 4", "osm": "https://x/o.pbf",
+                                                         "dem": "/vsicurl/https://x/d.tif", "geoid": "g", "cc": "AT"}]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    return src
+
+
+@pytest.mark.parametrize("pr", [False, True])
+def test_build_chunk_reads_the_dem_through_the_mirror(tmp_path, monkeypatch, pr):
+    bc = _load("build_chunk")
+    calls = []
+
+    def fake_importer(argv):
+        calls.append(argv)
+        out = Path(argv[argv.index("--out") + 1])
+        if argv[0] == "build-tiles":
+            make_region(out, {"14/8842/5674": {"t.bin": b"1"}})
+            return 0
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x")
+        return 0
+    monkeypatch.setattr(bc, "importer", fake_importer)
+    src = _chunk_plan(tmp_path)
+    args = ["--plan", str(tmp_path / "plan.json"), "--sources", str(src), "--chunk", "c000",
+            "--out", str(tmp_path / "region/c000"), "--work", str(tmp_path / "work")]
+    assert bc.main(args + (["--pull-request"] if pr else [])) == 0
+    dw = next(c for c in calls if c[0] == "dem-window")
+    assert dw[dw.index("--mirror") + 1] == str(ROOT / "ci" / "dem-mirror.json")
+    assert ("--synthetic-if-unmirrored" in dw) == pr
+    calls.clear()
+    shutil.rmtree(tmp_path / "region")
+    assert bc.main(args + ["--pull-request", "--mirror", ""]) == 0
+    dw = next(c for c in calls if c[0] == "dem-window")
+    assert "--mirror" not in dw and "--synthetic-if-unmirrored" in dw
+
+
+def test_dem_window_synthetic_if_unmirrored_never_reads_the_source(tmp_path, capsys):
+    from omniabus_importer import dem_mirror as dm
+    from omniabus_importer.cli import main
+    import rasterio
+    (tmp_path / "m.json").write_bytes(dm.dump_manifest(dm.empty_manifest()))
+    gone = "/vsicurl/https://data.bev.gv.at.invalid/none.tif"  # would fail if it were opened
+    for extra in ([], ["--mirror", str(tmp_path / "m.json"), "--mirror-cache", str(tmp_path / "c")]):
+        out = tmp_path / f"w{len(extra)}.tif"
+        assert main(["dem-window", "--tile", "14/8842/5674", "--src", gone, "--out", str(out),
+                     "--synthetic-if-unmirrored", *extra]) == 0
+        text = capsys.readouterr().out
+        assert "::warning title=Synthetic terrain::" in text and "SYNTHETIC" in text
+        with rasterio.open(out) as ds:
+            assert ds.crs.to_epsg() == 3035 and 250 < float(ds.read(1).mean()) < 350
+    assert main(["dem-window", "--tile", "14/8842/5674", "--src", gone, "--out", str(tmp_path / "x.tif"),
+                 "--mirror-only"]) == 2, "--mirror-only without --mirror is an error, not a source read"
+    assert main(["catalogue", "--scan", str(tmp_path / "none"), "--out", str(tmp_path / "cat"), "--dem", gone,
+                 "--dem-mirror-only"]) == 2
+
+
+@pytest.mark.parametrize("pr", [False, True])
+def test_curated_build_passes_the_mirror_to_dem_window(tmp_path, monkeypatch, pr):
+    bc = _load("build_curated")
+    calls = []
+
+    def fake_fetch(url, dst, algo=None, **kw):
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        Path(dst).write_bytes(b"g")
+        return url, hashlib.sha256(b"g").hexdigest(), None
+
+    def fake_run(*argv):
+        calls.append(list(argv))
+        if "--out" in argv:
+            out = Path(argv[list(argv).index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"x") if argv[0] != "build-region" else out.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bc, "fetch", fake_fetch)
+    monkeypatch.setattr(bc, "run", fake_run)
+    cfg = tmp_path / "curated.toml"
+    cfg.write_text(f'[geoid.g]\nurl = "https://x/g.tif"\nsha256 = "{hashlib.sha256(b"g").hexdigest()}"\n'
+                   '[[region]]\nid = "r"\nrefs = ["38"]\nbbox = [14.2, 48.2, 14.4, 48.4]\n'
+                   'dem = ["/vsicurl/https://data.bev.gv.at/x.tif"]\ngeoid = "g"\n')
+    (tmp_path / "town.osm.pbf").write_bytes(b"osm")
+    monkeypatch.setattr(sys, "argv", ["build_curated.py", "--config", str(cfg), "--release", "1", "--work",
+                                      str(tmp_path / "w"), "--out", str(tmp_path / "o"), "--osm",
+                                      str(tmp_path / "town.osm.pbf"), *(["--pull-request"] if pr else [])])
+    assert bc.main() == 0
+    dw = next(c for c in calls if c[0] == "dem-window")
+    assert dw[dw.index("--mirror") + 1] == str(ROOT / "ci" / "dem-mirror.json")
+    assert ("--synthetic-if-unmirrored" in dw) == pr
+    text = (ROOT / ".github/workflows/publish-world.yml").read_text()
+    assert '[ "$EVENT" != pull_request ] || set -- --pull-request' in text
+
+
+def test_sources_script_takes_the_geoid_from_the_mirror(tmp_path, monkeypatch):
+    sb = _load("sources_build")
+    from omniabus_importer import dem_mirror as dm
+    geoid = b"geoid from the mirror"
+    sha = hashlib.sha256(geoid).hexdigest()
+    cdn = tmp_path / "cdn"
+    key = f"{dm.FILE_PREFIX}{sha}.tif"
+    (cdn / key).parent.mkdir(parents=True)
+    (cdn / key).write_bytes(geoid)
+    m = dm.empty_manifest()
+    m["files"]["https://x/g.tif"] = {"sha256": sha, "size": len(geoid), "key": key}
+    (tmp_path / "mirror.json").write_bytes(dm.dump_manifest(m))
+    fetched = []
+
+    def fake_fetch(url, dst, algo=None, **kw):
+        fetched.append(url)
+        raise OSError("source down")
+    monkeypatch.setattr(sb, "fetch", fake_fetch)
+    plan = {"extracts": [], "inputs": {}, "geoids": {"g": {"url": "https://x/g.tif", "sha256": sha}}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    assert sb.main(["--plan", str(tmp_path / "plan.json"), "--out", str(tmp_path / "s"),
+                    "--mirror", str(tmp_path / "mirror.json"), "--mirror-base", cdn.as_uri() + "/"]) == 0
+    assert fetched == [] and (tmp_path / "s/geoid/g.tif").read_bytes() == geoid
+    assert not (tmp_path / "s/.dem-mirror").exists()
+
+
+def test_catalogue_build_pull_request_never_reads_unmirrored_rasters(tmp_path, monkeypatch):
+    cb = _load("catalogue_build")
+    seen = []
+    monkeypatch.setattr(cb, "importer", lambda argv: seen.append(argv) or 0)
+    url = "https://x/austria.osm.pbf"
+    cfg = tmp_path / "catalogue.toml"
+    cfg.write_text(f'format = 1\n[[country]]\ncc = "AT"\nosm = ["{url}"]\nbbox = [14.2, 48.2, 14.4, 48.4]\n'
+                   'dem = ["/vsicurl/https://data.bev.gv.at/x.tif"]\n')
+    base = ["--config", str(cfg), "--out", str(tmp_path / "o"), "--osm", f"{url}=town.pbf"]
+    assert cb.main(base + ["--pull-request"]) == 0
+    cat = seen[0]
+    assert cat[cat.index("--dem-mirror") + 1] == str(ROOT / "ci" / "dem-mirror.json") and "--dem-mirror-only" in cat
+    seen.clear()
+    assert cb.main(base + ["--pull-request", "--mirror", ""]) == 0
+    assert "--dem" not in seen[0], "no mirror: a dry run builds without climb_m"
+    seen.clear()
+    assert cb.main(base) == 0
+    assert "--dem-mirror-only" not in seen[0] and "--dem-mirror" in seen[0]
+
+
+def test_verify_mirror_script(tmp_path, capsys):
+    vm = _load("verify_mirror")
+    from omniabus_importer import dem_mirror as dm
+    body = b"block"
+    sha = hashlib.sha256(body).hexdigest()
+    m = dm.empty_manifest()
+    m["sources"]["https://data.bev.gv.at/download/ALS/DTM/x/a.tif"] = {
+        "crs": "EPSG:3035", "transform": [1.0, 0.0, 0.0, 0.0, -1.0, 0.0], "width": 1, "height": 1, "dtype": "float32",
+        "nodata": -9999.0, "block_px": 2500, "blocks": {"0/0": {"sha256": sha, "size": len(body)}, "1/0": {"empty": True}},
+        "climb": {}}
+    doc = dm.dump_manifest(m)
+    (tmp_path / "m.json").write_bytes(doc)
+    bucket = tmp_path / "bucket"
+    for key, data in ((f"{dm.DEM_PREFIX}{sha}.tif", body), (f"{dm.DEM_PREFIX}{hashlib.sha256(doc).hexdigest()}.json", doc)):
+        (bucket / key).parent.mkdir(parents=True, exist_ok=True)
+        (bucket / key).write_bytes(data)
+    assert sorted(vm.expected(m, doc)) == sorted(dm.object_keys(m) + [f"{dm.DEM_PREFIX}{hashlib.sha256(doc).hexdigest()}.json"])
+    assert vm.main([str(tmp_path / "m.json"), str(bucket)]) == 0
+    assert "2 of 2 objects OK" in capsys.readouterr().out
+    (bucket / f"{dm.DEM_PREFIX}{sha}.tif").write_bytes(b"other")
+    assert vm.main([str(tmp_path / "m.json"), str(bucket)]) == 1
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--only-new", str(tmp_path / "nothing")]) == 0
+    (bucket / f"{dm.DEM_PREFIX}{sha}.tif").write_bytes(body)
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact", "--write-objects", str(tmp_path / "o")]) == 0
+    assert (tmp_path / "o").read_text().split() == sorted(vm.expected(m, doc)), "the check list comes from the manifest"
+    (bucket / "heads/1").mkdir(parents=True)
+    (bucket / "heads/1/x.json").write_text("{}")
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact"]) == 1, "only mirror objects may be uploaded"
+    assert "not a mirror object of the manifest: heads/1/x.json" in capsys.readouterr().err
+
+
+def test_seed_workflow_is_manual_and_keeps_secrets_out_of_the_seed():
+    text = (ROOT / ".github/workflows/seed-dem-mirror.yml").read_text()
+    on = text[text.index("\non:\n"):text.index("\npermissions:")]
+    assert "workflow_dispatch:" in on and "schedule:" not in on and "pull_request" not in on, "manual only"
+    seed = text[text.index("\n  seed:\n"):text.index("\n  publish:\n")]
+    publish = text[text.index("\n  publish:\n"):]
+    assert "environment:" not in seed and "secrets." not in seed, "the job that reads BEV holds no secrets"
+    assert "environment: publish" in publish and "pip install" not in publish
+    assert "if: github.ref == 'refs/heads/main' && inputs.publish" in publish

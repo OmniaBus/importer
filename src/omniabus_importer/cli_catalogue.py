@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
+import tempfile
 
 from .catalogue import CatalogueError, build_catalogue, write_catalogue
 from .catalogue_scan import DEFAULT_MODES, ScanError, read_scan, scan_extract, write_scan
@@ -25,13 +27,27 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
 
 def _cmd_catalogue(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as stack:  # the default mirror cache is removed afterwards
+        return _catalogue(args, stack)
+
+
+def _catalogue(args: argparse.Namespace, stack: contextlib.ExitStack) -> int:
     if args.country is not None and not re.fullmatch(r"[A-Za-z]{2}", args.country):
         print("error: --country must be a two-letter ISO 3166-1 code", file=sys.stderr)
+        return 2
+    if (args.dem_mirror_only or args.dem_mirror_base or args.dem_mirror_cache) and not args.dem_mirror:
+        print("error: --dem-mirror-only, --dem-mirror-base and --dem-mirror-cache need --dem-mirror", file=sys.stderr)
         return 2
     try:
         scans = [read_scan(p) for p in args.scan or []]
         scans += [scan_extract(p, modes=args.modes, progress=_progress) for p in args.pbf or []]
-        dem = ClimbDem(args.dem, args.dem_resolution, progress=_progress) if args.dem else None
+        mirror = None
+        if args.dem and args.dem_mirror:
+            from .dem_mirror import DemMirror
+            cache = args.dem_mirror_cache or stack.enter_context(tempfile.TemporaryDirectory(prefix="omniabus-dem-mirror-"))
+            mirror = DemMirror.load(args.dem_mirror, cache, args.dem_mirror_base, progress=_progress)
+        dem = (ClimbDem(args.dem, args.dem_resolution, progress=_progress, mirror=mirror,
+                        fallback=not args.dem_mirror_only) if args.dem else None)
         cat = build_catalogue(scans, snapshot=args.snapshot, fallback_cc=args.country, dem=dem)
     except (CatalogueError, ScanError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -69,4 +85,10 @@ def register(sub) -> None:
                         "data wins) for the variants' climb_m; without them no climb_m is written")
     p.add_argument("--dem-resolution", type=float, default=DEM_RESOLUTION_M,
                    help=f"metres the terrain is averaged to for the climb (default {DEM_RESOLUTION_M:g})")
+    p.add_argument("--dem-mirror", metavar="MANIFEST",
+                   help="DEM mirror manifest (ci/dem-mirror.json): climb reads come from the mirror first")
+    p.add_argument("--dem-mirror-base", metavar="URL", help="mirror base URL instead of the manifest's")
+    p.add_argument("--dem-mirror-cache", metavar="DIR", help="where fetched mirror objects are kept")
+    p.add_argument("--dem-mirror-only", action="store_true",
+                   help="skip rasters the mirror does not hold instead of reading them (their variants get no climb_m)")
     p.set_defaults(func=_cmd_catalogue)

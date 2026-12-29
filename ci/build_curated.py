@@ -107,6 +107,10 @@ def main() -> int:
     ap.add_argument("--out", required=True, help="empty output directory for the release")
     ap.add_argument("--osm", help="local OSM extract instead of downloading the configured one")
     ap.add_argument("--commit", help="importer commit for the release note")
+    ap.add_argument("--mirror", default=str(Path(__file__).with_name("dem-mirror.json")),
+                    help='DEM mirror manifest (docs/dem-mirror.md; "" = read the rasters only)')
+    ap.add_argument("--pull-request", action="store_true",
+                    help="never read the DEM rasters themselves; synthetic terrain where the mirror lacks the window")
     a = ap.parse_args()
     cfg = tomllib.loads(Path(a.config).read_text(encoding="utf-8"))
     work = Path(a.work)
@@ -143,7 +147,9 @@ def main() -> int:
         dem = inputs / f"{rid}-dem.tif"
         line = ["--ref", *r["refs"]] + (["--operator", r["operator"]] if r.get("operator") else [])
         run("extract", "--pbf", str(osm), "--out", str(pbf), "--bbox", *(str(v) for v in r["bbox"]))
-        run("dem-window", "--pbf", str(pbf), *line, "--src", *r["dem"], "--out", str(dem))
+        mirror = ["--mirror", a.mirror, "--mirror-cache", str(work / "dem-mirror")] if a.mirror else []
+        mirror += ["--synthetic-if-unmirrored"] if a.pull_request else []
+        run("dem-window", "--pbf", str(pbf), *line, "--src", *r["dem"], "--out", str(dem), *mirror)
         out = work / "regions" / rid
         if out.exists():
             shutil.rmtree(out)

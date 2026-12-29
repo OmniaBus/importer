@@ -1,7 +1,8 @@
 # Weekly line catalogue + overview rasters on the CDN (ADR 0019 §2, §5.5).
 #
 #   catalogue  no secrets. Downloads the extracts of ci/catalogue.toml (md5-checked), builds the
-#              catalogue (contract/line-catalogue, catalogue/0/) and renders the overview
+#              catalogue (contract/line-catalogue, catalogue/0/; climb_m from the DEM mirror
+#              where it holds the rasters, docs/dem-mirror.md) and renders the overview
 #              rasters (z6 + z10 webp, overview/1/) with ci/catalogue_build.py.
 #   simulate   no secrets. Publishes them on top of the mini-CDN fixture's bootstrap head
 #              (`omniabus-import cdn-fixture`, generation 1) in a LOCAL rclone remote and walks
@@ -31,10 +32,13 @@ on:
       - .github/workflows/publish-catalogue.yml
       - ci/catalogue.toml
       - ci/catalogue_build.py
+      - ci/dem-mirror.json
+      - ci/install_rclone.sh
       - ci/world_stage.py
       - src/omniabus_importer/overview.py
       - src/omniabus_importer/catalogue.py
       - src/omniabus_importer/climb.py
+      - src/omniabus_importer/dem_mirror.py
       - src/omniabus_importer/dem_window.py
       - src/omniabus_importer/elevation.py
 
@@ -64,7 +68,13 @@ jobs:
       - name: Install the importer
         run: python -m pip install -e .
       - name: Catalogue and overview
-        run: python ci/catalogue_build.py --out work
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # climb_m reads come from the DEM mirror first; pull requests never read data.bev.gv.at.
+          set --
+          [ "$EVENT" != pull_request ] || set -- --pull-request
+          python ci/catalogue_build.py --out work "$@"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: catalogue
@@ -88,10 +98,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - name: Install the importer and rclone
-        run: |
-          python -m pip install -e .
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+      - name: Install the importer
+        run: python -m pip install -e .
+      - name: Install rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         with:
           name: catalogue
@@ -174,7 +184,7 @@ jobs:
           python-version: "3.14"  # compression.zstd in the standard library
       - name: Install rclone
         if: steps.cdn.outputs.live == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rclone
+        run: ci/install_rclone.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
         if: steps.cdn.outputs.live == 'true'
         with:
