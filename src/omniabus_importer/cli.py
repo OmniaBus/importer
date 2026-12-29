@@ -90,6 +90,11 @@ def _cmd_build_region(args: argparse.Namespace) -> int:
 
 
 def _report(stats: dict) -> None:
+    if stats.get("ground_rejected_faces"):
+        print(f"warning: ground.bin: {stats['ground_rejected_faces']} faces the game cannot take (edges crossing, "
+              "overlapping or touching in a T, a ring the wrong way round or without area, a spur in a terrain face): "
+              "it ignores the whole ground part of their tiles (see rejected_at_mm in the tile log lines)",
+              file=sys.stderr)
     if stats.get("ground_unmatched") or stats.get("ground_missing") or stats.get("ground_invalid_faces"):
         print(f"warning: ground.bin: {stats.get('ground_unmatched', 0)} tile-edge vertices moved to a far edge point, "
               f"{stats.get('ground_missing', 0)} edge points used by no face, "

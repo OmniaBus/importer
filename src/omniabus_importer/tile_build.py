@@ -2521,7 +2521,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                               # Edges NW-NE, NE-SE, SE-SW, SW-NW decided with the neighbour tile
                               # (docs/ground.md "Tile edges"); on the others the game keeps a skirt.
                               "shared_edges": ground_seams.shared_edges(t.id, edge_tiles)}
-            for k in ("unmatched", "missing", "invalid_faces"):
+            for k in ("unmatched", "missing", "invalid_faces", "rejected_faces"):
                 tt[f"ground_{k}"] = tt.get(f"ground_{k}", 0) + int(ground.stats.get(k, 0))
         parts = {
             "tile.json": _part(out, t.id, "tile.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode()),

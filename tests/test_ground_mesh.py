@@ -694,3 +694,169 @@ def test_spikes_left_by_snapping_are_dropped():
     other = np.array([[5000, 3000], [6000, 3000], [6000, 4000]], np.int64)
     kept = gm._drop_spikes([(1, [spiky]), (0, [other])], b)
     assert len(kept[0][1][0]) == len(spiky)
+
+
+# The needle of tile 14/8841/5676 (CDN generation 15, relative to its tip on the tile edge): a
+# ground face a fraction of a millimetre wide between a road and a path edge, folded over itself
+# where its tip was fitted onto the tile edge; the game's mesher rejected it and with it the
+# tile's whole ground part.
+NEEDLE = np.array([[0, 0], [425, -146], [4994, -1734], [9564, -3323], [14134, -4911], [18703, -6499], [23273, -8087],
+                   [27843, -9675], [32412, -11264], [36982, -12852], [41552, -14440], [46121, -16028],
+                   [47622, -16550], [47622, -9599], [45823, -8978], [41121, -7356], [36419, -5733], [31717, -4110],
+                   [27015, -2487], [22312, -864], [17610, 758], [12908, 2381], [8206, 4004], [3504, 5627],
+                   [2447, 2574], [1390, -479]], np.int64)
+
+
+def _orient(q, outer=True):
+    return q if (gm._ring_area(q) > 0) == outer else q[::-1]
+
+
+def _part_of(rings_by_face):
+    """A GroundPart from faces given as (class, [rings of (x, z) mm])."""
+    pts = np.vstack([np.asarray(q) for _, rs in rings_by_face for q in rs])
+    xz, inv = np.unique(pts, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    faces, pos = [], 0
+    for c, rs in rings_by_face:
+        idx = []
+        for q in rs:
+            idx.append(inv[pos:pos + len(q)])
+            pos += len(q)
+        faces.append(gm.Face(c, idx, [np.full(len(r), gm.HEIGHTFIELD) for r in idx]))
+    return gm.GroundPart(xz.astype(np.int64), faces)
+
+
+def _needle_scene():
+    """The needle with the road face beside its long side and the path face beside its tip edge
+    (as in tile 14/8841/5676: they share the needle's edges)."""
+    needle = _orient(NEEDLE)
+    area = Polygon(needle).buffer(0)
+
+    def beside(chain, far):  # a face on the other side of the chain (vertices shared with the needle)
+        mid = chain.mean(axis=0)
+        d = chain[-1] - chain[0]
+        nrm = np.array([-d[1], d[0]], float) / np.hypot(*d)
+        if area.contains(Point(*(mid + nrm * 50.0))):  # the needle's side (50 mm out)
+            nrm = -nrm
+        return _orient(np.vstack([chain, np.round(mid + nrm * far).astype(np.int64)]))
+    road = beside(NEEDLE[[2, 1, 0]], 400)  # 638, 467, 35 (the road edge)
+    path = beside(NEEDLE[[0, 25]], 300)  # 35, 508 (the path edge)
+    return [(0, [needle]), (gm.CLASSES.index("road"), [road]), (gm.CLASSES.index("path"), [path])]
+
+
+def _edge_uses(part):
+    uses = {}
+    for f in part.faces:
+        for r in f.rings:
+            for k in range(len(r)):
+                e = tuple(sorted((int(r[k]), int(r[(k + 1) % len(r)]))))
+                uses[e] = uses.get(e, 0) + 1
+    return uses
+
+
+def test_a_folded_needle_is_repaired_with_the_faces_beside_it():
+    scene = _needle_scene()
+    assert [i for i, _, _ in gm.check_faces(_part_of(scene))] == [0]
+    lone = sum(1 for n in _edge_uses(_part_of(scene)).values() if n == 1)
+    for rot in range(len(NEEDLE)):  # wherever the needle's ring starts
+        faces = [(c, [np.roll(rs[0], -rot, axis=0)]) if c == 0 else (c, rs) for c, rs in scene]
+        st = {}
+        part = _part_of(gm._untwist(faces, st))
+        assert st == {"untwisted": 1}, rot
+        assert gm.check_faces(part) == [], rot  # no face and no chunk outline the game rejects
+        for f in part.faces:  # and no spur left (an edge twice in one face)
+            for r in f.rings:
+                e = [tuple(sorted((int(r[k]), int(r[(k + 1) % len(r)])))) for k in range(len(r))]
+                assert len(e) == len(set(e)), rot
+        # The vertex went into the edge in every face that has it: no edge is left with one face
+        # (the scene's outer edges have one before and after).
+        assert sum(1 for n in _edge_uses(part).values() if n == 1) == lone, rot
+
+
+def test_a_real_self_crossing_is_left_for_the_check():
+    bow = np.array([[0, 0], [10000, 0], [0, 10000], [10000, 10000]], np.int64)  # a bow tie: 50 m² loops
+    out = gm._untwist([(0, [bow])])
+    assert out[0][1][0].tolist() == bow.tolist()
+    part = gm.GroundPart(bow, [gm.Face(0, [np.arange(4)], [np.full(4, gm.HEIGHTFIELD)])])
+    bad = gm.check_faces(part)
+    assert [(i, c) for i, c, _ in bad] == [(0, "ground")]  # (no area in all: its decoder refuses it, too)
+
+
+def test_check_faces_takes_what_the_game_takes():
+    sq = np.array([[0, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
+    hf = gm.HEIGHTFIELD
+    # A spur out and back along one edge of a decided face (the game inserts the constraint once)
+    # and a hole touching the outer ring at a shared vertex are fine; a spur in a terrain face is
+    # not (the game splits the edge at the grid lines once per use).
+    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0]]])
+    road = gm.CLASSES.index("road")
+    spur = gm.Face(road, [np.array([0, 7, 1, 2, 4, 2, 3])], [np.zeros(7, np.int64)])
+    touch = gm.Face(0, [np.array([0, 7, 1, 2, 3]), np.array([7, 5, 6])], [np.full(5, hf), np.full(3, hf)])
+    for f in (spur, touch):
+        assert gm.check_faces(gm.GroundPart(xz, [f])) == []
+    ground_spur = gm.Face(0, [np.array([0, 7, 1, 2, 4, 2, 3])], [np.full(7, hf)])
+    assert gm.check_faces(gm.GroundPart(xz, [ground_spur]))
+    # A vertex on another edge of the face (a T: the game scales mm to m, which can put it a hair
+    # off the edge, and its triangulation has no tolerance), sloped so it does not round exactly:
+    # rejected, and _untwist puts it into the edge.
+    a, b = np.array([0, 0]), np.array([10000, 3000])
+    tip = a + (b - a) * 3 // 10  # (3000, 900), exactly on a-b in mm
+    tee_ring = np.array([a, b, [10000, 10000], [5000, 10000], tip, [2000, 10000], [0, 10000]], np.int64)
+    assert gm.check_faces(_part_of([(0, [tee_ring])]))
+    st = {}
+    fixed = gm._untwist([(0, [tee_ring])], st)
+    assert st == {"untwisted": 1} and gm.check_faces(_part_of(fixed)) == []
+    # An outer ring the wrong way round: the game's decoder refuses the part.
+    assert gm.check_faces(gm.GroundPart(sq, [gm.Face(0, [np.array([0, 3, 2, 1])], [np.full(4, hf)])]))
+    # The needle as it came out of the build, and two faces overlapping (the chunk outline of
+    # one crosses the other's): rejected.
+    assert len(gm.check_faces(_part_of([(0, [_orient(NEEDLE)])]))) == 1
+    a = _orient(sq)
+    b = _orient(np.array([[5000, -5000], [15000, -5000], [15000, 5000], [5000, 5000]], np.int64))
+    assert gm.check_faces(_part_of([(0, [a]), (0, [b])]))
+
+
+def test_quantise_hands_the_game_no_folded_needle():
+    polys = [Polygon(rs[0] * gm.QUANT) for _, rs in _needle_scene()]
+    assert not polys[0].is_valid
+    part = gm._quantise(polys, np.array([0, gm.CLASSES.index("road"), gm.CLASSES.index("path")]), {})
+    assert gm.check_faces(part) == []
+
+
+def test_drop_spurs():
+    q = np.array([[0, 0], [10, 0], [10, 10], [5, 10], [5, 20], [5, 10], [0, 10]], np.int64)
+    assert gm._drop_spurs(q).tolist() == [[0, 0], [10, 0], [10, 10], [5, 10], [0, 10]]
+    assert gm._drop_spurs(np.array([[0, 0], [1, 0], [0, 0]], np.int64)).shape[0] < 3
+
+
+def test_untwist_never_puts_a_vertex_into_an_edge_along_the_tile_edge():
+    # A T on an edge between two decided tile-edge points: the neighbour tile has no vertex there,
+    # so it is left (and counted) for check_faces to report.
+    a, b = np.array([0, 0]), np.array([10000, 3000])
+    tip = a + (b - a) * 3 // 10
+    ring = np.array([a, b, [10000, 10000], [5000, 10000], tip, [2000, 10000], [0, 10000]], np.int64)
+    st = {}
+    out = gm._untwist([(0, [ring])], st, boundary={frozenset((tuple(a.tolist()), tuple(b.tolist())))})
+    assert out[0][1][0].tolist() == ring.tolist() and st == {"untwist_skipped": 1}
+    assert gm.check_faces(_part_of(out))
+    # The same edge as a chord between two tile-edge points that are not neighbours along the tile
+    # edge (a road cutting a tile corner): inside the tile, repaired.
+    c = (10000, 0)  # a tile-edge point between them
+    st = {}
+    out = gm._untwist([(0, [ring])], st, boundary={frozenset((tuple(a.tolist()), c)), frozenset((c, tuple(b.tolist())))})
+    assert st == {"untwisted": 1} and gm.check_faces(_part_of(out)) == []
+
+
+def test_a_spur_left_by_the_tile_edge_fit_in_a_terrain_face_is_dropped():
+    # A paved sliver from the tile edge (30 mm wide there: both feet snap onto one decided point)
+    # whose tip touches a gravel patch: the ground face around it keeps a spur out to the tip
+    # (the patch uses the tip, so _drop_spikes leaves it), which the game cannot triangulate.
+    S = 20000
+    ring = np.array([[0, 0], [S, 0], [S, S], [10000, S], [0, S]])
+    b = gm.TileBoundary(ring, np.zeros(len(ring), np.int64), {})
+    quad = np.array([[0, 0], [S, 0], [S, S], [0, S]]) * gm.QUANT
+    sliver = Polygon([(9.985, 20), (10.015, 20), (10, 12)])
+    patch = Polygon([(10, 12), (12, 9), (8, 9)])
+    part = gm.build(quad, {}, [("paved", sliver), ("gravel", patch)], [], boundary=b)
+    assert b.stats.get("spurs") == 1
+    assert gm.check_faces(part) == []
