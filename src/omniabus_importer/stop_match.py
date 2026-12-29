@@ -96,7 +96,7 @@ def _step_cost(step: float) -> float:
 
 def match_stops(track: Track, stops: Sequence[LatLon], platforms: Sequence[LatLon | None]) -> list[Match] | None:
     """The place of every stop along `track`, in stop order (see the module docstring); None without
-    a route. `platforms`: the platform of each stop where there is one apart from the stop itself."""
+    a route. `platforms`: where the platform of each stop is, None if it has none."""
     if not len(track.seg):
         return None
     if not len(stops):

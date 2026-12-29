@@ -242,7 +242,7 @@ class Stop:
     name: str
     lat: int
     lon: int
-    platform: str = ""  # key of the platform paired with a stop position
+    platform: str = ""  # key of its platform: paired with the stop position, or `key` itself without one
 
     @property
     def osm_id(self) -> int:
@@ -305,8 +305,7 @@ def _stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
             issues.add("stop_without_platform")
         if not name:
             issues.add("unnamed_stop")
-        stops.append(Stop(pos, name, places[pos]["lat"], places[pos]["lon"],
-                          platform=(e["platform"] or "") if e["stop"] else ""))
+        stops.append(Stop(pos, name, places[pos]["lat"], places[pos]["lon"], e["platform"] or ""))
     return stops, issues, missing
 
 
