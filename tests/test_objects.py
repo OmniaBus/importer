@@ -1084,3 +1084,21 @@ def test_a_shelter_mapped_in_a_gap_too_narrow_for_its_centre_moves_out_of_it():
     o = Placed("bus_stop.shelter", 0.0, w / 2 + 0.3, 0.0, ROAD, {"length": 3.0, "depth": 1.4})
     assert keep_off_carriageways([o], cw) == [o]
     assert not _outline(o).intersects(shapely.union_all(cw.polys))
+
+
+def test_a_pinhole_between_swept_roads_is_no_free_spot():
+    import shapely
+    from omniabus_importer.roadside import Carriageways
+    roads = [([[11.033441443, -11.498677655], [7.220194399, -8.14610722], [-3.439665175, -7.023082984],
+               [-15.382676111, -7.786119365], [-22.354183918, -5.639974849], [-28.474641627, -6.049763926]], 3.214991336),
+             ([[4.573281486, -5.08236466], [2.60766471, -2.466736418], [-5.635801081, 2.298194328],
+               [-8.138433426, 8.389989162], [-10.189826253, 11.504590064], [-9.405338261, 21.674409777]], 1.538550608),
+             ([[-22.42714958, 9.352691033], [-12.098373914, 8.685200337], [-7.741428741, 4.995194435],
+               [-3.653765613, 4.795079801], [0.874789222, 5.53933719], [4.594300747, 10.193385436]], 3.133271135),
+             ([[2.206959456, 4.488885177], [-0.875078948, 8.485331559], [-7.991532838, 10.648957061],
+               [-16.401661407, 9.569935975]], 4.834693723)]
+    cw = Carriageways([])
+    cw.polys = [shapely.LineString(p).buffer(w, join_style="mitre", mitre_limit=3.0) for p, w in roads]
+    cw.tree = shapely.STRtree(cw.polys)
+    q = cw.clear_box((-8.055452287, 3.052061544), 1.967686326, 1.8, 0.45)
+    assert q is not None and math.hypot(q[0] + 8.055452287, q[1] - 3.052061544) < 3.0

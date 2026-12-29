@@ -248,7 +248,10 @@ def _sweep(area, half: np.ndarray):
             a, b = pts[:-1], pts[1:]
             quads = shapely.polygons(np.stack([a - half, b - half, b + half, a + half], axis=1))
             parts += [q for q in quads if q.area > 0]
-    return shapely.union_all(parts, grid_size=1e-6)  # exact coordinates can break the overlay (GEOS)
+    swept = shapely.union_all(parts, grid_size=1e-6)  # exact coordinates can break the overlay (GEOS)
+    # Where parts only just meet, rounding leaves pinholes: no free spots, but the nearest boundary.
+    return shapely.multipolygons([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > 1e-4])
+                                  for p in shapely.get_parts(swept)])
 
 
 def on_deck(line: RoadLine, d: float) -> bool:
