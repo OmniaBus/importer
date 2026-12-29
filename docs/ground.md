@@ -31,7 +31,10 @@ Every face has a class:
   A hole never removes a decided face: those are layer-0 ground (a road entering a tunnel is not,
   there), so a road beside a portal or over a culvert opening keeps its surface. Layer 0 is told
   against the terrain as carved by the roads and under the bridge decks, not by the water, rail
-  and cutting carves (which may deepen the terrain under a road at a culvert or a portal).
+  and cutting carves (which may deepen the terrain under a road at a culvert or a portal). It has
+  each road over its own ground (`carve(nearest=)`): the terrain itself takes the lowest road within
+  reach, also further down the same road, which put it a metre under the steep Seeweg (17 %) and
+  let single road triangles there drop out of layer 0: strips of bare ground across the road.
 - Only layer-0 ground enters: road/sidewalk parts on bridges and in tunnels are left out (decks
   and tubes stay with STRUCTURES).
 - **Tile edges:** every tile's arrangement ends at its tile edges, whose vertices and heights are

@@ -1,8 +1,11 @@
 import numpy as np
+import rasterio
+from rasterio.transform import from_origin
 
 from omniabus_importer.profile_solve import planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
 from omniabus_importer.tile_build import Terrain
+from conftest import LAT0, LON0, RegionView, build_town_region
 
 
 def _ditch_terrain():
@@ -108,3 +111,42 @@ def test_carve_keeps_the_ground_below_every_overlapping_road_regardless_of_order
     carve(t2, [low, high], lift=0.1)
     assert np.array_equal(t1.h, t2.h)
     assert float(t1.sample(0.0, 0.0)) <= 1.5 - 0.1 - GROUND_BELOW_ROAD + 1e-6
+
+
+def test_the_ground_under_a_steep_road_follows_the_road_point_beside_it():
+    # Seeweg, Linz: 17 % down to a stream and up again, 7.6 m wide. The carve takes the lowest road
+    # point within the half width + FLAT_MARGIN, metres further downhill, so on the slopes the
+    # ground lies up to a metre under the road; `nearest` tells which road a cell belongs to.
+    s = np.arange(-40.0, 40.01, 2.0)
+    pts, ys = np.column_stack([s, np.zeros(len(s))]), 0.17 * np.abs(s)
+    t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
+    carve(t, [(pts, ys, 3.8)], 0.1, nearest=near)
+    x, z = (a.ravel() for a in np.meshgrid(np.arange(-30.0, 30.1, 0.5), np.arange(-3.5, 3.6, 0.5)))
+    road = 0.17 * np.abs(x)
+    assert (road - t.sample(x, z)).max() > 0.9
+    assert 0.0 < (road - near.sample(x, z)).min() and (road - near.sample(x, z)).max() < 0.5
+
+
+def test_the_nearest_carve_gives_each_of_two_roads_at_different_heights_its_own_ground():
+    s = np.arange(-40.0, 40.01, 2.0)
+    low, high = ((np.column_stack([s, np.full(len(s), z)]), np.full(len(s), y), 3.0) for z, y in ((-3.2, 0.0), (3.2, 3.0)))
+    for roads in ([low, high], [high, low]):
+        t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
+        carve(t, roads, 0.1, nearest=near)
+        x = np.arange(-30.0, 30.1, 0.5)
+        assert np.allclose(near.sample(x, np.full(len(x), 2.0)), 2.75)  # the upper road's edge
+        assert np.allclose(near.sample(x, np.full(len(x), -2.0)), -0.25)
+        assert t.sample(x, np.full(len(x), 1.0)).max() < 0.0  # the lower road reaches under it
+
+
+def test_a_steep_road_stays_layer_0_ground_all_the_way(town, tmp_path):
+    """The Seeweg fault: on a steep road (19.5 % down and up again) single triangles lay LAYER0 above
+    the carved terrain, left the ground as *_elevated_* and showed strips of bare ground."""
+    path, n, px = tmp_path / "valley.tif", 400, 0.0001
+    dx = (np.arange(n) + 0.5 - n / 2) * px * 74_100.0  # town metres east
+    with rasterio.open(path, "w", driver="GTiff", width=n, height=n, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(LON0 - n / 2 * px, LAT0 + n / 2 * px, px, px), nodata=-9999.0) as ds:
+        ds.write(np.tile(300.0 + 0.195 * np.abs(dx), (n, 1)).astype(np.float32), 1)
+    build_town_region(town, str(path), tmp_path / "r", samples=257)
+    view = RegionView(tmp_path / "r")
+    assert len(view.triangles("roads_elevated_")) == 0

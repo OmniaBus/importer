@@ -563,19 +563,24 @@ def carve_under_bridges(terrain, bridges: list[tuple[np.ndarray, np.ndarray, flo
             h[rr[inside], cc[inside]] = np.minimum(sub, limit).astype(h.dtype)
 
 
-def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: float, shoulder: float = 4.0) -> np.ndarray:
+def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: float, shoulder: float = 4.0,
+          nearest=None) -> np.ndarray:
     """Reshape terrain so it meets each road surface.
 
     `roads`: (points (m, 2), surface heights (m,), half width). Inside the half width the
     ground is set just below the road (the lowest road where several reach a cell); across
     the shoulder it blends back to the original.
     Bridges must not be passed in (they span over the ground, see `carve_under_bridges`).
+    `nearest`: a second terrain on the same grid, shaped likewise except that a cell takes the road
+    it lies deepest in, at the point beside it. The lowest road within reach is up to
+    slope x (half width + FLAT_MARGIN) below a steep road's own surface, about a metre at 17 %.
     Returns the weight per cell (1 = set to the road, 0 = untouched), for later passes.
     """
     h = terrain.h
     orig = h.copy()
     target = np.full(h.shape, np.nan, dtype=np.float64)
     weight = np.zeros(h.shape, dtype=np.float64)
+    beside, outside = target.copy(), np.full(h.shape, np.inf)  # `nearest`: its road, m outside that road
     s = terrain.spacing
     for pts, ys, half in roads:
         # Flat zone a bit wider than the road: render LODs sample the ground every few
@@ -601,6 +606,13 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
             sel = (wgt > w0) | ((wgt > 0) & (wgt >= w0) & (ground < target[rr, cc]))
             weight[rr[sel], cc[sel]] = wgt[sel]
             target[rr[sel], cc[sel]] = ground
+            if nearest is not None:
+                out, best = d - half, outside[rr, cc]
+                sel = (wgt > 0) & ((out < best) | ((out == best) & (ground < beside[rr, cc])))
+                outside[rr[sel], cc[sel]] = out[sel]
+                beside[rr[sel], cc[sel]] = ground
     m = weight > 0
+    if nearest is not None:
+        nearest.h[m] = (nearest.h[m] * (1 - weight[m]) + beside[m] * weight[m]).astype(nearest.h.dtype)
     h[m] = (orig[m] * (1 - weight[m]) + target[m] * weight[m]).astype(h.dtype)
     return weight

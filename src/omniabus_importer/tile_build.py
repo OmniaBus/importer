@@ -2129,12 +2129,15 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             return res
 
         dem_h = t.terrain.h.copy() if t.id in grounded else None
-        road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT)
+        if dem_h is not None:
+            t.layer0_terrain = Terrain(dem_h.copy(), s, t.terrain.min_x, t.terrain.min_z)
+        road_weight = carve(t.terrain, moved([carve_lines[k] for k in near(carve_box)]), ROAD_LIFT,
+                            nearest=t.layer0_terrain)
         before_water = t.terrain.h.copy()
         if dem_h is not None:
             # Roads + the decks carve (a deck end at its abutment is no ground), not the water,
-            # rail and cutting carves (a road over a culvert stays ground).
-            t.layer0_terrain = Terrain(before_water.copy(), s, t.terrain.min_x, t.terrain.min_z)
+            # rail and cutting carves (a road over a culvert stays ground). Each road over its own
+            # ground: the lowest road in reach would put a steep one LAYER0 above the terrain.
             structures.carve(t.layer0_terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
             t.layer0_terrain.h = t.layer0_terrain.h.astype(np.float32)
         water.carve(t.terrain, t.to_w, t.from_w)
