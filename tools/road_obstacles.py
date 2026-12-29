@@ -61,8 +61,9 @@ def part(region: Path, key: str, name: str) -> bytes:
 
 
 def closed(poly, width: float):
-    half = width / 2
-    return shapely.buffer(shapely.buffer(poly, half, join_style="mitre"), -half, join_style="mitre")
+    gaps = gm.slits(poly, width)
+    # Overlapping both sides by a lattice step, so the union has no hairline left.
+    return shapely.union_all([poly, *shapely.buffer(gaps, gm.QUANT, join_style="mitre")]) if len(gaps) else poly
 
 
 def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) -> list[dict]:

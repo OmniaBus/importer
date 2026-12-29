@@ -184,15 +184,25 @@ class Soup:
         return out
 
 
+def slits(fp, width: float) -> np.ndarray:
+    """The gaps in `fp` narrower than `width`: what a closing (buffer out and in again) fills.
+    Computed at full precision: a union with `grid_size` leaves its grid on the geometry, and GEOS
+    then buffers on that grid too, which can lose a hole of any size (a courtyard of 2021 m2).
+    Only parts whose mean width is that of a slit count, whatever the closing does."""
+    half = width / 2
+    fp = shapely.set_precision(fp, 0)
+    closed = shapely.buffer(shapely.buffer(fp, half, join_style="mitre"), -half, join_style="mitre")
+    gaps = shapely.get_parts(shapely.difference(closed, fp))
+    return gaps[shapely.area(gaps) < 1.05 * width * shapely.length(gaps) / 2]
+
+
 def _close_slits(fp, grid_size: float = QUANT):
     """The decided footprint `fp` with its gaps narrower than SLIT filled (rounding, ribbons of one
     class meeting a few millimetres apart). A slit in a road would be a sliver of terrain pinned to
     the kerb or wall beside it, i.e. a wall across the lane (docs/ground.md). Only the gaps are
     added; the outline elsewhere stays within a lattice step. The tip of an island counts as a gap
     where it is narrower than SLIT for more than SLIT_LENGTH (from about 8 degrees down)."""
-    half = SLIT / 2
-    closed = shapely.buffer(shapely.buffer(fp, half, join_style="mitre"), -half, join_style="mitre")
-    gaps = shapely.get_parts(shapely.difference(closed, fp))
+    gaps = slits(fp, SLIT)
     # The closing also fills the tips of sharp concave corners: those are no slits.
     gaps = gaps[shapely.length(gaps) / 2 > SLIT_LENGTH]
     if not len(gaps):

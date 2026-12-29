@@ -915,6 +915,19 @@ def test_closing_keeps_real_gaps_and_the_outline():
     assert fp.symmetric_difference(slit.union(box(3.25, -40, 3.255, 40))).area < 1e-4  # a lattice step at its ends
 
 
+def test_closing_never_fills_a_courtyard():
+    """A block's sidewalk ring in Linz (14/8839/5674): with the 1 mm grid a union leaves on a
+    geometry, GEOS's closing drops this hole of 2021 m2 altogether, and the courtyard became sidewalk."""
+    yard = [(600.756, -577.965), (587.46, -628.726), (624.358, -638.666), (638.277, -588.141)]
+    ring = Polygon([(598.807, -577.465), (606.553, -577.465), (638.777, -586.204), (638.777, -593.855),
+                    (626.295, -639.166), (618.526, -639.166), (586.96, -630.663), (586.96, -622.734)], [yard])
+    ring = shapely.set_precision(ring, gm.QUANT)
+    assert gm._close_slits(ring).equals(ring)
+    assert not len(gm.slits(ring, gm.SLIT))
+    slit = Polygon([(586.9, -627.001), (586.9, -627.0), (587.95, -627.0)])  # a real one is still closed
+    assert gm._close_slits(ring - slit).symmetric_difference(ring).area < 0.1
+
+
 def test_build_leaves_no_hairline_face_in_a_road_whose_outline_still_has_one():
     """Snap rounding can open a slit after the outlines were closed: `build` absorbs it."""
     slit = Polygon([(-3.25, 0), (3.25, 0.002), (3.25, 0)])
