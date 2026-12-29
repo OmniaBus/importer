@@ -59,6 +59,11 @@ EPS_Y = 1e-3  # m, heights closer than this meet without a wall
 SIMPLIFY_DECIDED = 0.02  # m
 MAX_EDGE_DECIDED = 5.0  # m
 SIMPLIFY_AREA = 0.25  # m
+# Hairline gaps inside a decided footprint are rounding or ribbons that just miss each other,
+# never ground: narrower than SLIT and longer than SLIT_LENGTH they are closed.
+SLIT = 0.06  # m
+SLIT_LENGTH = 0.1  # m
+SLIT_BORDER = 0.9  # of its outline: a hairline face with this much on one decided class lies inside it
 BOUNDARY_TOL = 3.0  # mm: snap rounding moves points on the quad or a hole ring by up to ~1.4 mm
 
 
@@ -153,7 +158,12 @@ class Soup:
         self.tree = shapely.STRtree(self.polys)
 
     def footprint(self, grid_size: float = QUANT):
-        return shapely.union_all(self.polys, grid_size=grid_size) if len(self.polys) else Polygon()
+        """The union of the triangles on the `grid_size` lattice."""
+        if not len(self.polys):
+            return Polygon()
+        # Every triangle is rounded on its own first: the union of unrounded ones may round the
+        # two sides of a shared edge apart where another vertex lies on it, which leaves a slit.
+        return shapely.union_all(shapely.set_precision(self.polys, grid_size), grid_size=grid_size)
 
     def heights(self, pts: np.ndarray, nearest: bool = True) -> np.ndarray:
         """Topmost surface height at the (n, 2) points; a point just outside every triangle
@@ -172,6 +182,34 @@ class Soup:
             mi, mt = self.tree.query_nearest(geoms[miss], all_matches=True)
             np.maximum.at(out, miss[mi], _plane_at(self.tri[mt], pts[miss[mi]]))
         return out
+
+
+def slits(fp, width: float) -> np.ndarray:
+    """The gaps in `fp` narrower than `width`: what a closing (buffer out and in again) fills.
+    Computed at full precision: a union with `grid_size` leaves its grid on the geometry, and GEOS
+    then buffers on that grid too, which can lose a hole of any size (a courtyard of 2021 m2).
+    Only parts whose mean width is that of a slit count, whatever the closing does."""
+    half = width / 2
+    fp = shapely.set_precision(fp, 0)
+    closed = shapely.buffer(shapely.buffer(fp, half, join_style="mitre"), -half, join_style="mitre")
+    gaps = shapely.get_parts(shapely.difference(closed, fp))
+    gaps = gaps[shapely.area(gaps) > QUANT**2 / 4]  # not the zero-width noise along straight edges
+    return gaps[shapely.area(gaps) < 1.05 * width * shapely.length(gaps) / 2]
+
+
+def _close_slits(fp, grid_size: float = QUANT):
+    """The decided footprint `fp` with its gaps narrower than SLIT filled (rounding, ribbons of one
+    class that just miss each other). A slit in a road would be a sliver of terrain pinned to
+    the kerb or wall beside it, i.e. a wall across the lane (docs/ground.md). Only the gaps are
+    added; the outline elsewhere stays within a lattice step. An island sharper
+    than about 20 degrees can lose the end of its tip: 20 cm at 10 degrees, 1 m at 3."""
+    gaps = slits(fp, SLIT)
+    # The closing also fills the tips of sharp concave corners: those are no slits.
+    gaps = gaps[shapely.length(gaps) / 2 > SLIT_LENGTH]
+    if not len(gaps):
+        return fp
+    # A lattice step wider than the gap, so the union overlaps both its sides.
+    return shapely.union_all([fp, *shapely.buffer(gaps, grid_size, join_style="mitre")], grid_size=grid_size)
 
 
 def _plane_at(tri: np.ndarray, p: np.ndarray) -> np.ndarray:
@@ -300,7 +338,7 @@ def ranked_outlines(soups: dict[str, Soup], areas: list[tuple[str, Polygon]],
             ranked.append(("hole", shapely.union_all(holes, grid_size=QUANT) if holes else Polygon()))
         elif cls in DECIDED:
             if cls in soups:
-                fp = shapely.simplify(soups[cls].footprint(), SIMPLIFY_DECIDED)
+                fp = _close_slits(shapely.simplify(soups[cls].footprint(), SIMPLIFY_DECIDED))
                 ranked.append((cls, shapely.segmentize(fp, MAX_EDGE_DECIDED)))
         else:
             ranked += [(c, p) for c, p in simple if c == cls]
@@ -347,6 +385,7 @@ def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polyg
             if rank[p][0] < best[f]:
                 best[f] = rank[p][0]
                 cls_of[f] = rank[p][1]
+    _absorb_slits(faces, cls_of)
     # Merge the faces of one class within one chunk (outlines of lower-ranked areas inside a
     # road, for example, need not split it). Coverage union keeps every shared vertex.
     cx = np.floor(shapely.get_x(rep) / chunk).astype(np.int64)
@@ -360,6 +399,27 @@ def build(quad: np.ndarray, soups: dict[str, Soup], areas: list[tuple[str, Polyg
                 merged.append(p)
                 merged_cls.append(key[0])
     return _quantise(merged, np.array(merged_cls, np.int64), soups, boundary)
+
+
+def _absorb_slits(faces: np.ndarray, cls_of: np.ndarray) -> None:
+    """Give hairline faces (SLIT, SLIT_LENGTH) that lie inside a road, sidewalk or path its class
+    (`cls_of`, in place). The outlines have their slits closed, but every later snap-rounding
+    (that closing's own, the noding) can open one again; the faces here are final, so none is left."""
+    decided = np.isin(cls_of, [CLASSES.index(c) for c in DECIDED])
+    half = shapely.length(faces) / 2
+    thin = np.nonzero((half > SLIT_LENGTH) & (shapely.area(faces) < SLIT * half))[0]
+    if not len(thin) or not decided.any():
+        return
+    ti, fi = shapely.STRtree(faces).query(faces[thin], predicate="touches")
+    # The slits of one road may lie side by side: only the faces that are no slits decide.
+    use = decided[fi] & ~np.isin(fi, thin) & (cls_of[thin[ti]] != cls_of[fi])
+    ti, fi = ti[use], fi[use]
+    shared = shapely.length(shapely.intersection(shapely.boundary(faces[thin[ti]]), shapely.boundary(faces[fi])))
+    border = np.zeros((len(thin), len(CLASSES)))
+    np.add.at(border, (ti, cls_of[fi]), shared)
+    best = border.argmax(axis=1)
+    inside = border.max(axis=1) > SLIT_BORDER * 2 * half[thin]
+    cls_of[thin[inside]] = best[inside]
 
 
 def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileBoundary | None = None) -> GroundPart:
