@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import Point, Polygon, box
 
 from omniabus_importer import ground_mesh as gm
@@ -860,3 +861,61 @@ def test_a_spur_left_by_the_tile_edge_fit_in_a_terrain_face_is_dropped():
     part = gm.build(quad, {}, [("paved", sliver), ("gravel", patch)], [], boundary=b)
     assert b.stats.get("spurs") == 1
     assert gm.check_faces(part) == []
+
+
+def _turned(v, deg, at=(262.0, -120.0)):
+    """Ribbon vertices turned about the origin and moved: coordinates off the millimetre lattice."""
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    return np.column_stack([v[:, 0] * c - v[:, 2] * s + at[0], v[:, 1], v[:, 0] * s + v[:, 2] * c + at[1]])
+
+
+def _slits(poly, width=0.01):
+    """The parts of `poly`'s closing it lacks that are longer than 0.3 m: hairline slits."""
+    closed = poly.buffer(width, join_style="mitre").buffer(-width, join_style="mitre")
+    return [q for q in getattr(closed.difference(poly), "geoms", [closed.difference(poly)]) if q.length / 2 > 0.3]
+
+
+@pytest.mark.parametrize("deg", [0, 7, 34.6, 55.3, 81])
+def test_a_ribbon_footprint_has_no_slits(deg):
+    v, f = strip(-3.25, 3.25, -40, 40, 0.1, n=43)
+    fp = gm.Soup(_turned(v, deg), f).footprint()
+    assert not _slits(fp)
+    assert fp.geom_type == "Polygon" and not fp.interiors
+    assert fp.area == pytest.approx(6.5 * 80, abs=0.1)
+
+
+def test_a_slit_between_two_ribbons_of_a_road_is_closed():
+    """Two ribbons of one class whose ends meet off by a few millimetres: no hairline of terrain
+    (pinned to the wall top beside the road) may stay between them."""
+    a, f = strip(-3.25, 3.25, -40, 0, 0.1)
+    b, g = strip(-3.25, 3.25, 0.004, 40, 0.1)
+    wall, h = strip(3.25, 5.25, -40, 40, 1.1)
+    soups = {"road": gm.Soup(np.vstack([a, b]), np.vstack([f, g + len(a)])), "path": gm.Soup(wall, h)}
+    part = gm.build(QUAD, soups, [], [], chunk=1000.0)
+    road = shapely.union_all([part.polygon(q) for q in part.faces if gm.CLASSES[q.cls] == "road"])  # chunks
+    assert road.geom_type == "Polygon" and not _slits(road)
+    m = gm.mesh(part, plane, AXIS, AXIS)
+    inside = [t for t, c in zip(m.tris, m.cls) if c == gm.WALL and (np.abs(m.verts[t][:, 0]) < 3.0).any()
+              and (np.abs(m.verts[t][:, 2]) < 39).all()]
+    assert not inside
+
+
+def test_closing_keeps_real_gaps_and_the_outline():
+    """A median of 20 cm between two carriageways stays; the closing moves no outline vertex."""
+    a, f = strip(-3.25, 0.0, -40, 40, 0.1)
+    b, g = strip(0.2, 3.25, -40, 40, 0.1)
+    fp = gm.Soup(np.vstack([a, b]), np.vstack([f, g + len(a)])).footprint()
+    assert fp.geom_type == "MultiPolygon" and len(fp.geoms) == 2
+    assert fp.area == pytest.approx((3.25 + 3.05) * 80, abs=1e-6)
+
+
+def test_a_hairline_face_inside_a_road_takes_its_class_and_a_kerb_sliver_does_not():
+    road, terrain = gm.CLASSES.index("road"), gm.CLASSES.index("ground")
+    slit = Polygon([(0, 0), (3, 0.001), (3, 0)])
+    # The road all around the slit, and a hairline of ground along the outside of its edge.
+    around = box(-2, -2, 5, 2) - slit
+    kerb = box(-2, 2, 5, 2.005)
+    faces = np.array([around, slit, kerb, box(-2, 2.005, 5, 9)], dtype=object)
+    cls = np.array([road, terrain, terrain, terrain])
+    gm._absorb_slits(faces, cls)
+    assert cls.tolist() == [road, road, terrain, terrain]
