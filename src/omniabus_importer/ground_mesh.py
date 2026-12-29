@@ -389,7 +389,8 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileB
             rings_xy.append((int(c), rs))
     if boundary is not None:
         rings_xy = _drop_spikes(rings_xy, boundary)
-    rings_xy = _untwist(rings_xy, boundary.stats if boundary is not None else None)
+    rings_xy = _untwist(rings_xy, boundary.stats if boundary is not None else None,
+                        None if boundary is None else {tuple(v) for v in boundary.ring.tolist()})
     allq = np.vstack([q for _, rs in rings_xy for q in rs]) if rings_xy else np.zeros((0, 2), np.int64)
     xz, inverse = np.unique(allq, axis=0, return_inverse=True)
     inverse = inverse.ravel()
@@ -546,68 +547,97 @@ def _needs_check(rings: list[np.ndarray]) -> bool:
     return any(lr[i].intersects(lr[j]) for i in range(len(lr)) for j in range(i + 1, len(lr)))
 
 
-def _untwist(rings_xy: list, stats: dict | None = None) -> list:
+def _drop_spurs(q: np.ndarray) -> np.ndarray:
+    """Ring `q` without spurs a, b, a (out to b and back along the same edge): an edge twice in one
+    terrain face makes the game's mesher add its heightfield split points twice (it fails)."""
+    q = [tuple(v) for v in q.tolist()]
+    changed = True
+    while changed and len(q) >= 3:
+        changed = False
+        for j in range(len(q)):
+            if q[j - 1] == q[(j + 1) % len(q)]:
+                del q[j]  # the tip, then the repeated base
+                del q[j % len(q)]
+                changed = True
+                break
+    return np.array(q, np.int64).reshape(-1, 2)
+
+
+def _untwist(rings_xy: list, stats: dict | None = None, boundary: set | None = None) -> list:
     """Repair faces whose edges cross or touch where a vertex lies on, or a few millimetres on the
     wrong side of, an edge (a needle a fraction of a millimetre wide between two nearly collinear
     outlines, folded over itself once the snap rounding or the fit onto the tile edge moved its
     tip; a vertex of one ring on an edge of another): the vertex is put into that edge, in every
     ring that has the edge, so the faces on both sides keep sharing it (no edge with one face
-    only, which the game's chunk outlines would trip over). Within SNAP_EDGE; a crossing farther
-    off is left for check_faces to report. Rings are oriented again afterwards (outer ring
-    positive, holes negative) and rings left without area dropped. The game's mesher rejects a
-    face with crossing or touching edges, and a ring with the wrong orientation, and with it the
-    tile's whole ground part."""
+    only, which the game's chunk outlines would trip over); a spur that leaves (out and back
+    along one edge) is dropped, and every face changed is looked at again. Within SNAP_EDGE, and
+    never into an edge between two points of the tile edge decided with the neighbour
+    (`boundary`, (x, z) mm tuples: the neighbour has no vertex there; `untwist_skipped`); what is
+    left is for check_faces to report. Rings are oriented again afterwards (outer ring positive,
+    holes negative) and rings left without area dropped. The game's mesher rejects a face with
+    crossing or touching edges, and a ring with the wrong orientation, and with it the tile's
+    whole ground part."""
     faces = [[np.asarray(q, np.int64) for q in rs] for _, rs in rings_xy]
     todo = [fi for fi, rs in enumerate(faces) if _needs_check(rs)]
     if not todo:
         return rings_xy
-    where: dict[tuple, list[tuple[int, int]]] = {}  # undirected edge -> (face, ring) that have it
+    where: dict[tuple, set[tuple[int, int]]] = {}  # undirected edge -> (face, ring) that have it
 
     def index(fi, ri):
         q = faces[fi][ri]
         for p, n in zip(q.tolist(), np.roll(q, -1, axis=0).tolist()):
-            where.setdefault((min(tuple(p), tuple(n)), max(tuple(p), tuple(n))), []).append((fi, ri))
+            where.setdefault((min(tuple(p), tuple(n)), max(tuple(p), tuple(n))), set()).add((fi, ri))
     for fi, rs in enumerate(faces):
         for ri in range(len(rs)):
             index(fi, ri)
     changed = set()
-    for fi in todo:
-        for _ in range(4 * sum(len(q) for q in faces[fi])):
-            pair = _face_bad_pair(faces[fi])
-            if pair is None:
-                break
-            a, b = _face_edges(faces[fi])
-            best = None
-            for e, o in (pair, pair[::-1]):  # a vertex of edge o onto edge e
-                seg = shapely.LineString([a[e], b[e]])
-                for p in (a[o], b[o]):
-                    if np.array_equal(p, a[e]) or np.array_equal(p, b[e]):
-                        continue
-                    d = seg.distance(shapely.Point(p))
-                    if best is None or d < best[0]:
-                        best = (d, a[e], b[e], p)
-            if best is None or best[0] > SNAP_EDGE:
-                break
-            _, ea, eb, p = best
-            key = (min(tuple(ea.tolist()), tuple(eb.tolist())), max(tuple(ea.tolist()), tuple(eb.tolist())))
-            for gi, ri in sorted(set(where.pop(key, []))):  # into the edge (either way round) wherever it is
-                r = faces[gi][ri]
-                nxt = np.roll(r, -1, axis=0)
-                hits = np.nonzero((np.all(r == ea, axis=1) & np.all(nxt == eb, axis=1)) |
-                                  (np.all(r == eb, axis=1) & np.all(nxt == ea, axis=1)))[0]
-                for j in sorted(hits.tolist(), reverse=True):
-                    r = np.insert(r, j + 1, p, axis=0)
-                faces[gi][ri] = r
-                index(gi, ri)
-                changed.add(gi)
-            if stats is not None:
-                stats["untwisted"] = stats.get("untwisted", 0) + 1
+    queue = list(todo)
+    budget = 4 * sum(len(q) for fi in todo for q in faces[fi]) + 100  # insertions in all (each adds a vertex)
+    while queue and budget > 0:
+        fi = queue.pop(0)
+        pair = _face_bad_pair(faces[fi])
+        if pair is None:
+            continue
+        a, b = _face_edges(faces[fi])
+        best, skipped = None, False
+        for e, o in (pair, pair[::-1]):  # a vertex of edge o onto edge e
+            if boundary is not None and tuple(a[e].tolist()) in boundary and tuple(b[e].tolist()) in boundary:
+                skipped = True
+                continue
+            seg = shapely.LineString([a[e], b[e]])
+            for p in (a[o], b[o]):
+                if np.array_equal(p, a[e]) or np.array_equal(p, b[e]):
+                    continue
+                d = seg.distance(shapely.Point(p))
+                if best is None or d < best[0]:
+                    best = (d, a[e], b[e], p)
+        if best is None or best[0] > SNAP_EDGE:
+            if stats is not None and skipped:
+                stats["untwist_skipped"] = stats.get("untwist_skipped", 0) + 1
+            continue
+        budget -= 1
+        _, ea, eb, p = best
+        key = (min(tuple(ea.tolist()), tuple(eb.tolist())), max(tuple(ea.tolist()), tuple(eb.tolist())))
+        for gi, ri in sorted(where.pop(key, set())):  # into the edge (either way round) wherever it is
+            r = faces[gi][ri]
+            nxt = np.roll(r, -1, axis=0)
+            hits = np.nonzero((np.all(r == ea, axis=1) & np.all(nxt == eb, axis=1)) |
+                              (np.all(r == eb, axis=1) & np.all(nxt == ea, axis=1)))[0]
+            for j in sorted(hits.tolist(), reverse=True):
+                r = np.insert(r, j + 1, p, axis=0)
+            faces[gi][ri] = _drop_spurs(r)
+            index(gi, ri)
+            changed.add(gi)
+            if gi not in queue:
+                queue.append(gi)  # the insertion may fold that face, too
+        if stats is not None:
+            stats["untwisted"] = stats.get("untwisted", 0) + 1
     out = []
     for fi, ((c, _), rs) in enumerate(zip(rings_xy, faces)):
         if fi in changed:
             kept = []
             for k, q in enumerate(rs):
-                area = _ring_area(q)
+                area = _ring_area(q) if len(q) >= 3 else 0
                 if area == 0:
                     if k == 0:
                         break  # no area left: the face goes
@@ -624,7 +654,8 @@ def check_faces(part: GroundPart, chunk: float = CHUNK) -> list[tuple[int, str, 
     """Faces the game cannot take: a ring with the wrong orientation or no area (its decoder refuses
     the part), or, for its constrained Delaunay triangulation without tolerance, two edges of the
     face's rings or of the outline of the face's chunk (what the coarse LOD meshes: edges with no
-    other face of the chunk beside them) that cross, overlap or touch in a T (_bad_pair).
+    other face of the chunk beside them) that cross, overlap or touch in a T (_bad_pair), or an edge
+    twice in one terrain face with no decided face beside it (a spur: split twice at the grid lines).
     (face index, class, [x, z] mm where) per face; empty for a part the game takes whole."""
     xz = part.xz
     bad: dict[int, tuple[int, str, list[int]]] = {}
@@ -661,6 +692,17 @@ def check_faces(part: GroundPart, chunk: float = CHUNK) -> list[tuple[int, str, 
                 bad.setdefault(fi, (fi, CLASSES[f.cls], [int(v) for v in q[0]]))
         if _needs_check(rings):
             crossings(edges)
+    # An edge twice in one terrain face (a spur out and back): the game splits it at the
+    # heightfield grid lines once per use, unless a decided face shares it, and fails on the
+    # duplicate points.
+    decided = {CLASSES.index(n) for n in DECIDED}
+    hole_cls = CLASSES.index("hole")
+    for (a, b), fs in uses.items():
+        if any(part.faces[g].cls in decided for g in fs):
+            continue
+        for fi in set(fs):
+            if fs.count(fi) > 1 and part.faces[fi].cls != hole_cls:
+                bad.setdefault(fi, (fi, CLASSES[part.faces[fi].cls], [int(v) for v in xz[a]]))
     # The chunk outlines: edges of a chunk's faces with no face of the same chunk on the other
     # side (the tile edge, holes, chunk lines; and an edge one face lost, which must not cross).
     hole = CLASSES.index("hole")
