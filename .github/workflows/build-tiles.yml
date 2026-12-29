@@ -6,7 +6,9 @@
 #   sources   no secrets. Downloads every distinct OSM extract once (md5 as planned) and the
 #             geoids (sha256-pinned); records sha256 + snapshot of each extract.
 #   build     no secrets. Matrix over the chunks: cut, DEM window, `omniabus-import build-tiles`.
-#             Artifact tiles-<chunk> = region dir + cut extract + chunk.json.
+#             Artifact tiles-<chunk> = region dir + cut extract + chunk.json. The DEM window and
+#             the geoids come from the DEM mirror (ci/dem-mirror.json, docs/dem-mirror.md) where
+#             it holds them, else from their sources; pull requests never read data.bev.gv.at.
 #   simulate  no secrets. The publish steps (ci/world_stage.py, tools/cdn) into a LOCAL rclone
 #             remote as a first publish, then ci/verify_world.py walks head -> index -> parts.
 #   publish   environment `publish`, concurrency cdn-publish-omniabus-cdn (one writer of
@@ -61,6 +63,7 @@ on:
       - ci/plan_build.py
       - ci/sources_build.py
       - ci/build_chunk.py
+      - ci/dem-mirror.json
       - ci/world_stage.py
       - ci/verify_world.py
       - tools/cdn/upload.sh
@@ -68,6 +71,8 @@ on:
       - src/omniabus_importer/world_index.py
       - src/omniabus_importer/world_publish.py
       - src/omniabus_importer/build_plan.py
+      - src/omniabus_importer/dem_mirror.py
+      - src/omniabus_importer/dem_window.py
 
 permissions:
   contents: read
@@ -204,9 +209,12 @@ jobs:
       - name: Build chunk ${{ matrix.chunk }} (${{ matrix.count }} tiles, area ${{ matrix.area }})
         env:
           CHUNK: ${{ matrix.chunk }}
+          EVENT: ${{ github.event_name }}
         run: |
+          set --
+          [ "$EVENT" != pull_request ] || set -- --pull-request
           python ci/build_chunk.py --plan plan/plan.json --sources sources --chunk "$CHUNK" --out "region/$CHUNK" \
-            --work "$RUNNER_TEMP/work"
+            --work "$RUNNER_TEMP/work" "$@"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: tiles-${{ matrix.chunk }}

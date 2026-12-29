@@ -186,6 +186,13 @@ Since ADR 0019 the game reads one global tile index, the line catalogue and the 
 `retire-tiles.yml` publish it; formats, rules, rollout and the developer source are in
 [docs/world-index.md](docs/world-index.md).
 
+## DEM mirror
+
+Builds read the BEV terrain from our own CDN first (`mirror/`, immutable, sha256-checked
+against the committed manifest `ci/dem-mirror.json`; byte-identical to reading BEV) and fall
+back to `data.bev.gv.at`; pull-request dry runs never read BEV. Seeded by the manual workflow
+`seed-dem-mirror.yml`; design, sizes and steps in [docs/dem-mirror.md](docs/dem-mirror.md).
+
 ## World releases (CDN, ADR 0016/0017) — frozen
 
 The release-2 chain below stays live, unchanged, until the game's ADR 0019 data layer is

@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import rasterio
@@ -22,6 +23,9 @@ from rasterio.warp import transform_bounds
 
 from . import __version__
 from .grid import TileId
+
+if TYPE_CHECKING:
+    from .dem_mirror import DemMirror
 
 Progress = Callable[[str], None]
 
@@ -52,20 +56,55 @@ def _gdal_env() -> dict:
     return env
 
 
+def snapped_bounds(crs, transform, res, tiles: Sequence[TileId],
+                   margin_m: float = DEFAULT_MARGIN_M) -> tuple[float, float, float, float]:
+    """(left, bottom, right, top) in `crs` of the window `cut_dem_window` reads for `tiles`:
+    their geodetic bounds (densified), plus `margin_m`, snapped outwards to the pixel grid given
+    by `transform` and `res`. The DEM mirror (dem_mirror.py) computes its blocks with this too."""
+    if not margin_m >= 0.0:
+        raise DemWindowError("margin must be >= 0")
+    west, south, east, north = tiles_bounds(tiles)
+    # Densified: tile edges are not straight lines in a projected CRS.
+    left, bottom, right, top = transform_bounds("EPSG:4326", crs, west, south, east, north, densify_pts=64)
+    if crs.is_geographic:
+        # ~111 km per degree of latitude; longitude degrees shrink towards the poles.
+        m_lat = margin_m / 111_000.0
+        m_lon = m_lat / max(math.cos(math.radians(max(abs(south), abs(north)))), 0.01)
+        left, bottom, right, top = left - m_lon, bottom - m_lat, right + m_lon, top + m_lat
+    else:
+        left, bottom, right, top = left - margin_m, bottom - margin_m, right + margin_m, top + margin_m
+    # Snap outwards to the pixel grid (no resampling: merge aligns to it).
+    t = transform
+    rx, ry = res
+    left = t.c + math.floor((left - t.c) / rx) * rx
+    right = t.c + math.ceil((right - t.c) / rx) * rx
+    top = t.f - math.floor((t.f - top) / ry) * ry
+    bottom = t.f - math.ceil((t.f - bottom) / ry) * ry
+    return left, bottom, right, top
+
+
 def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
-                   margin_m: float = DEFAULT_MARGIN_M, progress: Progress | None = None) -> dict:
+                   margin_m: float = DEFAULT_MARGIN_M, progress: Progress | None = None,
+                   mirror: "DemMirror | None" = None, fallback: bool = True) -> dict:
     """Write the part of `sources` that covers `tiles` (+ `margin_m`) to the GeoTIFF `out`.
 
     The window is snapped outwards to the pixel grid of the first source. Raises DemWindowError
     if the sources differ in CRS or resolution, or none of them overlaps the window. Cells no
-    source covers stay nodata (`build-region` checks coverage itself). Returns a summary."""
+    source covers stay nodata (`build-region` checks coverage itself). Returns a summary.
+
+    With a `mirror` (dem_mirror.DemMirror), a source the mirror holds the whole window of is read
+    from the mirror's verified blocks instead (the same pixels: the result is byte-identical);
+    the others are read from where they are, or — without `fallback` — raise DemMirrorMiss."""
     if not sources:
         raise DemWindowError("no DEM sources")
     if not margin_m >= 0.0:
         raise DemWindowError("margin must be >= 0")
-    west, south, east, north = tiles_bounds(tiles)
+    tiles_bounds(tiles)
+    used = list(sources)
+    if mirror is not None:
+        used = mirror.window_sources(sources, tiles, margin_m, fallback=fallback)
     with rasterio.Env(**_gdal_env()):
-        datasets = [rasterio.open(s) for s in sources]
+        datasets = [rasterio.open(s) for s in used]
         try:
             first = datasets[0]
             if first.crs is None:
@@ -83,23 +122,7 @@ def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
                 off_y = (t.f - first.transform.f) / first.res[1]
                 if abs(off_x - round(off_x)) > 1e-6 or abs(off_y - round(off_y)) > 1e-6:
                     raise DemWindowError(f"{s} is not on the pixel grid of {sources[0]}")
-            # Densified: tile edges are not straight lines in a projected CRS.
-            left, bottom, right, top = transform_bounds("EPSG:4326", first.crs, west, south, east, north,
-                                                        densify_pts=64)
-            if first.crs.is_geographic:
-                # ~111 km per degree of latitude; longitude degrees shrink towards the poles.
-                m_lat = margin_m / 111_000.0
-                m_lon = m_lat / max(math.cos(math.radians(max(abs(south), abs(north)))), 0.01)
-                left, bottom, right, top = left - m_lon, bottom - m_lat, right + m_lon, top + m_lat
-            else:
-                left, bottom, right, top = left - margin_m, bottom - margin_m, right + margin_m, top + margin_m
-            # Snap outwards to the first source's pixel grid (no resampling: merge aligns to it).
-            t = first.transform
-            rx, ry = first.res
-            left = t.c + math.floor((left - t.c) / rx) * rx
-            right = t.c + math.ceil((right - t.c) / rx) * rx
-            top = t.f - math.floor((t.f - top) / ry) * ry
-            bottom = t.f - math.ceil((t.f - bottom) / ry) * ry
+            left, bottom, right, top = snapped_bounds(first.crs, first.transform, first.res, tiles, margin_m)
             if not any(ds.bounds.left < right and ds.bounds.right > left and ds.bounds.bottom < top
                        and ds.bounds.top > bottom for ds in datasets):
                 raise DemWindowError("no DEM source overlaps the region")
@@ -123,4 +146,5 @@ def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
     valid = ~np.isnan(data[0]) if math.isnan(nodata) else data[0] != nodata
     covered = float(valid.mean()) if data.size else 0.0
     return {"width": profile["width"], "height": profile["height"], "crs": first.crs.to_string(),
-            "bounds": (left, bottom, right, top), "covered_fraction": covered}
+            "bounds": (left, bottom, right, top), "covered_fraction": covered,
+            "mirrored": sum(1 for s, u in zip(sources, used) if s != u)}

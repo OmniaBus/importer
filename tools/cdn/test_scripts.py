@@ -150,7 +150,8 @@ class ScriptTests(unittest.TestCase):
 
     def test_content_upload_takes_the_index_prefixes(self):
         src = self.tmp / "idx"
-        for key in ("index/1/x.json", "catalogue/0/x.json", "overview/1/6/1/1/x.webp", "attribution/x.json"):
+        for key in ("index/1/x.json", "catalogue/0/x.json", "overview/1/6/1/1/x.webp", "attribution/x.json",
+                    "mirror/dem/1/x.tif"):
             (src / key).parent.mkdir(parents=True, exist_ok=True)
             (src / key).write_text(key)
         r = self.sh(HERE / "upload.sh", "--apply", "content", src, self.remote)

@@ -476,6 +476,15 @@ class GcTests(unittest.TestCase):
         self.assertEqual(plan, ["heads/1/h_old.json", "releases/1/r1.json",
                                 "releases/1/r1.objects", "tiles/1/14/1/1/t1.terrain.zst"])
 
+    def test_dem_mirror_is_never_garbage(self):
+        # mirror/ (the importer's DEM mirror, docs/dem-mirror.md) is named by no head; builds
+        # find it through a committed manifest, so the collector must never touch it.
+        self.assertFalse(any(p.startswith("mirror") for p in oc.GC_PREFIXES))
+        paths = ["mirror/dem/1/" + "a" * 64 + ".tif", "mirror/files/1/" + "b" * 64 + ".tif",
+                 "tiles/1/14/1/1/t1.terrain.zst"]
+        plan = oc.gc_plan(self.listing(paths), self.heads, self.objects, NOW, 90, 7, max_fraction=1)
+        self.assertEqual(plan, ["tiles/1/14/1/1/t1.terrain.zst"])
+
     def test_retention_counts_from_supersession(self):
         # Phase 1 has no daily re-sign: a release first published 200 days ago and superseded
         # yesterday must stay for the retention period, not vanish at once.

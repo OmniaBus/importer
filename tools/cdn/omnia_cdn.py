@@ -47,7 +47,8 @@ ROLES = ("world", "mod-index", "staging")
 SIG_VERSION = "0.1"
 MAX_CERT_DAYS = 366
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-# Prefixes the garbage collector may delete from. latest/ and keys/ are never touched.
+# Prefixes the garbage collector may delete from. latest/, keys/ and mirror/ (the importer's DEM
+# mirror, named by no head: docs/dem-mirror.md in OmniaBus/importer) are never touched.
 GC_PREFIXES = ("tiles/", "manifests/", "releases/", "heads/", "packs/", "assets/", "sources/", "index/",
                "catalogue/", "overview/", "attribution/")
 WORLD_HEAD = "omniabus-world-head"  # ADR 0019 index-1 heads
