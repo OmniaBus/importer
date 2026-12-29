@@ -101,8 +101,9 @@ def _passes(track: Track, t: np.ndarray) -> np.ndarray:
 
 def side_of(track: Track, s: float, platform: LatLon) -> str:
     """"right" or "left": the side of the travel direction at distance `s` on which `platform` lies."""
-    first = max(int(np.searchsorted(track.cum, s - SIDE_REACH, side="right")) - 1, 0)
-    last = max(int(np.searchsorted(track.cum, s + SIDE_REACH, side="left")), first + 1)
+    n = len(track.seg)
+    first = min(max(int(np.searchsorted(track.cum, s - SIDE_REACH, side="right")) - 1, 0), n - 1)
+    last = min(max(int(np.searchsorted(track.cum, s + SIDE_REACH, side="left")), first + 1), n)
     a, ab = track.local(np.array([platform], float), first, last)
     d = np.where(track.seg[first:last] > 0.0, _nearest(a, ab)[1][0], np.inf)
     # A street driven both ways has two segments beside the platform: the one the stop lies on counts.

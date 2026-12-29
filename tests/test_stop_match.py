@@ -118,3 +118,11 @@ def test_many_stops_are_projected_in_blocks(monkeypatch):
     whole = match_stops(Track([line]), stops, [None] * 80)
     monkeypatch.setattr("omniabus_importer.stop_match.BLOCK", 200)
     assert match_stops(Track([line]), stops, [None] * 80) == whole
+
+
+@pytest.mark.parametrize("points", [[(0, 0), (300, 0)], [(20 * i, 0) for i in range(16)], [(0, 0), (299, 0), (300, 0)]])
+def test_side_at_the_ends_of_the_route(points):
+    t = Track([ll(*points)])
+    for s in (0.0, 5.0, t.length - 5.0, t.length):
+        x = 300 * s / t.length
+        assert side_of(t, s, ll((x, -5))[0]) == "right" and side_of(t, s, ll((x, 5))[0]) == "left"
