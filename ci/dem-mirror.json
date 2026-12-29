@@ -1,7 +1,2361 @@
 {
  "base_url": "https://cdn.omniabus.org/",
- "files": {},
+ "files": {
+  "https://cdn.proj.org/at_bev_GEOID_GRS80_Oesterreich.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, Geoid Österreich (via PROJ-data), CC BY 4.0",
+   "key": "mirror/files/1/68682d850399d8d21a606a1b56b9d7372c06aa71c0de55379a48dff57f810377.tif",
+   "licence": "CC BY 4.0",
+   "sha256": "68682d850399d8d21a606a1b56b9d7372c06aa71c0de55379a48dff57f810377",
+   "size": 29948
+  }
+ },
  "format": "omniabus-dem-mirror",
  "format_version": 1,
- "sources": {}
+ "sources": {
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2550000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "b9f28ac7fd6055bf36bf85f6905fe70cb902e6b0686a0ab1eef63a732d6ec91a",
+     "size": 103680
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2600000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4300000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "43b8fa577f0bbf1265ee1031e9669bd9fe8ffdf0e605aa5dd1a51e2cb9027d13",
+     "size": 725742
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4299999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4350000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "5bf1d80d4b0d086597ac4dbdd5180eb902e6b35a97c54d1be654849df0b9a4e7",
+     "size": 1734008
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4349999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4400000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "a1e08cbf73982011938f6429c63283da3f90ce41180515f2c7fa61353172596f",
+     "size": 275186
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4399999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4450000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "3e3a835f1364a7930adc77bfc899f438f97d0748b80182553cc76481daa42819",
+     "size": 396918
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4449999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4500000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "73ae8a6b035d48e0b86cfa5cc9ed01b3c17261cc8e9562c2a1a6394d55b1ba03",
+     "size": 3739972
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4499999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4550000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "d6ba5e3db6c110fca7ce33738c9908cffeef6005f5d9af75cf2f569aeeac5d6a",
+     "size": 4594628
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4549999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "c57b9da12ef3ed90b54d517bdb1d87a8ac6c1ffa35167b8eb68d31879b45388e",
+     "size": 5323506
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "2933d2f76a9df27df9404d1c604b869bc6ffbd9414c02b4376c4838ed436f8d2",
+     "size": 5261910
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "ed71ba5759bafabdaa7a50f7793083464a56776baf2c1387938f581c66973997",
+     "size": 2656250
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2600000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "942a56517d201a92c3fbbe69d961eaa3f736bb0727c83a0107276d6cd109cb17",
+     "size": 890578
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2650000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4250000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "9556945bcbc9ec34bda57a289961e149b9172c2dccdf06c05484d6e50a2e9cab",
+     "size": 1007668
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4249999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4300000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "ec9c14f4b96b775bb8466635702b78fd8223f4aa71ab72b0096b710bca6e6693",
+     "size": 5367082
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4299999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4350000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "f5b6c0ca9523917f37bd0cea5e2c2cd5f82ca2275c5de2972a0ad1a5a1be26aa",
+     "size": 5979184
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4349999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4400000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "6eac0028c30657537f04372bb859b2432e57168cbfe550032e3eaecd37a65e36",
+     "size": 5654540
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4399999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4450000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "af91499ca3234360c6a3eedd1c0c56ebc8cfd436aa3b7812837b52f3cafe6a60",
+     "size": 5234028
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4449999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4500000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "cb7cb1e7e8cf7c92cf355378de3751b9ba0fe1a89d1f951ec97b44d016e8d91d",
+     "size": 5988366
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4499999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4550000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "15fd40fed5f7944112e1000d04e578a600822fed7cb173fa548615a916e0cf08",
+     "size": 6027576
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4549999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "33d2508e06812862022ac4aa7fc7970e00cff5e3fd013f550371ec8cbfdcb8c8",
+     "size": 5944956
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "c62bd18fbc824bfb8c6ba50a1e1ed044fa9dee6183d13f4278d299c1b8be3290",
+     "size": 5959958
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "658fdcd82cf656e7fc3c9e5a4896b527b6e79aae5a7e5ae182a42f1470294266",
+     "size": 6130820
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "1e146bc65eeadc9a6b10e2532405d6929875356a8f5dabea6e1f32e2df215692",
+     "size": 5467844
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4800000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "28ad325b1f2ce6b9a186839ee8d392f6b68f7248c74fac72d0bfb5c0255a5b9a",
+     "size": 809106
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4799999.5,
+    0.0,
+    -1.0,
+    2700000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4250000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "3b8bcfdefa3a9a9827a4802fe2882d82edddc42e2b05f7dfb9633d0cbe639e86",
+     "size": 241692
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4249999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4300000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "e69753b74f0b4d590fd3d715e3ecb76c7944704b9bb884918a265653d517851e",
+     "size": 961884
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4299999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4350000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "7f6d1371e3359ad3d46e0fffc309488ea6d9c8af52dfe6d220a621b9ff809431",
+     "size": 1360972
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4349999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4400000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "7b3fc9ecb750c6ed14b7f210b8a716c842b25954ccd4d37f41090dd578dafff9",
+     "size": 1087580
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4399999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4450000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "75ac63bdbbfaf2e83984f3e89ee1c86d61c3b49986f6d429c3befd8533081ec0",
+     "size": 3309368
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4449999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4500000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "87847cc5fb01eb98f5ad246ef157d33641df714e37f580ff8bff68f679503b8a",
+     "size": 3387030
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4499999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4550000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "f56823397da1003f7435a1c93a0380517a93d5f2df008d1fbf7984028a924e66",
+     "size": 6053958
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4549999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "bb5c533414bc88c7d3ba58152b0b2884c979931de86dc92cd9f65e8805a8a179",
+     "size": 6091220
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "2dca54f80536f6d795753c57e07f3587d8ec153f8326031d3b1eef1790979087",
+     "size": 6177060
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "d7418d2b3165245065621675449ab56008706bd177859c8ab0386a12cc52984f",
+     "size": 6169414
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "0792902da6ffc848112d0eea8ede8e17f0fb016d250d2cd9dd43c17732bebf33",
+     "size": 6068958
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2700000E4800000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "0d900258a03c099c1d1e0e3f3a78d8fb4abbfa13424865db846470c5f04cfc04",
+     "size": 1919638
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4799999.5,
+    0.0,
+    -1.0,
+    2750000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4500000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "610be08edc85eaf22dde64dbadb977519abbbb62b5a3081476e0c41f3b6731ba",
+     "size": 1663360
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4499999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4550000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "cedfbd543220cc3c7f353adde4b0773c0413bdbf0445808f9e7b96bae9cd1e6d",
+     "size": 5834002
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4549999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {
+    "10/0": {
+     "sha256": "50f685115b0cc4557f45927ada170684839feb2f6414ba209307d541745a1baf",
+     "size": 10111683
+    },
+    "10/1": {
+     "sha256": "4c04b9489946de931dba2e2973089a4a066ad15c44adafc8ef8111248d1bb51d",
+     "size": 10246488
+    },
+    "11/0": {
+     "sha256": "99138b1f3d4d60aedaaa90b207cfa757e18cd4e56001c1bf8bf5f0ee4d2ca224",
+     "size": 9893201
+    },
+    "11/1": {
+     "sha256": "5b77e183c953d9ee76389e344fabe66bbb11342c09ab762bd632bc20c189ae68",
+     "size": 10189840
+    },
+    "12/0": {
+     "sha256": "240e4a837e4f9fb557eb77537f09c838a3dec8e6b2c2d1a0801322b6d4fcc6d7",
+     "size": 10078973
+    },
+    "12/1": {
+     "sha256": "525d1e4b274baab04fc82aa596e9aa220e060765168a27362836984e84f56a34",
+     "size": 10520446
+    },
+    "13/0": {
+     "sha256": "a7903968272494443804de442ce4ee33b485b1fdf3fe8e998352c651cf791c03",
+     "size": 10191547
+    },
+    "13/1": {
+     "sha256": "1ac9405e2741f730c118f479e0a964be71e65db25497f1e575b32c23cf96a3bc",
+     "size": 10472258
+    },
+    "14/0": {
+     "sha256": "9ef1a4232074d3a7e347b20dd02e5692c3c5eb7a2e988c30aab6fc35bc9166d0",
+     "size": 10737057
+    },
+    "14/1": {
+     "sha256": "43048aa4fc2bda30950f63bb1b64a1e92c099cb4c10452d75248a1d0e0400630",
+     "size": 10288760
+    },
+    "15/0": {
+     "sha256": "158d15034aa07014ab3b24d2c86d7dbcfe965a5c1e19eb45d790ff78d601a3aa",
+     "size": 10464643
+    },
+    "15/1": {
+     "sha256": "cda276d4dcaa5a78a28ee75a04fdea7f757bdde45ccaba393376cf2e7448c72b",
+     "size": 10868872
+    },
+    "16/0": {
+     "sha256": "4f9c1000eed3828bc1eeab481f2e129e47ee22063b463d7a8f3ba93c1b6d3525",
+     "size": 10485109
+    },
+    "16/1": {
+     "sha256": "fb9ce61b9ee00f5d9f0e52b6764919063a641815fe25f8213297e173fb5c66a8",
+     "size": 10378828
+    },
+    "17/0": {
+     "sha256": "c551cfbfe4eb97c349b19d9b1a0f2621389d2e895b39ff1b468be5fe08d2c604",
+     "size": 10766657
+    },
+    "17/1": {
+     "sha256": "c48bd2b598eb55de8efbe6cb989903917858431f71e76f84e1ca183fb62fc79e",
+     "size": 10565912
+    },
+    "18/0": {
+     "sha256": "1b9fb942d7273c457a772765f46371066a025bad1d405f61ba7ae520f4d74b07",
+     "size": 10912581
+    },
+    "18/1": {
+     "sha256": "7628ca5e7b40c94787634a810f25946edf44145f018a5965b6713cc5086a5846",
+     "size": 10280084
+    },
+    "19/0": {
+     "sha256": "905fedd7fc84113bf723e028995b83aff8897bf4b7afed37b766f60a08cc5f68",
+     "size": 10592677
+    },
+    "19/1": {
+     "sha256": "75cbce8afc8f23da7aed2822dcb88d6a03f8228dcbee638eabc27adb9e185da1",
+     "size": 10579874
+    },
+    "20/0": {
+     "sha256": "476d00c251a8d2bd69b483df466e7f0462a84cf54cc9eaec414e3e841403db2a",
+     "size": 35198
+    },
+    "20/1": {
+     "sha256": "e5fbee7a5a14289a5c6ae73188d9cf81bf11fb6100fd76f214b4475c16c5e996",
+     "size": 34521
+    },
+    "8/0": {
+     "sha256": "c40524972ce5e43e23403fe445641ad35d06c28fb13a09b11276bccc012332c6",
+     "size": 10546849
+    },
+    "8/1": {
+     "sha256": "88517b3b189968152590299d81e7fc0d7177c616b33a5a0a8c19618c56b8b9ab",
+     "size": 10163588
+    },
+    "9/0": {
+     "sha256": "5096a036e9e325fe6ecaceda770212274b36f092c526c24be67263233c46d648",
+     "size": 10272675
+    },
+    "9/1": {
+     "sha256": "d25249d8ff1ba8c8bbbc66419041ef9af21c169e3eea50466cb5f879b30b550b",
+     "size": 10063934
+    }
+   },
+   "climb": {
+    "1563x1563": {
+     "sha256": "7fd708f2e86e9126cbb326816b85d76deaf2abda1275d0487918d0bd632aa1b1",
+     "size": 5972202
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {
+    "0/0": {
+     "sha256": "19f0b4c3585dda4f58f495b14613e6864538c860c43aab86aa45064261b922a8",
+     "size": 10583447
+    },
+    "0/1": {
+     "sha256": "68466b7da70e1daa7e7ed2440678d6db07994ba50837eee91369ba65a190172e",
+     "size": 10273758
+    }
+   },
+   "climb": {
+    "1563x1563": {
+     "sha256": "f3233294fde52a501dcdc2f35aaaa49d59dd38df804e5e33d865601818d128ea",
+     "size": 6157750
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "04c9ad20c20dee441808ab490e21061c62bcf2f00c076b397c36866b0e75bdfd",
+     "size": 6204158
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "51376a002f116884dbb4f3f02668b279f828c80d22fb63ea9cf5e3e868ebb660",
+     "size": 6051528
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4800000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "64156f9e79e98dc9e8dad5ce9f16b9350ceda6d8a7c07264d5b78d0b34ac0876",
+     "size": 4804352
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4799999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2750000E4850000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "037a0415fa9162d2945f21ee01519aa30efc4a68f694cf7d3514225e49b5c4db",
+     "size": 157312
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4849999.5,
+    0.0,
+    -1.0,
+    2800000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4500000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "41dbdbd5184ff0ce8575efd7dd44575b88bc4c770f93593458ddd4e941af19de",
+     "size": 65482
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4499999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4550000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "415c752b0e987d7f079868597b3b0ac7ea67a2cd0563bded56a59fe3d3236cb8",
+     "size": 2351160
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4549999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {
+    "10/10": {
+     "sha256": "21a5b522eea244ec2bbcf4a2f4bb31e12a77f959c5a19e1f3019cc2fd8754de0",
+     "size": 10027755
+    },
+    "10/11": {
+     "sha256": "5ac103f0c3d1d4d5461ddcaead30e4e34ffd8ede965a2293fe13146c9a0a0230",
+     "size": 10366413
+    },
+    "10/12": {
+     "sha256": "cc1abfebc84027a6797672e5a0d5a10f9ec9fa9e03a6209333116b715baedc4d",
+     "size": 11426919
+    },
+    "10/13": {
+     "sha256": "2ff22fa37645419f34c852f94c7366de96524f422a48d064e116753e6331c2e8",
+     "size": 12191243
+    },
+    "10/14": {
+     "sha256": "4c5076099336b580f321229ebc6665ff459531a9503c7f721b423cdad5b08772",
+     "size": 11637509
+    },
+    "10/15": {
+     "sha256": "7c8fa0153c887607fce2a41d217c704982e312340da61cc39dc12bff97eab9e9",
+     "size": 10410895
+    },
+    "10/16": {
+     "sha256": "f78090dc27e22d13577c163aea5856bb9991485e1b3fa2cf4b1370b8d9baa9e3",
+     "size": 10357039
+    },
+    "10/17": {
+     "sha256": "2d7f1b052f6f6a3272f6e5ea04e41d61cd75be61e7e1f8555a2791cb5a594528",
+     "size": 9992363
+    },
+    "10/18": {
+     "sha256": "1ec67582dd05b56ba9d0e72b121968aa497cb21cdd6c897f836a5fdb503eff2d",
+     "size": 10435913
+    },
+    "10/19": {
+     "sha256": "8f30859615d4c94f24f55f2c6397e20af221c3c1b380aae3f0ca03ba91f68e56",
+     "size": 10414471
+    },
+    "10/20": {
+     "sha256": "bff2e62d4aa220b2cb5c497c10c7d7769962ef71c43ee5df5574e01f734f423e",
+     "size": 12006
+    },
+    "10/9": {
+     "sha256": "0174714bf9fb47d6bce5f5e6ff33c86e299975eb93680dd8c209114aee4a8216",
+     "size": 10131131
+    },
+    "11/10": {
+     "sha256": "0fe523e1e6ec43a848906066b279bb533e7744ff619bca553f97344cf31e89a4",
+     "size": 10483361
+    },
+    "11/11": {
+     "sha256": "dbbb9f240342648a4ddb8fcc2bcc775dc58c95c67f32d6c5acfb4d995b6e0b6d",
+     "size": 10112107
+    },
+    "11/12": {
+     "sha256": "9908acdb2908cf5b97cf291af6a6f9b524fa496684f45e440301b9bca90b9607",
+     "size": 10286985
+    },
+    "11/13": {
+     "sha256": "f6871b0347decc2577feca547b64f219ccc412c7bd29acd2b706fee032dbc1a6",
+     "size": 11832525
+    },
+    "11/14": {
+     "sha256": "ed106e9c7b95a5b6e35416e312aa1ee815741184c322fa59eeb63f06497a33fa",
+     "size": 11857487
+    },
+    "11/15": {
+     "sha256": "3f20de731fb0d97f579bbfe771344c0044c8c1bb28c9f9babde181803233d764",
+     "size": 10353859
+    },
+    "11/16": {
+     "sha256": "d0eec12b48d38d755d6db940e026bdc550e375b149e08065c18302e83c370622",
+     "size": 10453283
+    },
+    "11/17": {
+     "sha256": "ff22e9b85efaa34f3819239617b8eae38d31088c4413788dd6ca73a6302b0210",
+     "size": 10399507
+    },
+    "11/18": {
+     "sha256": "647aaa93dbc89eb6cf5fa2e2fd99236182696bdc0c24f3ff5999913711b5c2ba",
+     "size": 10489169
+    },
+    "11/19": {
+     "sha256": "ff5161f73779c8da1736b86bbe18f831f7c5427df6d75f54d134ce6c971dd966",
+     "size": 9991105
+    },
+    "11/20": {
+     "sha256": "01054d6e0c497ce23a8e93b0ce380dce1fc1dc8d4684729ad21a9f60f8b2f161",
+     "size": 11770
+    },
+    "11/9": {
+     "sha256": "9d20fd0496bf69eb5c29012bca91ca41cef451e55805db3bf97bc00d33222800",
+     "size": 10510541
+    },
+    "12/10": {
+     "sha256": "5e308daf6b4b8ce88ab42714e0f49a33a21fa602bae5313ef929e16191c4cc32",
+     "size": 10202587
+    },
+    "12/11": {
+     "sha256": "d891a312bce052c1f7376321512942c05684371598bed93e12091e81e5fa1f06",
+     "size": 10226977
+    },
+    "12/12": {
+     "sha256": "afaa401c5b72eaee2386b69af2876107863ac3812ecb1c49b8eed25e9f1b1024",
+     "size": 10357715
+    },
+    "12/13": {
+     "sha256": "c504a4659cb964959877ac3ecb9eb80df7d9872e6ee8f33b1576e8657d57cdec",
+     "size": 11195437
+    },
+    "12/14": {
+     "sha256": "2a35071ff51c90808ec07b65c0540602bcccb34da4c10a3acb072f24203173f8",
+     "size": 11718347
+    },
+    "12/15": {
+     "sha256": "d8ceb796877fd450589112c1318042307f54fb59a08832ede07e15e23ff5fc16",
+     "size": 11407279
+    },
+    "12/16": {
+     "sha256": "1c45b2272f722c761e9e86645212b8db44e4bf38bcbbefe54fb1ca69817af619",
+     "size": 11860661
+    },
+    "12/17": {
+     "sha256": "58410db852946e4eba339bc5306411bc5ba1a89f8ee7c8b14a1b39c6cb506639",
+     "size": 10912435
+    },
+    "12/18": {
+     "sha256": "d47a27b3655e9d59910011130b3df4fbf7ecb1b75fdab471047e04386a2be617",
+     "size": 10361677
+    },
+    "12/19": {
+     "sha256": "9293a72975e722f40fe14c9ec92f1b3fa632130134e4e0fa392ac64bc7bd1443",
+     "size": 9847493
+    },
+    "12/20": {
+     "sha256": "46b4f018fc2d39afd2d8dafe4a70da4657ac776046062f7245710240a7151139",
+     "size": 11382
+    },
+    "12/8": {
+     "sha256": "dd5395f1f1df4fddc0a2c175d4affff535110668973ce4586f946c660ce8c0c5",
+     "size": 10625437
+    },
+    "12/9": {
+     "sha256": "9ebeb0d26dfdca5f0c0b7c12372216ed29942317816c452072efc656d2e4b9ac",
+     "size": 10404961
+    },
+    "13/10": {
+     "sha256": "a0b4cf26a4dccb277861296043ef70e2477529a06757260834cfefdf7cb55f11",
+     "size": 10169751
+    },
+    "13/11": {
+     "sha256": "2e82f395efab56832f4646cede8361b58de84dac36a56fea5228070e39e79969",
+     "size": 10582027
+    },
+    "13/12": {
+     "sha256": "fc62ba330c751caed5b7f1c134552376e699d5a87c64ee5d93b24ad27351221e",
+     "size": 10325965
+    },
+    "13/13": {
+     "sha256": "838ac4aca40b029a96fe04390822846fa2d6b419f23eb2bce92b7381fe3e739f",
+     "size": 10174165
+    },
+    "13/14": {
+     "sha256": "7262356da856654cde1346865703c6718472c53cfddd426beffefa5862268801",
+     "size": 10801845
+    },
+    "13/15": {
+     "sha256": "8d4957b4c88c8553def20cce2e046b5311c4ca5a16354f7144094b53dbfe61bf",
+     "size": 11425387
+    },
+    "13/16": {
+     "sha256": "3fcc8781333b7fb381e93a5bd9220e7955a02d0b022d5e410ea3e3b22ebbcd7a",
+     "size": 12024201
+    },
+    "13/17": {
+     "sha256": "9518b033e3b1d1b873823f5083761411a6a8cf415153ea90650c9cfb27f61cac",
+     "size": 12157723
+    },
+    "13/18": {
+     "sha256": "436a640cb2486ec70fe5c018b6cc57d127b94e1e21740dc6028f5aeb0c8251ed",
+     "size": 10306503
+    },
+    "13/19": {
+     "sha256": "de8b40aeb1d12c2f532ca8a771d0331ac1116047c336f6dde014c83530fee614",
+     "size": 9727287
+    },
+    "13/20": {
+     "sha256": "58f08a7252e3a7b9aef72b93b49de227f4abd687f80148ea083286e841621497",
+     "size": 11466
+    },
+    "13/8": {
+     "sha256": "885380cc5f3c9e592bf85c2ba9d18e679e1478fc9f287c7348dc047c2b89c091",
+     "size": 10055969
+    },
+    "13/9": {
+     "sha256": "cbfbc89019b49768c6a6946d7d964e1ae536c5dfe0b872d42dfc44cc06285201",
+     "size": 10183271
+    },
+    "14/10": {
+     "sha256": "18ed15f3d08b8e2bf45372c4e94afdde622a5da4da00ec6c1c1c7f679ee881c3",
+     "size": 10293869
+    },
+    "14/11": {
+     "sha256": "e81c53073e7c9b2e1eecad863ea0772d0a1eb2b8e304793b28a6123448c43685",
+     "size": 10563711
+    },
+    "14/12": {
+     "sha256": "97d2f1f5237f7618f899b6206b024422cd435e8f22dbdd14f58a4fd6cd2c3cc8",
+     "size": 10451737
+    },
+    "14/13": {
+     "sha256": "a37d7da5c850ab22beb7c79efbc6e7ef04829ab82fbe5657a54536bda4438ebf",
+     "size": 10502245
+    },
+    "14/14": {
+     "sha256": "b9723c577429573776ef414e949d1f0ddafaf23814f147beb3928e42649f6f33",
+     "size": 10442187
+    },
+    "14/15": {
+     "sha256": "3bc064d4e4098450b9af2cab3c9c1eb0a5125f0f8a5dedd8451b2ab89954f897",
+     "size": 11842097
+    },
+    "14/16": {
+     "sha256": "98f20d6e761cce0febf306c21a59d22e40f3f369c7941cc68ab8cc9a73256bf5",
+     "size": 12096119
+    },
+    "14/17": {
+     "sha256": "3c9ff094470535578812bb9be31c5b1549867310ebff69cef983dba9232d68be",
+     "size": 11383489
+    },
+    "14/18": {
+     "sha256": "76480fff7412717cb1984600ef5e495ec6f995176c21aafbe1cae7fe55dbc196",
+     "size": 10334301
+    },
+    "14/19": {
+     "sha256": "93f55385f2814c9eb93ce27295e01ae2b5d76f3af24ede9b9d67cfa886d8a5ef",
+     "size": 10504831
+    },
+    "14/20": {
+     "sha256": "9b5553b98b71fcca466c12d06a70df6e95241e5ae9bccd97d22d0c4e45a81df3",
+     "size": 11890
+    },
+    "14/8": {
+     "sha256": "d52e46cc8c3d3515f10dfcac45f4b07948bc3f4887d0722b43e0462028b58c06",
+     "size": 9843937
+    },
+    "14/9": {
+     "sha256": "259c7143dca9c797f086dfae9cb62c4e19b35b025f5a2e476792a8bfab1cee31",
+     "size": 10342681
+    },
+    "15/10": {
+     "sha256": "03ba94b14a9cee1af8c023af408660351777278ea948aad95f08428e408dd8c7",
+     "size": 10031481
+    },
+    "15/11": {
+     "sha256": "565cc533189b7defbb2e35e1cdbf52174fa4204a08aef0521f71ee144b0daf47",
+     "size": 10785211
+    },
+    "15/12": {
+     "sha256": "686925a83bc64748a13e7688bf65638172796be38b713781682e79d98ac06185",
+     "size": 10972709
+    },
+    "15/13": {
+     "sha256": "e21943726118ec63188394b38e4fcb43ebe7ab5a1f9bd82c8761dd2c7d4ea87c",
+     "size": 11296635
+    },
+    "15/14": {
+     "sha256": "d5b70d4ce810d8c4c7ec8c4df811440231732eb4898f85901401a7a8321c1a81",
+     "size": 11902817
+    },
+    "15/15": {
+     "sha256": "c6e69dd648891c1e4fa2efc035c013e9fd7c85076f7cff20a9e7120c6c05d5aa",
+     "size": 11550919
+    },
+    "15/16": {
+     "sha256": "8097236f99f447777de8d218e60d00d333e4cfba68a6ec433fe7eacffe9543ff",
+     "size": 11168675
+    },
+    "15/17": {
+     "sha256": "e6725e2f481a381129dd8c51f162aaf53913a3c373eb6c5dc9062d5b3993890e",
+     "size": 11322659
+    },
+    "15/18": {
+     "sha256": "50e2978b311ca12a2e8b61f27388c3ef5335552a49ed75ab065270db65707e43",
+     "size": 10586067
+    },
+    "15/19": {
+     "sha256": "80320fd8045ffe728ed157fc236d97ce140e7b1b18ad67382f62eef920d02e1e",
+     "size": 10510877
+    },
+    "15/20": {
+     "sha256": "7693c990adfdd12113be5ad34e63466241d5b7879cccb65e074570c1297315e6",
+     "size": 12062
+    },
+    "15/8": {
+     "sha256": "3b7afccd4ddf5ea561d5d1c4a2b1d8a13ce4bd5efbaa67b709d5ab7fe09dd00d",
+     "size": 9780079
+    },
+    "15/9": {
+     "sha256": "326e5716ab3f2c9a24da6c11ceeb24a168f92b7a9058b2cbcd1da7f8c6258374",
+     "size": 9862369
+    },
+    "16/10": {
+     "sha256": "46c46d8017d7a117fecaf306318d4ad729693f2edc26087f1ca6f2216d1bcadd",
+     "size": 10068455
+    },
+    "16/11": {
+     "sha256": "d1f504d5a319e45b507f31f63e1417b03df2c74379f9cab56c8461d8dd483239",
+     "size": 10423297
+    },
+    "16/12": {
+     "sha256": "62c47b589f3d773d9811a8a5c1ada6d9001b0ee7b77cc626e06d885a3dd50557",
+     "size": 9728421
+    },
+    "16/13": {
+     "sha256": "bf5489fd9f0cb8c48b045f41e2046636c6fac21278c1763963ea2bc00c8b365d",
+     "size": 9852719
+    },
+    "16/14": {
+     "sha256": "37e40a23dda184dc0ee70eec1fc0f24f532f5fabbab4244ee435679d3ec2b024",
+     "size": 11138719
+    },
+    "16/15": {
+     "sha256": "f700b4b9c679d812d1c6d03db150d18da07358cda58ed38c6cf04ad79763d106",
+     "size": 11342239
+    },
+    "16/16": {
+     "sha256": "61dc4374727af79dec585877c6a62b2b475f1e00a6cf42293654e9b8149c0aa5",
+     "size": 10853983
+    },
+    "16/17": {
+     "sha256": "f2ad9d6ddb932c57e21007743a55363f2b3bb5cbb0be3257a20f287bcb0cf395",
+     "size": 10980047
+    },
+    "16/18": {
+     "sha256": "c1b9826afca8b256270c418737d1857ad5c3e9ef8bba4c663d383dfd993b8e65",
+     "size": 10726099
+    },
+    "16/19": {
+     "sha256": "4ef42febe3bac3be243e3c2c435c0a2d8c29918f5a1352e4efbdbc035d469488",
+     "size": 10972835
+    },
+    "16/20": {
+     "sha256": "f76425f6f73ef99267722f97996c66801b5f1318a19eafa1d1cf05d4462ad286",
+     "size": 12046
+    },
+    "16/8": {
+     "sha256": "26ead1a8faef5e1dcdb6b7760705795bc6092ae04a4a7aabf2861e169ebdce89",
+     "size": 9435877
+    },
+    "16/9": {
+     "sha256": "1abd27569cc32ee50026752e0458a43958d318d2a608c6ec33d2b960e52fafb9",
+     "size": 9900823
+    },
+    "17/10": {
+     "sha256": "6c781a77af0c7dc03ec90ee3a14320a296b1a09603452bf6bad9c90e08062bfe",
+     "size": 10591993
+    },
+    "17/11": {
+     "sha256": "4f75687466f4cee33ba822bd9de70fb5bbc7c00cdc7a0914f6740c5ca6e8497f",
+     "size": 9947985
+    },
+    "17/12": {
+     "sha256": "2272623ab2a7177fa2440e1e57083b2d41e2ccdf80bf83042bb16386cbe3d786",
+     "size": 10056631
+    },
+    "17/13": {
+     "sha256": "d8a23d07ef9e7b75f72bfcf282d9b59687bd3896ea996d810455dd88b268b797",
+     "size": 10390025
+    },
+    "17/14": {
+     "sha256": "ca64e472319a19a5869e46b1f64511c462e8bfed6399a6517644165a56452337",
+     "size": 10651157
+    },
+    "17/15": {
+     "sha256": "feb637772046efac83258f401ff61a3a6f34ea4b2a8e98ed04e8729c3daa771d",
+     "size": 11597171
+    },
+    "17/16": {
+     "sha256": "0a887a3ebd552532bb675febaa8339e7c7e6fbd77fedd22a65276dec17006364",
+     "size": 12063793
+    },
+    "17/17": {
+     "sha256": "ca0366cc850ce7b9c0d568d6504026c43091e96e11113a8d6219ac5847a8f798",
+     "size": 11537499
+    },
+    "17/18": {
+     "sha256": "eeb60030a2f64b9f930b3c1a5e43ae6a9f8dad0e085aa80f501f5b51bb73adb2",
+     "size": 11257765
+    },
+    "17/19": {
+     "sha256": "14e0c80f93717e585d6d04a6a28dbf3a626e48126134c691bc6f3796b1ca56ff",
+     "size": 11168193
+    },
+    "17/20": {
+     "sha256": "65d2260bf60b86e2bba3212b8ba6ea85763d08a0cef6ec7c41a66ef70e44f00d",
+     "size": 12068
+    },
+    "17/8": {
+     "sha256": "a1e53cf56c7e03a046918df1a5e591b16d46ba55213212243732cc9d1a023a05",
+     "size": 9720095
+    },
+    "17/9": {
+     "sha256": "fa9132f895dd5f231c3c41a5a82a40b6b462af954a4b376f1edc88f804df7517",
+     "size": 10482129
+    },
+    "18/10": {
+     "sha256": "0f5fae67156f2d76f4ed07628a1906a5c4e5bc8c6d60a7795a9b9b220ca5808a",
+     "size": 10945687
+    },
+    "18/11": {
+     "sha256": "27155b2f4da63d1b997748223675fd416bc70b7465a686a73743e45f9f6c5acd",
+     "size": 10677259
+    },
+    "18/12": {
+     "sha256": "8e60349273ba02cafddf544e8e112091ca74c423abff0ac6d3e6da5018aa7cb3",
+     "size": 10851059
+    },
+    "18/13": {
+     "sha256": "f5e0d10a0d53d103bb4bb041eec312719a8aeda3c72272076286ecf74763f614",
+     "size": 11241247
+    },
+    "18/14": {
+     "sha256": "090e19dcb5b03e19575a332bf3ab0c82c45c9247131e0e2f30792de16d25cd5a",
+     "size": 11078405
+    },
+    "18/15": {
+     "sha256": "16977cdc4d5e674126ff1e18ac16fcbdcb8228ffa72565d53ebf436ce7a8557c",
+     "size": 11348311
+    },
+    "18/16": {
+     "sha256": "1dc22e42e1650154ca65a0106b3b125d67dc23238bb801389e06c59076c7e50f",
+     "size": 11538333
+    },
+    "18/17": {
+     "sha256": "ada5da1ce80da785a81fc38d4c333785cea3b91914edda0da238d43341391ca1",
+     "size": 11747463
+    },
+    "18/18": {
+     "sha256": "97d9c68c48184f84ccdada0b2ddca1276b4700d0dbc125a10576d95f6e4e261e",
+     "size": 11276049
+    },
+    "18/19": {
+     "sha256": "b2f3701ed3321f5430f9aa22149e48cee91409aa3d2ebf1069e16d8dc4dc0fad",
+     "size": 10697699
+    },
+    "18/20": {
+     "sha256": "3cd220318d3bc970c2d1e749f3c83e9d8ebe8d76aa6f7352538d2e95d0f26cbb",
+     "size": 11824
+    },
+    "18/8": {
+     "sha256": "938ef054b958a5032926e9f179c144808560fcbf441ece899edd84b6adb57e4e",
+     "size": 10338471
+    },
+    "18/9": {
+     "sha256": "b08f65668d99c7837cc1e96aeff86f9c084eaa28023bde98c59dedc74df0834a",
+     "size": 10354111
+    },
+    "19/10": {
+     "sha256": "55524e5e3243cdc6b9332c424f134be66250a77bf2c28cc70aaa5568b3633697",
+     "size": 10704951
+    },
+    "19/11": {
+     "sha256": "54171e78f2b87cd0ac14b56c644afb12448018e30eebbd95a29f52aef21a9fda",
+     "size": 10058281
+    },
+    "19/12": {
+     "sha256": "3db2e8ba5f059ad13065e6652bb4ba9a310a5873ec8c9ac07740b2240a7dfa5b",
+     "size": 10652667
+    },
+    "19/13": {
+     "sha256": "a247fec87d26f941802bfc9e536ce6682df4e5ec260fd41810cbc64615fd6b8f",
+     "size": 11081937
+    },
+    "19/14": {
+     "sha256": "38686d7d22e54ee1d8514f50e2f46e2b517624ce48028622f3c72e6e6a358d53",
+     "size": 10878561
+    },
+    "19/15": {
+     "sha256": "bb5bd4140e1783b6860ecf226e9788db5828bf2f608997ae53a844fb61573c83",
+     "size": 10974249
+    },
+    "19/16": {
+     "sha256": "c2b1226f387fe4fc84a022f86c939c8aec2bdfe95102d733be00779b51a3a1be",
+     "size": 11812989
+    },
+    "19/17": {
+     "sha256": "c2787afef067a1c12008fc3ace8e5e58118893daa199416b1870dc09be9c45be",
+     "size": 11291829
+    },
+    "19/18": {
+     "sha256": "8e8696eea02df7894d4387dca9e581cca1d6e39ade84c31aca8ec4ba84d9a92a",
+     "size": 11111739
+    },
+    "19/19": {
+     "sha256": "79308eb5218c7a64d61182b88f1d739c43629a1952f979a23c57c4710eb30677",
+     "size": 11587127
+    },
+    "19/20": {
+     "sha256": "e316a277e384da6688e671981ee51c66f2bdc7200c70b4ecd6005770f930684c",
+     "size": 12228
+    },
+    "19/8": {
+     "sha256": "7fdc75b98a40831eca46927ec55313dc6c8214773f5f880c1a99da8ef24e1485",
+     "size": 10459181
+    },
+    "19/9": {
+     "sha256": "af04d441da9f85cd31c487920080e9e7d8bd2964ac31ce3bd6f75f23a4920387",
+     "size": 10766857
+    },
+    "20/10": {
+     "sha256": "6d4b0778a4fc8b1dc435ec304b453fcca28ff566b6042fa4eaa8b9ab53ea1ab0",
+     "size": 35802
+    },
+    "20/11": {
+     "sha256": "7276890f65c0dde8fa8def4c677f44d7d426ec965405f17499328b14de10ed44",
+     "size": 35812
+    },
+    "20/12": {
+     "sha256": "4ecf68e5924fd4a9143997ea1aef3e05b3f1a0bc552fb47cbeaa03535addab7b",
+     "size": 35784
+    },
+    "20/13": {
+     "sha256": "bbe1e5c5a490a5af8f1571469adb323f19b5f3a652131c831fe2fa5f5131c994",
+     "size": 35854
+    },
+    "20/14": {
+     "sha256": "2d7d903c3c558faccfe8b0f5eb4c3b9a825a38b236fd9476af3421bee854dfc4",
+     "size": 35854
+    },
+    "20/15": {
+     "sha256": "6a94429c0a9bb0794f2a6b46f00b988ec2f8dafc902445e5653bc3c2262d1b32",
+     "size": 35998
+    },
+    "20/16": {
+     "sha256": "a84ad50439278d2c20df365e74671b06b0debdf59ac444c743ae1847dac2a937",
+     "size": 36112
+    },
+    "20/17": {
+     "sha256": "9a9fe8a97984a585d6bb66ac637fd14d4c96100ee18bbe977c3bf8eb3842a343",
+     "size": 35810
+    },
+    "20/18": {
+     "sha256": "8c868498cd979d8ea6f38a3c7c3921068f1c073879217d5b9235096e19bc6533",
+     "size": 35618
+    },
+    "20/19": {
+     "sha256": "f19cf115d1e4ac5fd07e095cda83e4b4471e77bf9cf461cd2133b01ef4185bc0",
+     "size": 35532
+    },
+    "20/20": {
+     "sha256": "3c1b1bba146265be9576a008cdabbc5a7fa68f7cb0947473ef8e012d6753c4de",
+     "size": 2325
+    },
+    "20/8": {
+     "sha256": "da7fdb916e01a6e482546c7403673f8f8097f599d5eb3669369343261d64e78a",
+     "size": 35896
+    },
+    "20/9": {
+     "sha256": "e133e97ae5809b7cb6a8d3f4b2c49350c1d8b6a43d0885d6896fca3f57206dd4",
+     "size": 35900
+    },
+    "7/10": {
+     "sha256": "f0242c349898d66fa000e621c225e096d9202d783742ba591e08a32833beb782",
+     "size": 10456341
+    },
+    "7/11": {
+     "sha256": "c3cb1f51fe1d24822638b4153671acf0c8e9a636c94d68a5f50f5817276b791b",
+     "size": 10515817
+    },
+    "7/12": {
+     "sha256": "821a6f025ce7f90f8f99102b567ae9c3d42da19ffd58322247bf642e9c339308",
+     "size": 11697717
+    },
+    "7/13": {
+     "sha256": "65bef4fa6e357624a1673268e31e48c2d56e39d4f83b6531bfed0ca0d1765dc2",
+     "size": 11838213
+    },
+    "7/14": {
+     "sha256": "469e08af6d4d94bd64031c948de0b4ff46b6d250b338dd9e471d384fdfef79c8",
+     "size": 10668479
+    },
+    "7/15": {
+     "sha256": "45f3f25e93d48355aa5408dbd489961ee7586c30e7764c891ee4abd00d20a396",
+     "size": 10428689
+    },
+    "7/16": {
+     "sha256": "6d1dbb10367ff1ed4cb8df7a7acaee94214d7fddd13d0fb0f71f203e54e9e2a1",
+     "size": 10416857
+    },
+    "7/9": {
+     "sha256": "a6c1a6ec7f054b872dcaf26cfd2d00dda6a049d28e2f8b6140774f2d040b101e",
+     "size": 10072563
+    },
+    "8/10": {
+     "sha256": "a6ebf6fd4d08656c21ca5898ff8350a8104ed8ed2964628cab0d56092802306a",
+     "size": 9937639
+    },
+    "8/11": {
+     "sha256": "62a0d26af24914dcf289cee3af5c458cae4d37e20bc890046505c913ca061e9a",
+     "size": 10210865
+    },
+    "8/12": {
+     "sha256": "7f5091b79314c7c8e1eb537b5c4cb4b145b0d235fa3d9ef102dc5169b4d9af75",
+     "size": 11065815
+    },
+    "8/13": {
+     "sha256": "d19c6226432bd6d7fd4aa24fa6f79e0149fc542f844daf2d034f737e9fff977d",
+     "size": 12181813
+    },
+    "8/14": {
+     "sha256": "c23cdef24c9f82356cf1b59fe4505624ca014931d3c3cd4452783e7e9e832c62",
+     "size": 11508471
+    },
+    "8/15": {
+     "sha256": "fd81959f28f326c457cf27144be25c1555f90bd4cd696b96ea9835129d73f1fd",
+     "size": 9958177
+    },
+    "8/16": {
+     "sha256": "dc621707d105c9fa6be149ddb5ff04f92c6a1e32cec2f1dd9d689f40fe341b0e",
+     "size": 10361109
+    },
+    "8/17": {
+     "sha256": "771dd3eb19c09cbb018872dee546b6b014277465cfe0d0d72ad09f8eb5c22ee6",
+     "size": 10134047
+    },
+    "8/18": {
+     "sha256": "ec01a1616ef8ae7895196e653b626cda4ef9fa367ccdae5e0470892478be3b5c",
+     "size": 10636303
+    },
+    "8/19": {
+     "sha256": "ba933fe7d286491dea501f552ed5afae68f65ed1ed10f2332e44f4ee474d2266",
+     "size": 11345283
+    },
+    "8/20": {
+     "sha256": "111242f2bc18af4fcf8014a7fc906e1148b0023b6314332f266903d66823c173",
+     "size": 12334
+    },
+    "8/9": {
+     "sha256": "b81b2f429a857d20c13bd77a192cd22abf98c6b33f91162ee1c6aa0ea767b8aa",
+     "size": 9839909
+    },
+    "9/10": {
+     "sha256": "e8089e34f11b0f6adda023f1d339dc8796fd7281bdaba54293f7a1ff24090530",
+     "size": 10353309
+    },
+    "9/11": {
+     "sha256": "5c73dc0f53c9855d5b3ceffc8e3b977f25697cd7b5788a4d7b11c72f4df42b91",
+     "size": 10756397
+    },
+    "9/12": {
+     "sha256": "fa14b1cfbccdf3c56335a079ab89fc9de4ba2bab712228f9b217be1512a4adb4",
+     "size": 11503999
+    },
+    "9/13": {
+     "sha256": "c7408f1fb3006a4e877ecbefdacd94f594a9faa8f7546c8ef7e0962e287ae9ec",
+     "size": 11555283
+    },
+    "9/14": {
+     "sha256": "9e61e29107f674a5583f06a9b2d60df8688000f5a2cf00cdf203c9ba7f013bc3",
+     "size": 11734011
+    },
+    "9/15": {
+     "sha256": "1d5dc7fc40ac464f8ac10d92052a1d6654d3816899fb0ab248f26d2702adde41",
+     "size": 9955033
+    },
+    "9/16": {
+     "sha256": "27b2624cff29311201180fb715f9a208297992588a212d454241feeda8b9c9dc",
+     "size": 10529059
+    },
+    "9/17": {
+     "sha256": "1bab27af5b4f5542ad719fd1dffbe30676203f690515c6f0b709ce66652749cd",
+     "size": 10023817
+    },
+    "9/18": {
+     "sha256": "7b4b8d4c72993a5833dd94c1b3d45041e21de515bde81ad1296a5a6c35a8a24c",
+     "size": 10186163
+    },
+    "9/19": {
+     "sha256": "9b79122073329a8fdc48504b8be450f0ba2a20da7e47b5b29e97ae175e23d9e2",
+     "size": 10979289
+    },
+    "9/20": {
+     "sha256": "fd667a617572f38bc4da6fe0db5da970aa9176495e01129b4b200756b608adc3",
+     "size": 11934
+    },
+    "9/9": {
+     "sha256": "8d6f856a9e99255a75bdb53f90584f4134013eb8a0ac50907299a7ba9798c9d6",
+     "size": 10409587
+    }
+   },
+   "climb": {
+    "1563x1563": {
+     "sha256": "9575e819dd46ba402526db793c95647c93d0195121a5c0088178135d15546dad",
+     "size": 5139668
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {
+    "0/10": {
+     "sha256": "a944e18310c126ac240501b3efe8a35f3d098ebccc25ae35aafbbd083a0d39bb",
+     "size": 10612615
+    },
+    "0/11": {
+     "sha256": "39879962d6db2b43418af1ac30bf86fb2eaa3de8577eff45a09541c5b5b29439",
+     "size": 10485881
+    },
+    "0/12": {
+     "sha256": "e4abfa6d159b64f31bddd5bb4a5cb5bd8e89abe0521cadb71a3439914e41d247",
+     "size": 11652993
+    },
+    "0/13": {
+     "sha256": "2d7712bd704b4f96be5781578d36733524bba7580853ee4caa6a240832a37d5e",
+     "size": 11264011
+    },
+    "0/14": {
+     "sha256": "3b67d9576c6f01746ab0a4acf2bd3ed99b4a4b07a2608830f43aa29f1c979809",
+     "size": 11125151
+    },
+    "0/15": {
+     "sha256": "6e9f68e055193287fe942c2782ae09627386b4ee1271c2ff13e1a39641dd235a",
+     "size": 10449267
+    },
+    "0/16": {
+     "sha256": "78f22610102ab83ad72231f0ba74dca903c53a832eb00b95949aa2f65c16267f",
+     "size": 11107953
+    },
+    "0/17": {
+     "sha256": "115734a90d94fa8832d37c7939ee1a50406a56a2a493514895972056879ede6e",
+     "size": 11621101
+    },
+    "0/18": {
+     "sha256": "ee7fd840f67dd5ef082520b73916ed74f409873c9823c7453ea2f8027374eed5",
+     "size": 11398393
+    },
+    "0/19": {
+     "sha256": "9503f86377f093bce201ad561c496fe56f6f9b8e925d443ea7c51066b1b7243b",
+     "size": 11201365
+    },
+    "0/20": {
+     "sha256": "be94307d322aa52ea2be3d1a21e92da5a821c3057b236a353467372e787a6720",
+     "size": 11972
+    },
+    "0/8": {
+     "sha256": "80213f7be2b95cd9ec5376b55a206addf4364a527939570fdf7545c224ccaf6e",
+     "size": 9889733
+    },
+    "0/9": {
+     "sha256": "08f4eca1da8981ffa3b49834d198a7e8dbd5945709f27868f18df9d33aaf4bc1",
+     "size": 10012335
+    }
+   },
+   "climb": {
+    "1563x1563": {
+     "sha256": "e717fbe3c3bc0983229960e49e19d2b63f3ffb3bab2a502a0ecd1c7c231fcc9b",
+     "size": 5762696
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "2e4ebb04bc1ff11b2bd36c9dcc3406b4d9d2c7818d8d0ed808548aa919956ca3",
+     "size": 5992336
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "2f4c36b700f74dc2045c900bc37e48d30c4ed4b0b963a86df740139ed04ed662",
+     "size": 5923784
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2800000E4800000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "d73b547d32caa0df98ff8b9c67fedee422d941a003628f63a07da6e82c2c7513",
+     "size": 3974706
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4799999.5,
+    0.0,
+    -1.0,
+    2850000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2850000E4600000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "5134167c2bf26b16a05a041d9a5da7cc3eb3b7dda773d22d35e9da5ad9921589",
+     "size": 249458
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4599999.5,
+    0.0,
+    -1.0,
+    2900000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2850000E4650000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "5df1865dbe6f5dcf4ee9f4e6e295a0f68ab314fa5295e0eb1c72d6de2a5c3f92",
+     "size": 1773446
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4649999.5,
+    0.0,
+    -1.0,
+    2900000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2850000E4700000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "a720e45be9b81f51e2551eb606a12b663356ca4797fe9fb61b47563db0bea817",
+     "size": 3828826
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4699999.5,
+    0.0,
+    -1.0,
+    2900000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2850000E4750000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "ba1ff22908311a14d3884c1e18984710cb184dd3c0700e061b696f317ddfa8b9",
+     "size": 2419778
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4749999.5,
+    0.0,
+    -1.0,
+    2900000.5
+   ],
+   "width": 50001
+  },
+  "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2850000E4800000.tif": {
+   "attribution": "Datenquelle: BEV – Bundesamt für Eich- und Vermessungswesen, ALS DTM Höhenraster 1m, CC BY 4.0",
+   "block_px": 2500,
+   "blocks": {},
+   "climb": {
+    "1563x1563": {
+     "sha256": "6516ef1fa5b99883af27af80d2065a0c90d07370d58525919feddaffde95a973",
+     "size": 1615286
+    }
+   },
+   "crs": "PROJCS[\"ETRS89-extended / LAEA Europe\",GEOGCS[\"ETRS89\",DATUM[\"European_Terrestrial_Reference_System_1989\",SPHEROID[\"GRS 1980\",6378137,298.257222101,AUTHORITY[\"EPSG\",\"7019\"]],AUTHORITY[\"EPSG\",\"6258\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4258\"]],PROJECTION[\"Lambert_Azimuthal_Equal_Area\"],PARAMETER[\"latitude_of_center\",52],PARAMETER[\"longitude_of_center\",10],PARAMETER[\"false_easting\",4321000],PARAMETER[\"false_northing\",3210000],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Northing\",NORTH],AXIS[\"Easting\",EAST],AUTHORITY[\"EPSG\",\"3035\"]]",
+   "dtype": "float32",
+   "edition": "20250915",
+   "height": 50001,
+   "licence": "CC BY 4.0",
+   "nodata": -9999.0,
+   "read": "raw pixels, no resampling (blocks); climb: Resampling.average to the shape in the key",
+   "transform": [
+    1.0,
+    0.0,
+    4799999.5,
+    0.0,
+    -1.0,
+    2900000.5
+   ],
+   "width": 50001
+  }
+ }
 }
