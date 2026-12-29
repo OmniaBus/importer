@@ -112,6 +112,11 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   `post_box`, `bicycle_parking` (`capacity`), `bus_stop.shelter` (`amenity=shelter` +
   `shelter_type=public_transport`; size and orientation from the footprint). They face the nearest
   road within 15 m (or their `direction`).
+- Nothing stands on a carriageway (`roadside.keep_off_carriageways`; mapped bollards excepted): every
+  object keeps its centre 0.5 m outside all road surfaces, and shelters, benches, bins and bicycle
+  stands their whole outline 0.3 m. An object that is too close moves to the nearest free spot,
+  keeping its heading. Without one (a shelter etc.: within 12 m) it is dropped; the pole of a route
+  stop always stays, on the nearest free spot there is.
 
 ## Region keys
 

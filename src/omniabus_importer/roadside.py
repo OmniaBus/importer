@@ -120,6 +120,12 @@ class LineIndex:
 KERB_CLEARANCE = 0.5  # m: placed objects stay at least this far outside every carriageway
 MESH_SLACK = 0.15  # m: the road meshes are mitred at bends, a little wider than a plain buffer
 BRIDGE_END = 25.0  # m at each end of a bridge where its deck is still (near) ground level
+FOOTPRINT_CLEARANCE = 0.3  # m between an object's outline and a carriageway (the game rounds shelters to 0.5 m)
+MAX_SHIFT = 12.0  # m: an object that would have to move further has no room here
+# Outline (along the front, front to back) of the classes too big to be treated as a point, as the
+# game draws them; shelters and benches carry their own size in their parameters.
+FOOTPRINTS = {"bus_stop.shelter": (3.0, 1.4), "bench": (1.8, 0.45), "waste_basket": (0.4, 0.8),
+              "bicycle_parking": (2.1, 0.8)}
 UNCLAMPED = ("bollard",)  # classes that may stand on the road edge (mapped bollards block lanes on purpose)
 
 
@@ -196,6 +202,52 @@ class Carriageways:
             p = q + out / n * (clearance + 1e-3)
         return None
 
+    def clear_box(self, xz, heading: float, length: float, depth: float,
+                  clearance: float = FOOTPRINT_CLEARANCE, steps: int = 4) -> np.ndarray | None:
+        """As `clear`, for a box of `length` (along its front) x `depth` around `xz` with that
+        heading: the nearest position where its whole outline is `clearance` outside every
+        carriageway, None if that is more than MAX_SHIFT away."""
+        import shapely
+        import shapely.affinity
+        import shapely.ops
+        from shapely.geometry import Point
+        p = start = np.asarray(xz, float)
+        if self.tree is None:
+            return p
+        c, s = float(np.cos(heading)), float(np.sin(heading))
+        # Half axes of the box; the front of heading 0 faces -z (objects.heading_of).
+        u = np.array([c, -s]) * (length / 2 + clearance)
+        v = np.array([s, c]) * (depth / 2 + clearance)
+        box = shapely.polygons([p + u + v, p + u - v, p - u - v, p - u + v])
+        for _ in range(steps):
+            if not len(self.tree.query(box, predicate="intersects")):
+                return p
+            # Where the box may not be centred: the carriageways swept along both of its axes.
+            blocked = _sweep(_sweep(self.near(p, 2 * MAX_SHIFT + length + depth), u), v)
+            q = shapely.ops.nearest_points(blocked.boundary, Point(*p))[0]
+            step = np.array([q.x, q.y]) - p
+            n = float(np.linalg.norm(step))
+            moved = p + step * (1 + 1e-3 / n) if n > 1e-9 else p
+            if float(np.linalg.norm(moved - start)) > MAX_SHIFT:
+                return None
+            box = shapely.affinity.translate(box, *(moved - p))
+            p = moved
+        return None
+
+
+def _sweep(area, half: np.ndarray):
+    """The area covered by `area` moved from -half to +half."""
+    import shapely
+    from shapely.affinity import translate
+    parts = [translate(area, *half), translate(area, *-half)]
+    for poly in shapely.get_parts(area):
+        for ring in (poly.exterior, *poly.interiors):
+            pts = shapely.get_coordinates(ring)
+            a, b = pts[:-1], pts[1:]
+            quads = shapely.polygons(np.stack([a - half, b - half, b + half, a + half], axis=1))
+            parts += [q for q in quads if q.area > 0]
+    return shapely.union_all(parts)
+
 
 def on_deck(line: RoadLine, d: float) -> bool:
     """Whether distance `d` along a line is off the ground: anywhere in a tunnel, or on the
@@ -204,19 +256,36 @@ def on_deck(line: RoadLine, d: float) -> bool:
     return line.tunnel or line.bridge and BRIDGE_END < d < line.length - BRIDGE_END
 
 
+def footprint(o) -> tuple[float, float] | None:
+    """Length and depth of a placed object, None for poles and the like (as good as a point)."""
+    size = FOOTPRINTS.get(o.cls)
+    if size is None:
+        return None
+    # No larger than the game draws them (object_layer.gd): a station roof mapped as one big shelter.
+    return min(float(o.params.get("length", size[0])), 12.0), min(float(o.params.get("depth", size[1])), 4.0)
+
+
 def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE) -> list:
     """The placed objects, each (but UNCLAMPED classes) moved at least `clearance` outside the
-    carriageways. An object that cannot be cleared (boxed in by roads) is dropped, except a stop
-    pole linked to a route stop, which stays where it is (tile.json stops need their pole)."""
+    carriageways, and those with a footprint until no part of them reaches onto one. An object that
+    cannot be cleared (boxed in by roads) is dropped, except a stop pole linked to a route stop
+    (tile.json stops need their pole): it takes the nearest free spot, or stays where it is if there
+    is none."""
     out = []
     for o in placed:
         if o.cls in UNCLAMPED:
             out.append(o)
             continue
         p = carriageways.clear((o.x, o.z), clearance)
-        if p is None:
-            if "stop" in o.params:
+        size = footprint(o)
+        if p is not None and size is not None:
+            p = carriageways.clear_box(p, o.heading, *size)
+        if p is None and "stop" in o.params:
+            p = carriageways.clear_box((o.x, o.z), o.heading, 0.0, 0.0, clearance)
+            if p is None:
                 out.append(o)
+                continue
+        if p is None:
             continue
         o.x, o.z = float(p[0]), float(p[1])
         out.append(o)

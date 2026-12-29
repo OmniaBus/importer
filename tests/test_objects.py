@@ -956,3 +956,76 @@ def test_tunnel_approach_gets_no_head_and_is_no_carriageway():
     assert len(heads) == 2 and all(p.z < 15.0 for p in heads)  # none on the ground above the tunnel
     cw = Carriageways(lines, layout.junctions)
     assert tuple(cw.clear((0.0, 100.0))) == (0.0, 100.0)  # above the tunnel: free ground
+
+
+def _outline(o):
+    """The ground outline of a placed object with a footprint, from its position and heading."""
+    from shapely.geometry import Polygon
+    from omniabus_importer.roadside import footprint
+    length, depth = footprint(o)
+    front = np.array([-math.sin(o.heading), -math.cos(o.heading)])
+    side = np.array([-front[1], front[0]])
+    c = np.array([o.x, o.z])
+    return Polygon([c + side * length / 2 * i + front * depth / 2 * j for i, j in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
+
+
+def test_no_part_of_a_shelter_reaches_onto_a_carriageway():
+    # Leonfeldner Strasse (stop 296153507): the pole stands beside its road, but the road bends (or a
+    # side street joins) where the generated shelter goes, 4 m before it. Its centre is clear of the
+    # road, its corner is not.
+    import shapely
+    from omniabus_importer.roadside import FOOTPRINT_CLEARANCE, Carriageways, keep_off_carriageways
+    lines = [line([1, 2], [[-60, 0], [0, 0], [60, 0]], "secondary"),
+             line([3, 4], [[-8, 0], [-14, 40]], "residential")]
+    layout = build_junctions(lines, set(), set())
+    osm = OsmFurniture()
+    osm.stops = [_stop("n", 5, -1.8, 5.0, 0, name="Leonfeldner", highway="bus_stop", shelter="yes", bin="yes")]
+    osm.benches = [(np.array([40.0, 4.2]), {"direction": "90"}, None)]
+    osm.bicycle_parking = [(np.array([-40.0, 4.2]), {"direction": "90"})]
+    cw = Carriageways(lines, layout.junctions)
+    road = shapely.union_all(cw.polys)
+    placed = place_furniture(lines, osm, {}, lambda tags: "bus_stop.pole")
+    big = [o for o in placed if o.cls in ("bus_stop.shelter", "bench", "bicycle_parking")]
+    before = {id(o): (o.x, o.z, o.heading) for o in big}
+    assert {o.cls for o in big if _outline(o).intersects(road)} == {"bus_stop.shelter", "bench", "bicycle_parking"}
+    assert any(cw.clear((o.x, o.z)) is not None and tuple(cw.clear((o.x, o.z))) == (o.x, o.z)
+               and _outline(o).intersects(road) for o in big)  # a centre check alone would let it stand
+    kept = keep_off_carriageways(placed, cw)
+    assert len(kept) == len(placed)
+    for o in big:
+        assert _outline(o).distance(road) >= FOOTPRINT_CLEARANCE - 1e-6, o.cls
+        x, z, h = before[id(o)]
+        assert o.heading == h and math.hypot(o.x - x, o.z - z) < 6.0
+
+
+def test_an_object_with_a_clear_outline_is_not_moved_and_one_without_room_is_dropped():
+    from omniabus_importer.objects import ROAD
+    from omniabus_importer.roadside import Carriageways, keep_off_carriageways
+    lines = [line([1, 2], [[-60, 0], [60, 0]], "residential")]
+    free = Placed("bus_stop.shelter", 0.0, lines[0].prof.width / 2 + 1.3, 0.0, ROAD, {"length": 3.0, "depth": 1.4})
+    at = (free.x, free.z)
+    assert keep_off_carriageways([free], Carriageways(lines)) == [free] and (free.x, free.z) == at
+    # Parallel roads 2 m apart over 60 m: no room for a shelter; the pole of a route stop goes to
+    # the outer kerb.
+    w = lines[0].prof.width
+    boxed = [line([10 + 2 * k, 11 + 2 * k], [[-60, k * (w + 1.6)], [60, k * (w + 1.6)]], "residential") for k in range(-3, 4)]
+    cw = Carriageways(boxed)
+    shelter = Placed("bus_stop.shelter", 0.0, w / 2 + 0.8, 0.0, ROAD, {"length": 3.0, "depth": 1.4})
+    pole = Placed("bus_stop.pole", 0.0, w / 2 + 0.8, 0.0, ROAD, {"stop": I64(7)})
+    assert keep_off_carriageways([shelter, pole], cw) == [pole]
+
+
+def test_the_pole_of_a_route_stop_takes_the_nearest_free_spot():
+    # Two carriageways too close for a pole between them: moving out of one lands on the other.
+    from shapely.geometry import Point
+    import shapely
+    from omniabus_importer.objects import ROAD
+    from omniabus_importer.roadside import KERB_CLEARANCE, Carriageways, keep_off_carriageways
+    first = line([1, 2], [[-60, 0], [60, 0]], "residential")
+    w = first.prof.width
+    cw = Carriageways([first, line([3, 4], [[-60, w + 0.8], [60, w + 0.8]], "residential")])
+    assert cw.clear((0.0, w / 2 + 0.3)) is None
+    pole = Placed("bus_stop.pole", 0.0, w / 2 + 0.3, 0.0, ROAD, {"stop": I64(7)})
+    sign = Placed("sign.priority.give_way", 0.0, w / 2 + 0.3, 0.0, ROAD, {})
+    assert keep_off_carriageways([pole, sign], cw) == [pole]
+    assert shapely.union_all(cw.polys).distance(Point(pole.x, pole.z)) >= KERB_CLEARANCE - 1e-6
