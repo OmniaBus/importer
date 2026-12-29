@@ -1746,6 +1746,80 @@ def test_stacked_tubes_of_a_station_are_not_merged_into_one_tall_tube():
     assert all(t.height <= st.TRAM_TUBE_HEIGHT + 1e-6 for t in tubes)
 
 
+def test_a_shared_tube_keeps_its_roof_on_what_it_holds():
+    """Two tram tracks side by side in one tube, one dipping 1.2 m below the other in the middle
+    (Neue Westbahn, the tram tunnel to Linz Hbf): the shared tube's roof follows the higher
+    ceiling it holds and its floor the lower floor, each within the slack, everywhere along it
+    (no piece whose one height, the largest room in it, lifts its roof out of the ground)."""
+    xs = np.linspace(0.0, 300.0, 151)
+    dip = -1.2 * np.sin(np.pi * xs / 300.0)
+    track_a = _way(1, [1, 2], [[0, 0], [300, 0]], -10.0 + st.TRACK_HEIGHT, carries=st.RAIL, half=st.RAIL_HALF,
+                   bridge=False, tunnel="tunnel", layer=-1, tags={"railway": "tram"})
+    track_b = _way(2, [3, 4], [[0, 4.5], [300, 4.5]], 0.0, carries=st.RAIL, half=st.RAIL_HALF,
+                   bridge=False, tunnel="tunnel", layer=-1, tags={"railway": "tram"})
+    track_b.y = np.interp(track_b.pts[:, 0], xs, -10.0 + dip) + st.TRACK_HEIGHT
+    tubes, _, _ = st.build_tubes([track_a, track_b], _flat(30.0))
+    held = [t for t in tubes if t.width > 2 * st.RAIL_HALF + 1.0 + 1.0]  # the shared pieces
+    assert held
+    spread = 0.1  # m: what a station holds also spreads to its neighbours (MERGE_SPREAD, on the slope)
+    for tb in held:
+        x = tb.pts[:, 0]
+        floor_b = np.interp(x, xs, -10.0 + dip)
+        lo = np.minimum(-10.0, floor_b)
+        hi = np.maximum(-10.0, floor_b) + st.TRAM_TUBE_HEIGHT
+        assert np.all(tb.y + tb.height <= hi + st.ROOF_SLACK + spread)
+        assert np.all(tb.y + tb.height >= hi - 1e-6)  # the clear height above both tracks
+        assert np.all(tb.y >= lo - st.FLOOR_SLACK - spread)
+        assert np.all(tb.y <= lo + 1e-6)
+
+
+def test_where_a_lower_carriageway_comes_in_the_roof_does_not_jump_up():
+    """A carriageway 2 m lower joining a shared tube from the side (Einhausung Niedernhart): the
+    piece of one step where the tube widens keeps the roof of what it holds, it does not stand
+    MERGE_STEP above it at the narrow end."""
+    main = _road_tube(1, [1, 2], [[0, 0], [300, 0]], y=0.0, half=4.0)
+    low = _road_tube(2, [3, 4], [[100, 9], [300, 9]], y=-2.0, half=4.0)
+    tubes, _, _ = st.build_tubes([main, low], _flat(30.0))
+    for tb in tubes:
+        roof = tb.y + tb.height
+        assert roof.max() <= st.TUBE_HEIGHT[st.ROAD] + st.ROOF_SLACK + 1e-6, (tb.osm_id, roof.max())
+        # ... and every piece still holds what is in it: the floor at or under the lower road where
+        # that road runs inside, the roof over the higher road's clear height.
+        assert roof.min() >= st.TUBE_HEIGHT[st.ROAD] - 1e-6, tb.osm_id
+        holds_low = (tb.pts[:, 1] - tb.width / 2 < 9.0 - 4.0) & (tb.pts[:, 1] + tb.width / 2 > 9.0 + 4.0)
+        assert np.all(tb.y[holds_low] <= -2.0 + 1e-6), tb.osm_id
+
+
+def test_a_merged_piece_over_the_height_limit_keeps_its_floor_under_what_it_holds():
+    """A room over MAX_TUBE_HEIGHT (clamped): the roof gives, the floor stays under the floor held."""
+    p = st.densify(np.array([[0.0, 0.0], [40.0, 0.0]]), st.DECK_STEP)
+    b = st._Bore(1, st.BOX, st.ROAD, 0, p, np.zeros(len(p)), 6.0, 5.5, True, True)
+    b.hi = np.full(len(p), st.MAX_TUBE_HEIGHT + 3.0)  # something 18 m up held in it
+    (tb, _, floor), = st._bore_tubes(b)
+    assert tb.height == pytest.approx(st.MAX_TUBE_HEIGHT)
+    assert np.all(floor <= b.lo + 1e-9)
+
+
+@pytest.mark.parametrize("at_end", [False, True])
+def test_a_track_joining_inside_a_portal_leaves_no_pit_in_the_mouth(at_end):
+    """A second track 1.5 m lower joins one station inside the portal (a one-step piece at the
+    mouth): the portal floor stays at the track's formation (within FLOOR_SLACK). Portal at the
+    start or at the end of the bore."""
+    p = st.densify(np.array([[0.0, 0.0], [60.0, 0.0]]), st.DECK_STEP)
+    b = st._Bore(1, st.ARCHED, st.RAIL, 0, p, np.zeros(len(p)), 3.0, 6.5, not at_end, at_end)
+    if at_end:
+        b.lo[:-1] = -1.5  # what it holds up to the last station but one: a lower track
+    else:
+        b.lo[1:] = -1.5
+    b.hi[:] = 6.5
+    pieces = st._bore_tubes(b)
+    tb, _, floor = pieces[-1] if at_end else pieces[0]
+    mouth = -1 if at_end else 0
+    assert (tb.portal_end if at_end else tb.portal_start)
+    assert floor[mouth] >= -st.FLOOR_SLACK - 1e-9
+    assert floor[mouth] + tb.height >= b.hi[mouth] - 1e-9  # the roof gives (the facade covers it)
+
+
 def test_an_underground_loop_the_ground_covers_nowhere_is_no_tube():
     """A car park helix of tunnel ways joined in a loop (no portal at any way end) lying at street
     level: no box on the street."""
