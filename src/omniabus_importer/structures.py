@@ -1725,10 +1725,10 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
     """The tubes of a bore: (tube, dense points, dense floor) per piece. Stations it gave up are
-    left out (OPEN ends there). The rest is cut into pieces wherever what the tube holds changes
-    by more than MERGE_TOLERANCE (a widening over a ramp); each piece is wide and high enough
-    for everything in it, its centre shifted towards the wider side. Pieces share their cut
-    stations."""
+    left out (OPEN ends there). The rest is cut into pieces wherever its width changes by more
+    than MERGE_TOLERANCE (a widening over a ramp) or its room (ceiling - floor of what it holds)
+    by more than ROOM_TOLERANCE; each piece is wide and high enough for everything in it, its
+    centre shifted towards the wider side. Pieces share their cut stations."""
     n = len(b.p)
     nl = left_normals(b.p)
     # A tube taken in maps onto every other station of a host running at an angle or with

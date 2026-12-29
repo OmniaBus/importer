@@ -213,7 +213,8 @@ entry in `tile.json`.
 after `build_tubes`, minutes instead of the whole build) and writes every tube piece with its
 issues as JSON: the roof standing above the natural ground away from portals (`roof_above_surface`,
 covered roads at grade left out), a floor steeper than 10 % (`steep`), a centreline crossing or
-turning back on itself (`twisted`), rail/path tubes merged far beyond their size (`bloated`);
+turning back on itself (`twisted`), rail/path tubes merged far beyond their size (`bloated`),
+pieces shorter than 0.5 m (`tiny`);
 for information, deep cover (`deep`) and the steps of merged tubes where a carriageway comes in
 (`step`). `run` scans several cells side by side, `report` lists the worst pieces, `compare`
 counts two runs (each piece counted in the cell that owns it). `scan --dump` also writes the
