@@ -595,6 +595,21 @@ def _untwist(rings_xy: list, stats: dict | None = None, boundary: set[frozenset]
         for ri in range(len(rs)):
             index(fi, ri)
     changed = set()
+    # A spur already in a terrain face (a sliver whose feet snapped onto one point): the game
+    # splits its edge at the grid lines once per use and fails; dropped first (decided faces may
+    # keep theirs, the game takes those).
+    decided = {CLASSES.index(n) for n in DECIDED}
+    for fi in todo:
+        if rings_xy[fi][0] in decided:
+            continue
+        for ri, q in enumerate(faces[fi]):
+            d = _drop_spurs(q)
+            if len(d) != len(q):
+                faces[fi][ri] = d
+                index(fi, ri)
+                changed.add(fi)
+                if stats is not None:
+                    stats["spurs"] = stats.get("spurs", 0) + 1
     queue = list(todo)
     budget = 4 * sum(len(q) for fi in todo for q in faces[fi]) + 100  # insertions in all (each adds a vertex)
     while queue and budget > 0:

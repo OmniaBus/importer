@@ -845,3 +845,18 @@ def test_untwist_never_puts_a_vertex_into_an_edge_along_the_tile_edge():
     st = {}
     out = gm._untwist([(0, [ring])], st, boundary={frozenset((tuple(a.tolist()), c)), frozenset((c, tuple(b.tolist())))})
     assert st == {"untwisted": 1} and gm.check_faces(_part_of(out)) == []
+
+
+def test_a_spur_left_by_the_tile_edge_fit_in_a_terrain_face_is_dropped():
+    # A paved sliver from the tile edge (30 mm wide there: both feet snap onto one decided point)
+    # whose tip touches a gravel patch: the ground face around it keeps a spur out to the tip
+    # (the patch uses the tip, so _drop_spikes leaves it), which the game cannot triangulate.
+    S = 20000
+    ring = np.array([[0, 0], [S, 0], [S, S], [10000, S], [0, S]])
+    b = gm.TileBoundary(ring, np.zeros(len(ring), np.int64), {})
+    quad = np.array([[0, 0], [S, 0], [S, S], [0, S]]) * gm.QUANT
+    sliver = Polygon([(9.985, 20), (10.015, 20), (10, 12)])
+    patch = Polygon([(10, 12), (12, 9), (8, 9)])
+    part = gm.build(quad, {}, [("paved", sliver), ("gravel", patch)], [], boundary=b)
+    assert b.stats.get("spurs") == 1
+    assert gm.check_faces(part) == []

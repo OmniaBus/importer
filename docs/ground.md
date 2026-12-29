@@ -56,8 +56,9 @@ Every face has a class:
   can lie on another edge of its face (a T; scaled from millimetres to metres it may land a hair
   off the edge): where a vertex lies on or within 5 mm of an edge it crosses or touches, it is put
   into that edge in every face that has the edge (`untwisted` in the tile stats), so the faces on
-  both sides keep sharing it; a spur that leaves (out and back along one edge) is dropped, every
-  face changed is looked at again, and the rings are oriented again afterwards. Never into an edge
+  both sides keep sharing it; a spur (out and back along one edge) in a terrain face, or one an
+  insertion leaves, is dropped (`spurs`), every face changed is looked at again, and the rings are
+  oriented again afterwards. Never into an edge
   along the tile edge between two consecutive decided points (the neighbour tile has no vertex
   there; `untwist_skipped`). A face whose rings or chunk outline still cross, overlap or touch in
   a T, with a ring the wrong way round or without area, or with an edge twice in a terrain face
