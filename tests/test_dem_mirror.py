@@ -284,7 +284,16 @@ def test_a_base_that_keeps_failing_is_skipped(tmp_path, origin, monkeypatch):
     blocks = [v for v in r["manifest"]["sources"][origin]["blocks"].values() if not v.get("empty")]
     for b in blocks[:5]:
         assert mirror._fetch(f"{dm.DEM_PREFIX}{b['sha256']}.tif", b["sha256"], b["size"]) is None
-    assert len(calls) == dm.BASE_FAILURES_MAX * dm.FETCH_ATTEMPTS, "no requests after the base gave up"
+    assert len(calls) == dm.BASE_FAILURES_MAX * dm.FETCH_ATTEMPTS, "no requests while the base rests"
+    # After the cooldown the base is asked again and a success brings it fully back.
+    body = {f"https://cdn.invalid/{dm.DEM_PREFIX}{b['sha256']}.tif": (out / "cdn" / dm.DEM_PREFIX / f"{b['sha256']}.tif")
+            for b in blocks}
+    import io
+    monkeypatch.setattr(dm.urllib.request, "urlopen", lambda req, timeout=None: io.BytesIO(body[req.full_url].read_bytes()))
+    now = [dm.time.monotonic() + dm.BASE_COOLDOWN_S + 1]
+    monkeypatch.setattr(dm.time, "monotonic", lambda: now[0])
+    b = blocks[5]
+    assert mirror._fetch(f"{dm.DEM_PREFIX}{b['sha256']}.tif", b["sha256"], b["size"]) is not None
 
 
 def test_manifest_keys_and_base_are_strict():

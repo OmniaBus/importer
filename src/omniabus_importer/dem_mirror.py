@@ -65,7 +65,8 @@ BLOCK_PX = 2500                   # 2.5 km of the 1 m BEV grid, ~12 MB per block
 GUARD_PX = 2                      # extra pixels around a window (merge rounds its read window)
 FETCH_ATTEMPTS = 3
 FETCH_TIMEOUT_S = 60
-BASE_FAILURES_MAX = 2  # a base that failed this many objects (network errors) is not tried again
+BASE_FAILURES_MAX = 2   # a base that failed this many objects in a row (network errors) rests …
+BASE_COOLDOWN_S = 60.0  # … this long; then it is asked again (one success resets the count)
 FETCH_PARALLEL = 6
 
 # Licence and attribution of what may be mirrored, by URL prefix (CLAUDE.md "Data sources").
@@ -285,6 +286,7 @@ class DemMirror:
         self.failed: list[str] = []
         self._lock = threading.Lock()
         self._base_failures: dict[str, int] = {}
+        self._base_down_until: dict[str, float] = {}
 
     @classmethod
     def load(cls, path: str | Path, cache_dir: str | Path, base_url: str | Sequence[str] | None = None,
@@ -308,8 +310,8 @@ class DemMirror:
         dst.parent.mkdir(parents=True, exist_ok=True)
         why = []
         for base in self.bases:
-            if self._base_failures.get(base, 0) >= BASE_FAILURES_MAX:
-                why.append(f"{base}: skipped after {BASE_FAILURES_MAX} failed objects")
+            if time.monotonic() < self._base_down_until.get(base, 0.0):
+                why.append(f"{base}: resting after {BASE_FAILURES_MAX} failed objects")
                 continue
             url = urllib.parse.urljoin(base, key)
             for attempt in range(FETCH_ATTEMPTS):
@@ -330,6 +332,7 @@ class DemMirror:
                     os.replace(tmp, dst)
                     with self._lock:
                         self.fetched += 1
+                        self._base_failures[base] = 0
                     return dst
                 except (OSError, http.client.HTTPException) as e:
                     tmp.unlink(missing_ok=True)
@@ -340,7 +343,10 @@ class DemMirror:
                         why.append(f"{url}: {e}")
                         if not gone:  # unreachable or hanging: stop asking this base soon
                             with self._lock:
-                                self._base_failures[base] = self._base_failures.get(base, 0) + 1
+                                n = self._base_failures.get(base, 0) + 1
+                                self._base_failures[base] = 0 if n >= BASE_FAILURES_MAX else n
+                                if n >= BASE_FAILURES_MAX:
+                                    self._base_down_until[base] = time.monotonic() + BASE_COOLDOWN_S
                         break
                     time.sleep(2 * (attempt + 1))
         with self._lock:
