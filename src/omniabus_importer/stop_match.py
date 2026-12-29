@@ -12,7 +12,7 @@ the travel direction wins (right-hand traffic).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,6 +22,8 @@ CANDIDATE_SLACK = 40.0  # m: a pass this much farther away than the nearest one 
 LEFT_PENALTY = 10.0  # m: what a pass with the platform on the left counts as extra distance
 ORDER_TOLERANCE = 30.0  # m: two stops swapped by less (a pole mapped a little off) still are in order
 ORDER_PENALTY = 100_000.0  # going back along the route: only if nothing else is possible
+SAME_PLACE = 0.5  # m: segments this equally near to a platform are told apart by the stop's place
+BLOCK = 1_000_000  # stops x segments projected at once (~65 bytes each)
 SIDE_REACH = 30.0  # m along the route around the stop where its platform is looked at
 
 LatLon = tuple[float, float]  # degrees
@@ -42,8 +44,9 @@ class Track:
         self.seg = 2 * EARTH_RADIUS_M * np.arcsin(np.minimum(1.0, np.sqrt(h)))
         self.cum = np.concatenate([[0.0], np.cumsum(self.seg)])  # distance at each segment start, and the end
         self.length = float(self.cum[-1])
+        self.first_seg = [0, *np.cumsum([len(x) for x in a])[:-1].tolist()] if a else []  # of each chain
         # Distances at which a new chain starts.
-        self.breaks = [float(self.cum[i]) for i in np.cumsum([len(x) for x in a])[:-1]] if a else []
+        self.breaks = [float(self.cum[i]) for i in self.first_seg[1:]]
 
     def at(self, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(lat, lon) in degrees at distances `s` (clamped to the route)."""
@@ -76,13 +79,35 @@ def _nearest(a: np.ndarray, ab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return t, np.hypot(a[..., 0] + t * ab[..., 0], a[..., 1] + t * ab[..., 1])
 
 
+def _project(track: Track, points: Sequence[LatLon]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """Per point: `_nearest` of every segment. In blocks, so a long route with many stops stays small."""
+    p = np.asarray(points, float).reshape(-1, 2)
+    step = max(1, BLOCK // max(len(track.seg), 1))
+    for i in range(0, len(p), step):
+        yield from zip(*_nearest(*track.local(p[i:i + step])))
+
+
+def _passes(track: Track, t: np.ndarray) -> np.ndarray:
+    """The segments on which the route passes a point (`t` of `_nearest`) with a nearest place of its
+    own: the foot of the perpendicular inside the segment, the node between two segments that both
+    end nearest there, or an end of a chain. (Comparing the distances of neighbouring segments would
+    lose a pass where the route turns back on itself.)"""
+    starts = np.zeros(len(t), bool)
+    starts[track.first_seg] = True
+    ends = np.append(starts[1:], True)
+    from_next = np.append(t[1:] <= 0.0, True)
+    return np.flatnonzero((t > 0.0) & (t < 1.0) | (t >= 1.0) & (ends | from_next) | (t <= 0.0) & starts)
+
+
 def side_of(track: Track, s: float, platform: LatLon) -> str:
     """"right" or "left": the side of the travel direction at distance `s` on which `platform` lies."""
     first = max(int(np.searchsorted(track.cum, s - SIDE_REACH, side="right")) - 1, 0)
     last = max(int(np.searchsorted(track.cum, s + SIDE_REACH, side="left")), first + 1)
     a, ab = track.local(np.array([platform], float), first, last)
     d = np.where(track.seg[first:last] > 0.0, _nearest(a, ab)[1][0], np.inf)
-    k = int(np.argmin(d))
+    # A street driven both ways has two segments beside the platform: the one the stop lies on counts.
+    away = np.maximum(np.maximum(track.cum[first:last] - s, s - track.cum[first + 1:last + 1]), 0.0)
+    k = int(np.argmin(np.where(d <= d.min() + SAME_PLACE, away, np.inf)))
     # The platform is the origin: the cross product of the direction and the way to it.
     (north, east), (to_north, to_east) = ab[0, k], -a[0, k]
     cross = east * to_north - north * to_east
@@ -101,16 +126,14 @@ def match_stops(track: Track, stops: Sequence[LatLon], platforms: Sequence[LatLo
         return None
     if not len(stops):
         return []
-    t, d = _nearest(*track.local(np.asarray(stops, float)))
-    padded = np.pad(d, ((0, 0), (1, 1)), constant_values=np.inf)
-    near = (d <= padded[:, :-2]) & (d <= padded[:, 2:]) & (d <= d.min(axis=1, keepdims=True) + CANDIDATE_SLACK)
     options: list[list[tuple[float, float, float]]] = []  # per stop: (s, distance, cost)
-    for i, platform in enumerate(platforms):
+    for platform, (t, d) in zip(platforms, _project(track, stops)):
+        k = _passes(track, t)
+        k = k[d[k] <= d.min() + CANDIDATE_SLACK]
         places: list[tuple[float, float]] = []
-        for k in np.flatnonzero(near[i]).tolist():
-            s = float(track.cum[k] + t[i, k] * track.seg[k])
-            if not places or s - places[-1][0] > 0.01:  # at a node both of its segments are nearest
-                places.append((s, round(float(d[i, k]), 3)))  # to the mm: equal passes tie exactly
+        for s, dist in zip((track.cum[k] + t[k] * track.seg[k]).tolist(), np.round(d[k], 3).tolist()):
+            if not places or s - places[-1][0] > 0.01:  # rounded to the mm: equal passes tie exactly
+                places.append((s, dist))
         ambiguous = platform is not None and len(places) > 1
         options.append([(s, dist, dist + (LEFT_PENALTY if ambiguous and side_of(track, s, platform) == "left" else 0.0))
                         for s, dist in places])

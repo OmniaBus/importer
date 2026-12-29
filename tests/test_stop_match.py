@@ -91,3 +91,30 @@ def test_equal_passes_tie_to_the_earlier_one():
     t = Track([ll((0, 0), (333, 0.1), (700, 300), (333, 0.1), (100, -400))])
     m = match_stops(t, [ll((333, 0.1))[0]], [None])
     assert round(m[0].s, -1) == 330
+
+
+@pytest.mark.parametrize("arm", [300, 333.3])
+@pytest.mark.parametrize("x", range(10, 300, 11))
+def test_both_passes_beside_a_turnaround_are_found(arm, x):
+    """Out and back with one segment each way: rounding must not lose one of the two passes."""
+    t = Track([ll((0, 0), (arm, 0), (0, 0))])
+    m = match_stops(t, ll((x, 0), (arm, 0), (x, 0)), [None] * 3)
+    assert [p.in_order for p in m] == [True] * 3
+    assert [p.s for p in m] == pytest.approx([x, arm, 2 * arm - x], abs=1.5)
+    hairpin = Track([ll((0, 0), (arm, 6), (0, 12))])  # the stop lies between the two arms
+    m = match_stops(hairpin, ll((x, 6), (arm, 6), (x, 6)), [None] * 3)
+    assert [p.in_order for p in m] == [True] * 3 and m[0].s < arm < m[2].s
+
+
+def test_side_beside_a_turnaround_is_the_one_of_the_pass():
+    t = Track([ll((0, 0), (200, 0), (0, 0))])
+    south = ll((190, -5))[0]
+    assert (side_of(t, 190.0, south), side_of(t, 210.0, south)) == ("right", "left")
+
+
+def test_many_stops_are_projected_in_blocks(monkeypatch):
+    line = ll(*[(10 * i, (i % 3) * 2) for i in range(60)])
+    stops = ll(*[(7 * i, 3) for i in range(80)])
+    whole = match_stops(Track([line]), stops, [None] * 80)
+    monkeypatch.setattr("omniabus_importer.stop_match.BLOCK", 200)
+    assert match_stops(Track([line]), stops, [None] * 80) == whole
