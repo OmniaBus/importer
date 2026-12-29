@@ -22,6 +22,7 @@ from . import structures as st
 from .profile_solve import SUPPORT_SPACING, JunctionSpec, Plane, solve_profiles
 
 FLAT_MARGIN = 2.0  # m of flat ground beside the road edge
+LEVELS = 2.5  # m: a road this far above another one passes over it (a path's clear height + a deck)
 GROUND_BELOW_ROAD = 0.15  # m, shaped ground under the road surface
 MAX_RAMP_RAISE = 8.0  # m an overpass may lift its approaches to clear what passes underneath
 MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical curve
@@ -574,13 +575,16 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
     `nearest`: a second terrain on the same grid, shaped likewise except that a cell takes the road
     it lies deepest in, at the point beside it. The lowest road within reach is up to
     slope x (half width + FLAT_MARGIN) below a steep road's own surface, about a metre at 17 %.
+    Where the lowest road in reach lies LEVELS below that one, it passes under it (at a bridge end):
+    the cell stays that lowest road's, as in `terrain`.
     Returns the weight per cell (1 = set to the road, 0 = untouched), for later passes.
     """
     h = terrain.h
     orig = h.copy()
     target = np.full(h.shape, np.nan, dtype=np.float64)
     weight = np.zeros(h.shape, dtype=np.float64)
-    beside, outside = target.copy(), np.full(h.shape, np.inf)  # `nearest`: its road, m outside that road
+    if nearest is not None:
+        beside, outside = target.copy(), np.full(h.shape, np.inf)  # its road's ground, m outside that road
     s = terrain.spacing
     for pts, ys, half in roads:
         # Flat zone a bit wider than the road: render LODs sample the ground every few
@@ -613,6 +617,8 @@ def carve(terrain, roads: list[tuple[np.ndarray, np.ndarray, float]], lift: floa
                 beside[rr[sel], cc[sel]] = ground
     m = weight > 0
     if nearest is not None:
+        under = m & (beside - target >= LEVELS)
+        beside[under] = target[under]
         nearest.h[m] = (nearest.h[m] * (1 - weight[m]) + beside[m] * weight[m]).astype(nearest.h.dtype)
     h[m] = (orig[m] * (1 - weight[m]) + target[m] * weight[m]).astype(h.dtype)
     return weight

@@ -107,9 +107,11 @@ def test_carve_keeps_the_ground_below_every_overlapping_road_regardless_of_order
     pts = np.column_stack([np.zeros(20), np.arange(-20.0, 20.0, 2.0)])
     high = (pts, np.full(20, 2.0), 3.0)
     low = (pts + [1.0, 0.0], np.full(20, 1.5), 3.0)
-    carve(t1, [high, low], lift=0.1)
-    carve(t2, [low, high], lift=0.1)
-    assert np.array_equal(t1.h, t2.h)
+    level = (pts, np.full(20, 1.8), 3.0)  # as deep inside as `high`: the lower of the two counts
+    n1, n2 = (Terrain(np.full((40, 40), 5.0), 2.0, -40.0, -40.0) for _ in range(2))
+    carve(t1, [high, low, level], lift=0.1, nearest=n1)
+    carve(t2, [level, low, high], lift=0.1, nearest=n2)
+    assert np.array_equal(t1.h, t2.h) and np.array_equal(n1.h, n2.h)
     assert float(t1.sample(0.0, 0.0)) <= 1.5 - 0.1 - GROUND_BELOW_ROAD + 1e-6
 
 
@@ -127,14 +129,41 @@ def test_the_ground_under_a_steep_road_follows_the_road_point_beside_it():
     assert 0.0 < (road - near.sample(x, z)).min() and (road - near.sample(x, z)).max() < 0.5
 
 
+def test_a_road_under_a_bridge_end_keeps_its_ground():
+    # Nibelungenbrücke, Linz: a wide approach ends at the abutment, a narrow road passes under it 8 m
+    # lower. The cells they share lie deeper inside the approach, but the lower road is their ground.
+    s = np.arange(-40.0, 40.01, 2.0)
+    below = (np.column_stack([np.full(len(s), 2.0), s]), np.zeros(len(s)), 2.5)
+    above = (np.column_stack([np.arange(-40.0, 0.01, 2.0), np.zeros(21)]), np.full(21, 8.0), 8.0)
+    x, z = (a.ravel() for a in np.meshgrid(np.arange(-0.5, 4.6, 0.5), np.arange(-20.0, 20.1, 0.5)))
+    for roads in ([below, above], [above, below]):
+        t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
+        carve(t, roads, 0.1, nearest=near)
+        assert np.allclose(near.sample(x, z), -0.25)
+        assert np.allclose(near.sample(np.arange(-30.0, -6.0), np.zeros(24)), 7.75)
+
+
+def test_a_steep_road_split_into_two_ways_has_the_same_nearest_ground():
+    s = np.arange(-40.0, 40.01, 2.0)
+    pts, ys = np.column_stack([s, np.zeros(len(s))]), 0.19 * s + 8.0
+    out = []
+    for roads in ([(pts, ys, 3.8)], [(pts[20:], ys[20:], 3.8), (pts[:21], ys[:21], 3.8)]):
+        t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
+        carve(t, roads, 0.1, nearest=near)
+        out.append(near.h)
+    assert np.array_equal(*out)
+    x = np.arange(-30.0, 30.1, 0.5)
+    assert np.abs(0.19 * x + 8.0 - 0.25 - Terrain(out[0], 1.6, -63.0, -63.0).sample(x, 0 * x)).max() < 0.25
+
+
 def test_the_nearest_carve_gives_each_of_two_roads_at_different_heights_its_own_ground():
     s = np.arange(-40.0, 40.01, 2.0)
-    low, high = ((np.column_stack([s, np.full(len(s), z)]), np.full(len(s), y), 3.0) for z, y in ((-3.2, 0.0), (3.2, 3.0)))
+    low, high = ((np.column_stack([s, np.full(len(s), z)]), np.full(len(s), y), 3.0) for z, y in ((-3.2, 0.0), (3.2, 2.0)))
     for roads in ([low, high], [high, low]):
         t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
         carve(t, roads, 0.1, nearest=near)
         x = np.arange(-30.0, 30.1, 0.5)
-        assert np.allclose(near.sample(x, np.full(len(x), 2.0)), 2.75)  # the upper road's edge
+        assert np.allclose(near.sample(x, np.full(len(x), 2.0)), 1.75)  # the upper road's edge
         assert np.allclose(near.sample(x, np.full(len(x), -2.0)), -0.25)
         assert t.sample(x, np.full(len(x), 1.0)).max() < 0.0  # the lower road reaches under it
 
