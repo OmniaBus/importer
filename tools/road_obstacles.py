@@ -1,0 +1,337 @@
+"""What stands in the carriageways of a built region: geometry above the road surface, away from the
+road's own edges, as JSON with height and collision told apart.
+
+    python tools/road_obstacles.py <region dir> [--json out.json] [--jobs 4] [--routes] [--worst 20]
+                                   [--step 0.15] [tile ...]
+
+`--routes`: count and list only what is within ROUTE_REACH of a bus route. Exit code 1 if anything
+solid is higher than `--step`.
+
+Kinds:
+- `slit`: a gap narrower than SLIT in the road's ground faces, filled by a sliver of another face.
+  Where that sliver reaches the kerb its vertices are pinned to the sidewalk or wall top and the
+  game stands a wall across the lane. `height` = that wall's height, 0 = flush (invisible).
+- `bare`: a non-road ground face under a road triangle that is drawn as a `roads_elevated_*` mesh
+  at the same level: the ground shows through the road; one finding per connected patch.
+  `height` = the face above the road.
+- `building`, `support`, `parapet`: these inside the carriageway, between `--step` and BUS_HEIGHT
+  above a road surface there. `height` = the highest such point.
+
+`collision`: whether the game collides with it. The ground's walls and faces are the collision mesh
+themselves (LOD 0); buildings and structures collide too. A flush slit has none.
+
+Not looked at: street furniture, trees, lamps and signs (points placed beside the road by their own
+rules), tunnel walls (tunnel_scan.py), rails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import sys
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+import shapely
+import trimesh
+import zstandard
+
+from omniabus_importer import ground_mesh as gm
+from omniabus_importer import heightfield
+from omniabus_importer import structures as st
+from omniabus_importer.grid import TileId
+from omniabus_importer.tile_build import Terrain
+
+SLIT = 0.05  # m: a narrower gap in the road is a slit
+SLIT_LENGTH = 0.3  # m inside the carriageway
+EDGE = 0.3  # m along the road's outline that belongs to the kerb
+BUS_HEIGHT = 3.2  # m
+ROUTE_REACH = 5.0  # m
+SAMPLE = 0.5  # m between the points tested on a building or structure
+LEVEL = 0.5  # m: an elevated road triangle this close to the ground face is at its level
+NEAR_HEIGHT = 5.0  # m: an explicit height of a ground face this near stands for the face there
+BARE_AREA = 0.2  # m²: a smaller bare patch is not reported
+PARAPET = 1.0  # m, where the part leaves the height to the game
+
+
+def part(region: Path, key: str, name: str) -> bytes:
+    return zstandard.ZstdDecompressor().decompress((region / key / f"{name}.zst").read_bytes())
+
+
+def closed(poly, width: float):
+    gaps = gm.slits(poly, width)
+    # Overlapping both sides by a lattice step, so the union has no hairline left.
+    return shapely.union_all([poly, *shapely.buffer(gaps, gm.QUANT, join_style="mitre")]) if len(gaps) else poly
+
+
+def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) -> list[dict]:
+    """Slits and bare patches of one arrangement. `terrain(x, z)`: the heightfield."""
+    road_cls = gm.CLASSES.index("road")
+    polys = np.array([g.polygon(f) for f in g.faces], dtype=object)
+    is_road = np.array([f.cls == road_cls for f in g.faces], bool)
+    out: list[dict] = []
+    if elevated is not None and len(elevated.tri):
+        fi, ti = shapely.STRtree(elevated.polys).query(polys, predicate="intersects")
+        # Per face: the parts under elevated triangles at its level (not those under a bridge above).
+        level: dict[int, list[tuple]] = {}
+        outline: dict[int, tuple] = {}
+        for f, t in zip(fi.tolist(), ti.tolist()):
+            if is_road[f]:
+                continue
+            tri = elevated.polys[t]  # clipped first: a terrain face may have thousands of vertices
+            piece = shapely.intersection(shapely.make_valid(shapely.clip_by_rect(polys[f], *tri.bounds)), tri)
+            if piece.area < 1e-4:
+                continue
+            c = shapely.point_on_surface(piece)
+            xz = np.array([[c.x, c.y]])
+            if f not in outline:
+                h, v = np.concatenate(g.faces[f].heights), g.xz[np.concatenate(g.faces[f].rings)] * gm.QUANT
+                outline[f] = h[h != gm.HEIGHTFIELD] * gm.QUANT, v[h != gm.HEIGHTFIELD]
+            # The nearest explicit height of the face's outline, else the terrain.
+            h, v = outline[f]
+            d = np.hypot(*(v - xz[0]).T)
+            near = int(np.argmin(d)) if len(d) else -1
+            y = float(h[near]) if near >= 0 and d[near] < NEAR_HEIGHT else float(terrain(xz[:, 0], xz[:, 1])[0])
+            dy = y - float(gm._plane_at(elevated.tri[[t]], xz)[0])
+            if abs(dy) < LEVEL:
+                level.setdefault(f, []).append((piece, c, dy))
+        for f, found in level.items():
+            for patch in shapely.get_parts(shapely.union_all([q for q, _, _ in found], grid_size=gm.QUANT)):
+                if patch.area < BARE_AREA:
+                    continue
+                here = [(dy, c.x, c.y) for _, c, dy in found if patch.distance(c) < 0.01]
+                if not here:
+                    continue
+                dy, x, z = max(here)
+                out.append({"kind": "bare", "x": x, "z": z, "size": round(patch.area, 2), "height": round(max(dy, 0.0), 3),
+                            "collision": True, "class": gm.CLASSES[g.faces[f].cls]})
+    if not is_road.any():
+        return out
+    road = shapely.union_all(polys[is_road])
+    whole = closed(road, SLIT)
+    # From the CLOSED road: eroding the road itself would eat the surroundings of every slit.
+    core = shapely.buffer(whole, -EDGE)
+    shapely.prepare(core)
+    road_y: dict[int, float] = {}
+    for f in np.nonzero(is_road)[0]:
+        for r, h in zip(g.faces[f].rings, g.faces[f].heights):
+            road_y.update(zip(r.tolist(), (h * gm.QUANT).tolist()))
+    gaps = shapely.get_parts(shapely.difference(whole, road))
+    gaps = gaps[shapely.intersects(core, gaps)] if len(gaps) else gaps
+    if not len(gaps):
+        return out
+    inside = shapely.point_on_surface(gaps)
+    gi, fi = shapely.STRtree(polys).query(inside, predicate="intersects")
+    faces_of: dict[int, list[int]] = {}
+    for i, f in zip(gi.tolist(), fi.tolist()):
+        faces_of.setdefault(i, []).append(f)
+    for i, (q, c) in enumerate(zip(gaps, inside)):
+        length = shapely.length(shapely.intersection(q, core)) / 2
+        if length < SLIT_LENGTH:
+            continue
+        height, name = 0.0, "none"
+        x0, z0, x1, z1 = q.bounds
+        for f in faces_of.get(i, []):
+            if is_road[f]:
+                continue
+            name = gm.CLASSES[g.faces[f].cls]
+            for r, h in zip(g.faces[f].rings, g.faces[f].heights):
+                p = g.xz[r] * gm.QUANT
+                box = ((p[:, 0] > x0 - 0.01) & (p[:, 0] < x1 + 0.01) & (p[:, 1] > z0 - 0.01) & (p[:, 1] < z1 + 0.01))
+                r, h, p = r[box], h[box], p[box]
+                near = shapely.dwithin(q, shapely.points(p), 0.01)
+                y = np.where(h == gm.HEIGHTFIELD, terrain(p[:, 0], p[:, 1]), h * gm.QUANT)
+                for v, yy in zip(r[near].tolist(), y[near].tolist()):
+                    height = max(height, abs(yy - road_y.get(v, yy)))
+        out.append({"kind": "slit", "x": c.x, "z": c.y, "size": round(length, 2), "height": round(height, 3),
+                    "collision": height > gm.EPS_Y, "class": name})
+    return out
+
+
+def _sampled(tri: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Points at most ~SAMPLE apart on the triangles (n, 3, 3), and each point's triangle."""
+    pts, own = [], []
+    side = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).max(axis=1)
+    steps = np.clip(np.ceil(side / SAMPLE), 1, 80).astype(int)
+    for n in np.unique(steps):
+        i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
+        keep = (i + j) <= n
+        u, v = i[keep] / n, j[keep] / n
+        w = np.stack([1 - u - v, u, v], axis=1)
+        sel = np.nonzero(steps == n)[0]
+        pts.append(np.einsum("kc,ncx->nkx", w, tri[sel]).reshape(-1, 3))
+        own.append(np.repeat(sel, len(w)))
+    return np.vstack(pts), np.concatenate(own)
+
+
+def solid_findings(kind: str, pts: np.ndarray, own: np.ndarray, roads: gm.Soup, core, step: float) -> list[dict]:
+    """The items (`own` per point) with points above a road surface inside `core`."""
+    if not len(pts):
+        return []
+    pi, ti = roads.tree.query(shapely.points(pts[:, [0, 2]]), predicate="intersects")
+    dy = pts[pi, 1] - gm._plane_at(roads.tri[ti], pts[pi][:, [0, 2]])
+    hit = (dy > step) & (dy < BUS_HEIGHT)
+    hit[hit] = shapely.contains_xy(core, pts[pi[hit], 0], pts[pi[hit], 2])
+    out = []
+    for o in np.unique(own[pi[hit]]):
+        k = np.nonzero(hit & (own[pi] == o))[0]
+        b = k[np.argmax(dy[k])]
+        out.append({"kind": kind, "x": float(pts[pi[b], 0]), "z": float(pts[pi[b], 2]), "size": len(np.unique(pi[k])),
+                    "height": round(float(dy[b]), 3), "collision": True, "class": str(int(o))})
+    return out
+
+
+def merged(found: list[dict], reach: float = 3.0) -> list[dict]:
+    """The findings of one kind with those within `reach` of each other joined (the triangles of one
+    building): the highest stands for all, `size` = the points of all."""
+    if not found:
+        return []
+    pts = shapely.points([(f["x"], f["z"]) for f in found])
+    group = shapely.get_parts(shapely.union_all(shapely.buffer(pts, reach / 2)))
+    out: dict[int, dict] = {}
+    for i, g in zip(*shapely.STRtree(group).query(pts, predicate="intersects")):
+        f, old = found[i], out.get(g)
+        size = f["size"] + (old["size"] if old else 0)
+        out[g] = {**(old if old and old["height"] >= f["height"] else f), "size": size}
+    return list(out.values())
+
+
+def structure_points(part_: dict) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Points on the supports' faces and the parapets of an unpacked structures.bin."""
+    sup, sup_own, par, par_own = [], [], [], []
+    k = 0
+    for i, d in enumerate(part_["decks"]):
+        for _, _, x, top, z, bottom, heading, length, width in d["supports"]:
+            c, s = np.cos(heading), np.sin(heading)
+            a, b = np.meshgrid(np.linspace(-length / 2, length / 2, max(2, int(length / SAMPLE) + 1)),
+                               np.linspace(-width / 2, width / 2, max(2, int(width / SAMPLE) + 1)))
+            y = np.arange(bottom, top + 1e-6, SAMPLE)
+            u, v = a.ravel(), b.ravel()
+            # `unpack` gives the heading as `carve` uses it: the long axis is (-sin, -cos).
+            foot = np.column_stack([x - s * u + c * v, z - c * u - s * v])
+            sup.append(np.column_stack([np.tile(foot[:, 0], len(y)), np.repeat(y, len(foot)), np.tile(foot[:, 1], len(y))]))
+            sup_own.append(np.full(len(sup[-1]), k))
+            k += 1
+        p = np.asarray(d["points"], float)
+        if len(p) < 2:
+            continue
+        n = st.left_normals(p[:, [0, 2]])
+        for side, w, kind, h in ((1, 3, d["parapet_left"], d["parapet_height_left"]),
+                                 (-1, 4, d["parapet_right"], d["parapet_height_right"])):
+            if kind == 0:
+                continue
+            for up in (0.5, 1.0):  # the middle and the top edge
+                e = np.column_stack([p[:, 0] + side * n[:, 0] * p[:, w], p[:, 1] + (h or PARAPET) * up,
+                                     p[:, 2] + side * n[:, 1] * p[:, w]])
+                par.append(_dense3(e))
+                par_own.append(np.full(len(par[-1]), i))
+    empty = (np.zeros((0, 3)), np.zeros(0, int))
+    return {"support": (np.vstack(sup), np.concatenate(sup_own)) if sup else empty,
+            "parapet": (np.vstack(par), np.concatenate(par_own)) if par else empty}
+
+
+def _dense3(p: np.ndarray) -> np.ndarray:
+    d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+    s = np.arange(0.0, d[-1] + SAMPLE, SAMPLE)
+    return np.column_stack([np.interp(s, d, p[:, k]) for k in range(3)])
+
+
+def _triangles(scene, prefix: str) -> np.ndarray:
+    out = [np.zeros((0, 3, 3))]
+    for name in scene.graph.nodes_geometry:
+        if name.startswith(prefix):
+            m, geom = scene.graph[name]
+            mesh = scene.geometry[geom]
+            out.append(trimesh.transform_points(mesh.vertices, m)[mesh.faces])
+    return np.concatenate(out)
+
+
+def _soup(tri: np.ndarray) -> gm.Soup:
+    return gm.Soup(tri.reshape(-1, 3), np.arange(3 * len(tri)))
+
+
+def scan_tile(job: tuple[str, str, list[str], float]) -> list[dict]:
+    root, key, parts, step = job
+    region = Path(root)
+    meta = json.loads(part(region, key, "tile.json"))
+    tm = meta["terrain"]
+    q = heightfield.unpack((region / key / "terrain.bin.zst").read_bytes(), tm["width"], tm["depth"])
+    terrain = Terrain(heightfield.decode(q, tm["offset"], tm["step"]), tm["spacing"], tm["min_x"], tm["min_z"])
+    scene = trimesh.load(io.BytesIO(part(region, key, "meshes.glb")), file_type="glb", process=False)
+    out = []
+    if "ground.bin" in parts:
+        elevated = _triangles(scene, "roads_elevated")
+        out += ground_findings(gm.GroundPart.decode(part(region, key, "ground.bin")), terrain.sample,
+                               _soup(elevated) if len(elevated) else None)
+    roads = _soup(_triangles(scene, "roads"))
+    if len(roads.tri):
+        core = shapely.buffer(closed(roads.footprint(), SLIT), -EDGE)
+        shapely.prepare(core)
+        walls = _triangles(scene, "buildings")
+        if len(walls):
+            near = roads.tree.query(shapely.box(walls[:, :, 0].min(1), walls[:, :, 2].min(1), walls[:, :, 0].max(1),
+                                                walls[:, :, 2].max(1)), predicate="intersects")[0]
+            walls = walls[np.unique(near)]
+        if len(walls):
+            out += merged(solid_findings("building", *_sampled(walls), roads, core, step))
+        if "structures.bin" in parts:
+            for kind, (pts, own) in structure_points(st.unpack(part(region, key, "structures.bin"))).items():
+                out += solid_findings(kind, pts, own, roads, core, step)
+    lines = [shapely.LineString(np.asarray(r["points"], float)[:, [0, 2]]) for r in meta.get("routes", [])
+             if len(r["points"]) > 1]
+    routes = shapely.union_all(lines) if lines else None
+    frame = TileId.parse(key).frame()
+    for f in out:
+        f["route"] = routes is not None and routes.distance(shapely.Point(f["x"], f["z"])) <= ROUTE_REACH
+        lon, lat, _ = frame.godot_to_geodetic(np.array([[f["x"], 300.0, f["z"]]]))
+        f |= {"tile": key, "x": round(f["x"], 2), "z": round(f["z"], 2), "lat": round(float(lat[0]), 6),
+              "lon": round(float(lon[0]), 6)}
+    return out
+
+
+def summary(found: list[dict], step: float) -> dict:
+    out: dict = {}
+    for f in found:
+        s = out.setdefault(f["kind"], {"all": 0, "higher": 0, "higher_solid": 0, "higher_solid_route": 0, "max": 0.0})
+        high = f["height"] > step
+        s["all"] += 1
+        s["higher"] += high
+        s["higher_solid"] += high and f["collision"]
+        s["higher_solid_route"] += high and f["collision"] and f["route"]
+        s["max"] = max(s["max"], f["height"])
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("region", type=Path)
+    ap.add_argument("tiles", nargs="*")
+    ap.add_argument("--json", type=Path)
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--routes", action="store_true")
+    ap.add_argument("--step", type=float, default=0.15)
+    ap.add_argument("--worst", type=int, default=20)
+    a = ap.parse_args(argv)
+    entries = json.loads((a.region / "manifest.json").read_text())["tiles"]
+    jobs = [(str(a.region), k, list(entries[k]["parts"]), a.step) for k in a.tiles or sorted(entries)]
+    if a.jobs > 1 and len(jobs) > 1:
+        with Pool(a.jobs) as pool:
+            found = [f for r in pool.imap(scan_tile, jobs, 1) for f in r]
+    else:
+        found = [f for j in jobs for f in scan_tile(j)]
+    if a.routes:
+        found = [f for f in found if f["route"]]
+    found.sort(key=lambda f: (-f["height"], f["tile"], f["x"]))
+    if a.json:
+        a.json.write_text(json.dumps({"region": str(a.region), "step": a.step, "summary": summary(found, a.step),
+                                      "found": found}, indent=1))
+    print(json.dumps(summary(found, a.step), indent=1))
+    for f in found[:a.worst]:
+        print(json.dumps(f))
+    return int(any(f["height"] > a.step and f["collision"] for f in found))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
