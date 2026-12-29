@@ -283,13 +283,16 @@ def test_routes_are_split_into_pieces_with_shared_vertices(built):
     assert line["osm_relation"] == 500 and line["ref"] == "99" and line["name"] == "Bus 99: Alpha => Beta"
     assert line["stops"] == [20, 21]
     assert len(line["tiles"]) >= 3 and [p["tile"] for p in line["pieces"]] == line["tiles"]
-    pieces = []
+    pieces, served = [], []
     for ref in line["pieces"]:
         key = ref["tile"]
         (p,) = [r for r in view.metas[key]["routes"] if r["osm_relation"] == 500 and r["seq"] == ref["seq"]]
-        assert set(p) == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
+        assert set(p) - {"stops"} == {"osm_relation", "ref", "name", "seq", "points", "lane_offsets"}
+        assert p.get("stops") != []  # left out when the piece has no stop
+        served += p.get("stops", [])
         assert len(p["points"]) == len(p["lane_offsets"]) >= 2
         pieces.append(view._move(key, p["points"]))
+    assert served == [[20, 0, "right"], [21, 0, "right"]]  # each stop on one piece, no platforms here
     for a, b in zip(pieces, pieces[1:]):
         assert a[-1] == pytest.approx(b[0], abs=2e-3)  # the same split vertex, in both frames
     pts = np.vstack([pieces[0]] + [p[1:] for p in pieces[1:]])

@@ -5,7 +5,10 @@ import pytest
 
 from omniabus_importer.geo import EnuFrame
 from omniabus_importer.grid import TileId, tile_lon
-from omniabus_importer.route_pieces import MIN_PIECE_LENGTH, _length, split_lonlat, stitch
+from omniabus_importer.osm_routes import Route, ServedStop
+from omniabus_importer.route_pieces import (MIN_PIECE_LENGTH, _length, place_stops, split_lonlat, stitch,
+                                            stops_of_pieces)
+from conftest import _lonlat
 
 # A 2 x 2 block of z17 tiles; the helper frame sits on their common corner.
 Z = 17
@@ -182,3 +185,69 @@ def test_spawn_direction_stays_in_its_run():
     assert np.allclose(_run_direction(pts, run, 0), [2, 0, 0])  # not across the gap into run 1
     assert np.allclose(_run_direction(pts, run, 2), [2, 0, 0])  # at the run's end: from behind
     assert np.allclose(_run_direction(pts, run, 3), [0, 0, 20])
+
+
+def _served_route(points, stops, breaks=()):
+    """A Route through `points` with served stops (key, name, point, platform key, platform point), all in metres."""
+    def at(p):
+        return _lonlat(*p)[::-1]
+    r = Route(1, "1", "", {}, points=[_lonlat(*p) for p in points], breaks=list(breaks))
+    r.served = [ServedStop(k, n, at(p), pk, at(pp) if pp else None) for k, n, p, pk, pp in stops]
+    return r
+
+
+def test_place_stops_side_per_direction():
+    """One stop node serves both directions; each relation lists its own platform."""
+    out = _served_route([(0, 0), (500, 0)], [(7, "A", (200, 0), 8, (200, -5))])
+    back = _served_route([(500, 0), (0, 0)], [(7, "A", (200, 0), 9, (200, 5))])
+    wrong = _served_route([(500, 0), (0, 0)], [(7, "A", (200, 0), 8, (200, -5))])
+    assert [e for _s, e in place_stops(out, {})[0]] == [[7, 8, "right"]]
+    assert [e for _s, e in place_stops(back, {})[0]] == [[7, 9, "right"]]
+    assert [e for _s, e in place_stops(wrong, {})[0]] == [[7, 8, "left"]]
+
+
+def test_place_stops_falls_back_to_a_platform_of_the_name_on_the_right():
+    r = _served_route([(0, 0), (500, 0)], [(7, "A", (200, 0), 0, None), (6, "", (300, 0), 0, None)])
+
+    def names(**at):
+        return {"A": [(int(k[1:]), _lonlat(*p)[::-1]) for k, p in at.items()], "": [(5, _lonlat(300, -3)[::-1])]}
+
+    def first(platforms):
+        return place_stops(r, platforms)[0][0][1]
+
+    assert first(names(p1=(200, 4), p2=(215, -4), p3=(230, -4))) == [7, 2, "right"], "the nearest on the right"
+    assert first(names(p1=(200, 4))) == [7, 0, "right"], "left of the bus: not its platform"
+    assert first(names(p1=(245, -4))) == [7, 0, "right"], "more than 40 m away"
+    assert place_stops(r, names())[0][1][1] == [6, 0, "right"], "an unnamed stop matches no name"
+    assert first(names(p7=(200, 0), p2=(200, -4))) == [7, 2, "right"], "the stop itself is not its platform"
+    assert first(names(p7=(200, 0))) == [7, 0, "right"]
+
+
+def test_a_stop_just_before_the_next_chain_is_on_that_chain():
+    """A gap of 20 m: the chains' end and start are the same distance along the route, but not the same place."""
+    r = _served_route([(0, 0), (300, 0), (320, 0), (900, 0)], [(1, "", (318, 0), 0, None)], breaks=[2])
+    got = {k: [(round(s), e[0]) for s, e in v] for k, v in place_stops(r, {}).items()}
+    assert got == {0: [], 2: [(0, 1)]}
+
+
+def test_place_stops_skips_stops_away_from_the_route_and_splits_at_gaps():
+    pts = [(0, 0), (300, 0), (900, 0), (900, 300)]
+    r = _served_route(pts, [(1, "", (0, 0), 0, None), (2, "", (300, 0), 0, None), (3, "", (600, 400), 0, None),
+                            (4, "", (900, 0), 0, None), (5, "", (900, 300), 0, None)], breaks=[2])
+    got = {k: [(round(s, -1), e[0]) for s, e in v] for k, v in place_stops(r, {}).items()}
+    assert got == {0: [(0, 1), (300, 2)], 2: [(0, 4), (300, 5)]}, "3 is on a missing way"
+
+
+def test_stops_go_to_the_piece_that_passes_them():
+    tile = TILES[0]
+    west, _s, east, _n = tile.bounds()
+    lat = tile.centre()[1]
+    lonlat = [(west - 0.001, lat), (east + 0.001, lat)]
+    pieces = split_lonlat(lonlat, Z)
+    assert len(pieces) == 3
+    r = Route(1, "1", "", {}, points=lonlat)
+    r.served = [ServedStop(i, "", (lat, lon), 0, None)
+                for i, lon in enumerate((west - 0.001, west - 0.0002, west, west + 0.0002, east + 0.001))]
+    got = stops_of_pieces(pieces, place_stops(r, {})[0])
+    assert [[e[0] for e in es] for es in got] == [[0, 1, 2], [3], [4]]
+    assert stops_of_pieces([], []) == []

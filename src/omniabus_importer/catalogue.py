@@ -30,7 +30,7 @@ import zstandard
 from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES, valid_snapshot
 from .climb import ClimbDem, variant_climbs
 from .run_times import RunTimes, run_times
-from .stop_match import Track, match_stops
+from .stop_match import STOP_ROUTE_MAX_M, Track, match_stops
 
 FORMAT_VERSION = "0.1"
 MAJOR = FORMAT_VERSION.split(".")[0]
@@ -45,9 +45,6 @@ MUNICIPALITY_MAX_LEVEL = 8
 # carries the same name and is at most PLATFORM_NAME_MATCH_M away.
 PLATFORM_MATCH_M = 150.0
 PLATFORM_NAME_MATCH_M = 400.0
-# A stop farther from the route than this (a wrong member, or the route's ways are elsewhere)
-# leaves its variant without distances and times.
-STOP_ROUTE_MAX_M = 150.0
 
 
 class CatalogueError(ValueError):
@@ -236,6 +233,11 @@ def chain_nodes(way_ids: list[int], ways: dict[str, list]) -> tuple[list[list[li
 # --------------------------------------------------------------------------- lines
 
 
+def stop_id(key: str) -> int:
+    """The published id of a stop element: a node id, or minus a way id."""
+    return int(key[1:]) * (1 if key[0] == "n" else -1)
+
+
 @dataclass
 class Stop:
     key: str  # "n<id>" / "w<id>" of the element giving the position
@@ -246,7 +248,7 @@ class Stop:
 
     @property
     def osm_id(self) -> int:
-        return int(self.key[1:]) * (1 if self.key[0] == "n" else -1)
+        return stop_id(self.key)
 
 
 @dataclass
@@ -272,7 +274,10 @@ class Line:
     variants: list[Variant] = field(default_factory=list)
 
 
-def _stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
+def pair_stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
+    """(stops in member order, quality issues, missing members) of a route relation: each stop position
+    with the platform listed next to it. `places`: "n<id>" / "w<id>" -> name, lat, lon (micro-degrees).
+    The tile build pairs with this function too (`Route.served`)."""
     entries: list[dict] = []  # {stop: key|None, platform: key|None}
     missing = 0
 
@@ -333,7 +338,7 @@ def build_variant(rid: int, rel: dict, merged: dict) -> Variant:
     entries, gaps, missing_ways = chain_nodes(way_ids, {str(w): [(*n, w, k) for k, n in enumerate(ways[str(w)])]
                                                         for w in way_ids if str(w) in ways})
     chains = [[(n[1], n[2]) for n in c] for c in entries]
-    stops, issues, missing_stops = _stops(members, merged["places"])
+    stops, issues, missing_stops = pair_stops(members, merged["places"])
     if gaps or missing_ways:
         issues.add("gap")
     if missing_ways or missing_stops:

@@ -13,12 +13,18 @@ from piece to piece by end-point matching across tiles.
 
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .grid import MAX_LAT, TileId, apply, godot_transform, tile_lat, tile_lon
+from .stop_match import STOP_ROUTE_MAX_M, LatLon, Track, match_stops, nearest_distance, side_of
+
+if TYPE_CHECKING:
+    from .osm_routes import Route
 
 MIN_PIECE_LENGTH = 0.05  # m, shorter pieces (a line clipping a tile corner) merge into the previous one
 MATCH_TOLERANCE = 0.05  # m, end point of one piece to the start point of the next (ADR 0019 §4.8)
@@ -106,6 +112,49 @@ def split_lonlat(lonlat, z: int) -> list[Piece]:
     return out
 
 
+# --------------------------------------------------------------------------- stops on the pieces
+
+PLATFORM_REACH = 40.0  # m: a stop without a platform of its own takes one of its name this close, on its right
+
+
+def place_stops(route: Route, platforms: dict[str, list[tuple[int, LatLon]]]) -> dict[int, list[tuple[float, list]]]:
+    """The stops `route` serves, in its stop order, per chain (`route.chains()`, by its first point):
+    (metres along the chain, the tile's `[stop key, platform | 0, side]`).
+
+    The platform is the one the relation lists with the stop, else the nearest of `platforms` (name
+    -> key, (lat, lon)) within PLATFORM_REACH that lies right of the bus. A stop farther than
+    STOP_ROUTE_MAX_M from the route is left out: its way is missing from the extract, or it is no
+    stop of this route."""
+    chains = [c for c in route.chains() if len(c) >= 2]
+    track = Track([[route.points[i][::-1] for i in c] for c in chains])
+    served = [st for st, d in zip(route.served, nearest_distance(track, [st.at for st in route.served]))
+              if d <= STOP_ROUTE_MAX_M]
+    out: dict[int, list[tuple[float, list]]] = {c.start: [] for c in chains}
+    for st, m in zip(served, match_stops(track, [st.at for st in served], [st.platform_at for st in served]) or []):
+        platform, side = st.platform, "right"
+        if st.platform_at is not None:
+            side = side_of(track, m.s, st.platform_at)
+        elif st.name:
+            near = sorted((_length([st.at[::-1], at[::-1]]), key, at) for key, at in platforms.get(st.name, [])
+                          if key != st.key)  # another relation may list the stop itself as a platform
+            platform = next((key for d, key, at in near
+                             if d <= PLATFORM_REACH and side_of(track, m.s, at) == "right"), 0)
+        k = bisect.bisect_right(track.first_seg, m.seg) - 1
+        out[chains[k].start].append((m.s - float(track.cum[track.first_seg[k]]), [st.key, platform, side]))
+    return out
+
+
+def stops_of_pieces(pieces: list[Piece], stops: list[tuple[float, list]]) -> list[list]:
+    """The entries of `stops` (`place_stops` of this chain) on each of the chain's `pieces`. A stop
+    exactly on a tile edge belongs to the piece that ends there."""
+    ends = np.cumsum([Track([[p[::-1] for p in piece.lonlat]]).length for piece in pieces])
+    out: list[list] = [[] for _ in pieces]
+    for s, entry in stops:
+        k = int(np.searchsorted(ends, s - 0.001))  # rounding of the lengths
+        out[min(k, len(pieces) - 1)].append(entry)
+    return out
+
+
 # --------------------------------------------------------------------------- stitching reference
 
 
@@ -122,7 +171,7 @@ def stitch(tiles: dict[str, dict], relation: int, start_tile: str, start_seq: in
     tile.json), starting at piece (start_tile, start_seq), as the game's `from_store` does: from each
     piece's last point continue with the piece of the same relation in a neighbouring tile (or the
     same tile) whose first point lies within `tolerance` metres. Returns the chain of
-    {tile, seq, points (in the start tile's frame), lane_offsets, gap (m to the previous piece)}.
+    {tile, seq, points (in the start tile's frame), lane_offsets, stops, gap (m to the previous piece)}.
     Stops where no piece matches (end of the relation, a missing tile, or a gap in OSM)."""
     cache: dict = {}
     anchor = TileId.parse(start_tile)
@@ -130,7 +179,7 @@ def stitch(tiles: dict[str, dict], relation: int, start_tile: str, start_seq: in
     cur = next(r for r in by_tile[start_tile] if r["seq"] == start_seq)
     cur_tile = start_tile
     out = [{"tile": cur_tile, "seq": cur["seq"], "points": np.asarray(cur["points"], float),
-            "lane_offsets": cur["lane_offsets"], "gap": 0.0}]
+            "lane_offsets": cur["lane_offsets"], "stops": cur.get("stops", []), "gap": 0.0}]
     used = {(cur_tile, cur["seq"])}
     while True:
         here = TileId.parse(cur_tile)
@@ -158,13 +207,14 @@ def stitch(tiles: dict[str, dict], relation: int, start_tile: str, start_seq: in
         used.add((cur_tile, cur["seq"]))
         m = _frame_transform(TileId.parse(cur_tile), anchor, cache)
         out.append({"tile": cur_tile, "seq": cur["seq"], "points": apply(m, np.asarray(cur["points"], float)),
-                    "lane_offsets": cur["lane_offsets"], "gap": d})
+                    "lane_offsets": cur["lane_offsets"], "stops": cur.get("stops", []), "gap": d})
 
 
 def variant(tiles: dict[str, dict], relation: int, stop_ids: list[int]) -> dict:
     """One line variant stitched from the tiles as the game does it (ADR 0019 §4.8): start at the
     piece of `relation` in the first stop's tile nearest that stop, follow `stitch`, then match the
-    stops (`stop_ids`, catalogue ids) by id. Everything in the start tile's frame.
+    stops (`stop_ids`, catalogue ids) by id. `served`: `[stop key, platform, side, tile, seq]` of every
+    stop on the pieces, in route order. Everything in the start tile's frame.
     Raises LookupError if the first stop or a piece of the relation in its tile is missing."""
     owner = {s["osm_id"]: (k, s) for k, t in tiles.items() for s in t.get("stops", [])}
     if not stop_ids or stop_ids[0] not in owner:
@@ -203,7 +253,8 @@ def variant(tiles: dict[str, dict], relation: int, stop_ids: list[int]) -> dict:
             "pieces": [{"tile": c["tile"], "seq": c["seq"], "points": len(c["points"]), "gap": round(c["gap"], 4)}
                        for c in chain],
             "length_m": round(float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()), 2),
-            "points": [[round(float(v), 3) for v in p] for p in pts], "lane_offsets": offs, "stops": stops}
+            "points": [[round(float(v), 3) for v in p] for p in pts], "lane_offsets": offs, "stops": stops,
+            "served": [[*e, c["tile"], c["seq"]] for c in chain for e in c["stops"]]}
 
 
 def tile_metas(region) -> dict[str, dict]:

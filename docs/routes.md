@@ -44,6 +44,24 @@ tile:
 - A gap in the relation (ways that do not connect, or a way missing from OSM) ends a piece
   without a continuation. That piece's last point is not on the tile edge.
 
+- `stops` (optional, additive; ADR 0020 §1, WP-S1): the stops this relation serves on this piece,
+  `[[stop key, platform, side], ...]` in the order of the catalogue's variant. Left out when there
+  are none, so such a piece is byte-identical to before.
+  - `stop key`: the catalogue's stop id (the stop position, else the platform; negative for ways).
+  - `platform`: the platform's id by the same convention; the stop key again for a stop that only has
+    a platform; `0` = none known. The pairing is per relation (one stop node often serves both
+    directions) and is the catalogue's own function (`catalogue.pair_stops`). Only a stop left without
+    a platform takes the nearest platform of its name within 40 m on the right of the bus.
+  - `side`: `"right"` or `"left"` of the travel direction, from the platform's position beside the
+    route within 30 m of the stop; `"right"` without a platform.
+  - The piece is the one that passes the stop (`stop_match.py`, the catalogue's `stop_m` rule), also
+    where a street is driven twice. A stop exactly on a tile edge belongs to the piece that ends
+    there; its own `stops` entry may lie in the neighbouring tile. A stop more than 150 m from the
+    relation's ways (as far as the extract has them) is on no piece.
+  - No distances or times: those are in the line catalogue (`stop_m`, `run_s`).
+  - Linz, 2026-12-01: 248 relations, 3058 stops, 58 of them `left` (tram island platforms, termini,
+    a few bus stations). Lines 38 and 33: every stop has a platform, all on the right.
+
 **Stitching (reference: `route_pieces.stitch`, `route_pieces.variant`).** Start with the piece of
 the relation in the start stop's tile that is nearest the stop (distance to its segments). A
 piece whose nearest point to the stop is its very last point loses: a circular line ends next to
@@ -57,7 +75,8 @@ is not loaded (ADR 0019 §4.8 decides which).
 
 Golden reference for the game: `tests/fixtures/routes/line38.json`. It holds both directions of
 line 38 (r32260, r1148636), stitched from the Linz extract of 2026-12-01, in the frame of each
-variant's start tile, with the tile and `seq` of every piece and the stops matched by id.
+variant's start tile, with the tile and `seq` of every piece, the stops matched by id, and `served`:
+`[stop key, platform, side, tile, seq]` of the pieces' `stops` in route order.
 `tools/routes_golden.py` writes it.
 
 ### `stops`
