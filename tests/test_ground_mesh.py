@@ -711,17 +711,62 @@ def _orient(q, outer=True):
     return q if (gm._ring_area(q) > 0) == outer else q[::-1]
 
 
-def test_a_folded_needle_is_untwisted():
-    ring = _orient(NEEDLE)
-    assert gm._crossing(ring) is not None
-    for rot in range(len(ring)):  # wherever the ring starts
+def _part_of(rings_by_face):
+    """A GroundPart from faces given as (class, [rings of (x, z) mm])."""
+    pts = np.vstack([np.asarray(q) for _, rs in rings_by_face for q in rs])
+    xz, inv = np.unique(pts, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    faces, pos = [], 0
+    for c, rs in rings_by_face:
+        idx = []
+        for q in rs:
+            idx.append(inv[pos:pos + len(q)])
+            pos += len(q)
+        faces.append(gm.Face(c, idx, [np.full(len(r), gm.HEIGHTFIELD) for r in idx]))
+    return gm.GroundPart(xz.astype(np.int64), faces)
+
+
+def _needle_scene():
+    """The needle with the road face beside its long side and the path face beside its tip edge
+    (as in tile 14/8841/5676: they share the needle's edges)."""
+    needle = _orient(NEEDLE)
+    area = Polygon(needle).buffer(0)
+
+    def beside(chain, far):  # a face on the other side of the chain (vertices shared with the needle)
+        mid = chain.mean(axis=0)
+        d = chain[-1] - chain[0]
+        nrm = np.array([-d[1], d[0]], float) / np.hypot(*d)
+        if area.contains(Point(*(mid + nrm * 50.0))):  # the needle's side (50 mm out)
+            nrm = -nrm
+        return _orient(np.vstack([chain, np.round(mid + nrm * far).astype(np.int64)]))
+    road = beside(NEEDLE[[2, 1, 0]], 400)  # 638, 467, 35 (the road edge)
+    path = beside(NEEDLE[[0, 25]], 300)  # 35, 508 (the path edge)
+    return [(0, [needle]), (gm.CLASSES.index("road"), [road]), (gm.CLASSES.index("path"), [path])]
+
+
+def _edge_uses(part):
+    uses = {}
+    for f in part.faces:
+        for r in f.rings:
+            for k in range(len(r)):
+                e = tuple(sorted((int(r[k]), int(r[(k + 1) % len(r)]))))
+                uses[e] = uses.get(e, 0) + 1
+    return uses
+
+
+def test_a_folded_needle_is_repaired_with_the_faces_beside_it():
+    scene = _needle_scene()
+    assert [i for i, _, _ in gm.check_faces(_part_of(scene))] == [0]
+    lone = sum(1 for n in _edge_uses(_part_of(scene)).values() if n == 1)
+    for rot in range(len(NEEDLE)):  # wherever the needle's ring starts
+        faces = [(c, [np.roll(rs[0], -rot, axis=0)]) if c == 0 else (c, rs) for c, rs in scene]
         st = {}
-        out = gm._untwist([(0, [np.roll(ring, -rot, axis=0)])], st)
-        q = out[0][1][0]
-        assert gm._crossing(q) is None, rot
-        assert Polygon(q).is_valid and st == {"untwisted": 1}
-        assert len(q) == len(ring) - 2  # the tip and the vertex beside it
-        assert abs(Polygon(q).area - Polygon(ring).area) < gm.MAX_TWIST_AREA
+        part = _part_of(gm._untwist(faces, st))
+        assert st == {"untwisted": 1}, rot
+        assert gm.check_faces(part) == [], rot  # no face and no chunk outline the game rejects
+        # The vertex went into the edge in every face that has it: no edge is left with one face
+        # (the scene's outer edges have one before and after).
+        assert sum(1 for n in _edge_uses(part).values() if n == 1) == lone, rot
 
 
 def test_a_real_self_crossing_is_left_for_the_check():
@@ -736,20 +781,25 @@ def test_a_real_self_crossing_is_left_for_the_check():
 def test_check_faces_takes_what_the_game_takes():
     sq = np.array([[0, 0], [10000, 0], [10000, 10000], [0, 10000]], np.int64)
     hf = gm.HEIGHTFIELD
-    # A spur out and back along one edge (the game inserts the constraint once) and a hole
-    # touching the outer ring at a shared vertex are fine.
-    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0]]])
+    # A spur out and back along one edge (the game inserts the constraint once), a hole touching
+    # the outer ring at a shared vertex and a vertex on another edge of the ring (a T, which the
+    # triangulation splits there) are fine.
+    xz = np.vstack([sq, [[5000, 5000], [5000, 2000], [7000, 2000], [7000, 0], [3000, 0], [0, 5000]]])
     spur = gm.Face(0, [np.array([0, 7, 1, 2, 4, 2, 3])], [np.full(7, hf)])
     touch = gm.Face(0, [np.array([0, 7, 1, 2, 3]), np.array([7, 6, 5])], [np.full(5, hf), np.full(3, hf)])
-    assert gm.check_faces(gm.GroundPart(xz, [spur, touch])) == []
-    # The needle as it came out of the build: rejected.
-    needle = _orient(NEEDLE)
-    part = gm.GroundPart(needle, [gm.Face(0, [np.arange(len(needle))], [np.full(len(needle), hf)])])
-    assert len(gm.check_faces(part)) == 1
+    tee = gm.Face(0, [np.array([0, 1, 2, 3, 8, 9])], [np.full(6, hf)])  # a dent whose tip touches edge 0-1
+    for f in (spur, touch, tee):
+        assert gm.check_faces(gm.GroundPart(xz, [f])) == []
+    # The needle as it came out of the build, and two faces overlapping (the chunk outline of
+    # one crosses the other's): rejected.
+    assert len(gm.check_faces(_part_of([(0, [_orient(NEEDLE)])]))) == 1
+    a = _orient(sq)
+    b = _orient(np.array([[5000, -5000], [15000, -5000], [15000, 5000], [5000, 5000]], np.int64))
+    assert gm.check_faces(_part_of([(0, [a]), (0, [b])]))
 
 
 def test_quantise_hands_the_game_no_folded_needle():
-    poly = Polygon(_orient(NEEDLE) * gm.QUANT)
-    assert not poly.is_valid
-    part = gm._quantise([poly], np.array([0]), {})
+    polys = [Polygon(rs[0] * gm.QUANT) for _, rs in _needle_scene()]
+    assert not polys[0].is_valid
+    part = gm._quantise(polys, np.array([0, gm.CLASSES.index("road"), gm.CLASSES.index("path")]), {})
     assert gm.check_faces(part) == []
