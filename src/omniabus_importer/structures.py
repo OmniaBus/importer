@@ -87,7 +87,10 @@ BURIED_TOLERANCE = 0.3  # m a tube roof (with its shell) may stand above the gro
 MIN_TUBE_LENGTH = 6.0  # m: a shorter buried stretch between a portal and the other end is no tube (open cutting)
 SHARED_GAP = 3.0  # m: tunnel carriageways whose clear spaces come closer than this share one tube
 MERGE_STEP = 2.5  # m: tubes whose floors differ more (stacked levels of a station) keep their own tubes
-MERGE_TOLERANCE = 1.5  # m a merged tube's walls, ceiling and floor may stand off what it holds
+MERGE_TOLERANCE = 1.5  # m a merged tube's walls may stand off what it holds
+ROOF_SLACK = 0.3  # m a merged tube's roof may stand above the highest ceiling it holds
+FLOOR_SLACK = 0.3  # m its floor may lie below the lowest floor it holds
+ROOM_TOLERANCE = ROOF_SLACK + FLOOR_SLACK  # m the room (ceiling - floor) may vary along one piece
 MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
@@ -1722,10 +1725,10 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
     """The tubes of a bore: (tube, dense points, dense floor) per piece. Stations it gave up are
-    left out (OPEN ends there). The rest is cut into pieces wherever what the tube holds changes
-    by more than MERGE_TOLERANCE (a widening over a ramp); each piece is wide and high enough
-    for everything in it, its centre shifted towards the wider side. Pieces share their cut
-    stations."""
+    left out (OPEN ends there). The rest is cut into pieces wherever its width changes by more
+    than MERGE_TOLERANCE (a widening over a ramp) or its room (ceiling - floor of what it holds)
+    by more than ROOM_TOLERANCE; each piece is wide and high enough for everything in it, its
+    centre shifted towards the wider side. Pieces share their cut stations."""
     n = len(b.p)
     nl = left_normals(b.p)
     # A tube taken in maps onto every other station of a host running at an angle or with
@@ -1748,14 +1751,32 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
         k = i
         while k < j:
             c = k + 1
-            while c < j and all(float(np.ptp(v[k:c + 2])) <= MERGE_TOLERANCE for v in (b.left, b.right, room)):
+            while c < j and all(float(np.ptp(v[k:c + 2])) <= MERGE_TOLERANCE for v in (b.left, b.right)) and \
+                    float(np.ptp(room[k:c + 2])) <= ROOM_TOLERANCE:
                 c += 1
             sl = slice(k, c + 1)
             L, R = float(b.left[sl].max()), float(b.right[sl].max())
             pts = b.p[sl] + nl[sl] * ((L - R) / 2)
-            tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, b.lo[sl].copy(), float(min(L + R, MAX_TUBE_WIDTH)),
-                      float(min(room[sl].max(), MAX_TUBE_HEIGHT)), b.portal_start and k == 0,
-                      b.portal_end and c == n - 1)
+            height = float(min(room[sl].max(), MAX_TUBE_HEIGHT))
+            # One height per piece: its roof (floor + height) follows the highest ceiling it holds
+            # (within ROOF_SLACK), its floor at most FLOOR_SLACK below the lowest floor (hidden under
+            # the road or the track bed). A piece of one step whose room changes more (where a
+            # wider tube takes a lower or higher one in) keeps the ceiling and lowers the floor:
+            # no roof standing up to MERGE_STEP above what it holds (out of the ground).
+            # (Where one-step pieces meet the next piece, the floor steps by up to MERGE_STEP: an
+            # open slot beside the roads like the wall slots between pieces of different widths.)
+            floor = b.hi[sl] - height
+            if float(np.ptp(room[sl])) <= ROOM_TOLERANCE:
+                floor = np.maximum(b.lo[sl] - FLOOR_SLACK, floor)
+            # At a real portal the opening shows the floor: no pit under the road or track there
+            # (the roof gives instead; the portal facade covers it).
+            if b.portal_start and k == 0:
+                floor[0] = max(floor[0], b.lo[k] - FLOOR_SLACK)
+            if b.portal_end and c == n - 1:
+                floor[-1] = max(floor[-1], b.lo[c] - FLOOR_SLACK)
+            floor = np.minimum(b.lo[sl], floor)  # (a room over MAX_TUBE_HEIGHT: the floor, not the roof)
+            tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, floor, float(min(L + R, MAX_TUBE_WIDTH)),
+                      height, b.portal_start and k == 0, b.portal_end and c == n - 1)
             out.append((tb, tb.pts, tb.y))
             k = c
     return out
