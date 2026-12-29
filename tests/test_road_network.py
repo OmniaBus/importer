@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import from_origin
 
@@ -129,18 +130,27 @@ def test_the_ground_under_a_steep_road_follows_the_road_point_beside_it():
     assert 0.0 < (road - near.sample(x, z)).min() and (road - near.sample(x, z)).max() < 0.5
 
 
-def test_a_road_under_a_bridge_end_keeps_its_ground():
-    # Nibelungenbrücke, Linz: a wide approach ends at the abutment, a narrow road passes under it 8 m
-    # lower. The cells they share lie deeper inside the approach, but the lower road is their ground.
+@pytest.mark.parametrize("height", [2.6, 8.0])  # just over LEVELS; the Nibelungenbrücke
+def test_a_road_under_a_bridge_end_keeps_its_ground(height):
+    # Nibelungenbrücke, Linz: a wide approach ends at the abutment, a narrow road passes under
+    # it. The cells they share lie deeper inside the approach, but the lower road is their ground.
     s = np.arange(-40.0, 40.01, 2.0)
     below = (np.column_stack([np.full(len(s), 2.0), s]), np.zeros(len(s)), 2.5)
-    above = (np.column_stack([np.arange(-40.0, 0.01, 2.0), np.zeros(21)]), np.full(21, 8.0), 8.0)
+    above = (np.column_stack([np.arange(-40.0, 0.01, 2.0), np.zeros(21)]), np.full(21, height), 8.0)
     x, z = (a.ravel() for a in np.meshgrid(np.arange(-0.5, 4.6, 0.5), np.arange(-20.0, 20.1, 0.5)))
     for roads in ([below, above], [above, below]):
         t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
         carve(t, roads, 0.1, nearest=near)
         assert np.allclose(near.sample(x, z), -0.25)
-        assert np.allclose(near.sample(np.arange(-30.0, -6.0), np.zeros(24)), 7.75)
+        assert np.allclose(near.sample(np.arange(-30.0, -6.0), np.zeros(24)), height - 0.25)
+
+
+def test_the_nearest_carve_of_a_level_road_is_the_carve_itself_shoulder_included():
+    s = np.arange(-40.0, 40.01, 2.0)
+    t, near = (Terrain(np.full((80, 80), 3.0), 1.6, -63.0, -63.0) for _ in range(2))
+    weight = carve(t, [(np.column_stack([s, np.zeros(len(s))]), np.zeros(len(s)), 3.8)], 0.1, nearest=near)
+    assert ((weight > 0.1) & (weight < 0.9)).any()
+    assert np.array_equal(t.h, near.h)
 
 
 def test_a_steep_road_split_into_two_ways_has_the_same_nearest_ground():
