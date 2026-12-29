@@ -836,6 +836,12 @@ def test_untwist_never_puts_a_vertex_into_an_edge_along_the_tile_edge():
     tip = a + (b - a) * 3 // 10
     ring = np.array([a, b, [10000, 10000], [5000, 10000], tip, [2000, 10000], [0, 10000]], np.int64)
     st = {}
-    out = gm._untwist([(0, [ring])], st, boundary={tuple(a.tolist()), tuple(b.tolist())})
+    out = gm._untwist([(0, [ring])], st, boundary={frozenset((tuple(a.tolist()), tuple(b.tolist())))})
     assert out[0][1][0].tolist() == ring.tolist() and st == {"untwist_skipped": 1}
     assert gm.check_faces(_part_of(out))
+    # The same edge as a chord between two tile-edge points that are not neighbours along the tile
+    # edge (a road cutting a tile corner): inside the tile, repaired.
+    c = (10000, 0)  # a tile-edge point between them
+    st = {}
+    out = gm._untwist([(0, [ring])], st, boundary={frozenset((tuple(a.tolist()), c)), frozenset((c, tuple(b.tolist())))})
+    assert st == {"untwisted": 1} and gm.check_faces(_part_of(out)) == []

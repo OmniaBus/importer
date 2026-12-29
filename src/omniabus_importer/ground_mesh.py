@@ -389,8 +389,11 @@ def _quantise(faces, cls_of: np.ndarray, soups: dict[str, Soup], boundary: TileB
             rings_xy.append((int(c), rs))
     if boundary is not None:
         rings_xy = _drop_spikes(rings_xy, boundary)
-    rings_xy = _untwist(rings_xy, boundary.stats if boundary is not None else None,
-                        None if boundary is None else {tuple(v) for v in boundary.ring.tolist()})
+    along = None
+    if boundary is not None:  # the edges along the tile edge: consecutive points of its ring
+        r = [tuple(v) for v in boundary.ring.tolist()]
+        along = {frozenset((r[k], r[(k + 1) % len(r)])) for k in range(len(r))}
+    rings_xy = _untwist(rings_xy, boundary.stats if boundary is not None else None, along)
     allq = np.vstack([q for _, rs in rings_xy for q in rs]) if rings_xy else np.zeros((0, 2), np.int64)
     xz, inverse = np.unique(allq, axis=0, return_inverse=True)
     inverse = inverse.ravel()
@@ -563,7 +566,7 @@ def _drop_spurs(q: np.ndarray) -> np.ndarray:
     return np.array(q, np.int64).reshape(-1, 2)
 
 
-def _untwist(rings_xy: list, stats: dict | None = None, boundary: set | None = None) -> list:
+def _untwist(rings_xy: list, stats: dict | None = None, boundary: set[frozenset] | None = None) -> list:
     """Repair faces whose edges cross or touch where a vertex lies on, or a few millimetres on the
     wrong side of, an edge (a needle a fraction of a millimetre wide between two nearly collinear
     outlines, folded over itself once the snap rounding or the fit onto the tile edge moved its
@@ -571,8 +574,9 @@ def _untwist(rings_xy: list, stats: dict | None = None, boundary: set | None = N
     ring that has the edge, so the faces on both sides keep sharing it (no edge with one face
     only, which the game's chunk outlines would trip over); a spur that leaves (out and back
     along one edge) is dropped, and every face changed is looked at again. Within SNAP_EDGE, and
-    never into an edge between two points of the tile edge decided with the neighbour
-    (`boundary`, (x, z) mm tuples: the neighbour has no vertex there; `untwist_skipped`); what is
+    never into an edge along the tile edge decided with the neighbour (`boundary`: frozensets of
+    two consecutive points of its ring, (x, z) mm tuples; the neighbour has no vertex there;
+    `untwist_skipped`; a chord between two of its points inside the tile is repaired); what is
     left is for check_faces to report. Rings are oriented again afterwards (outer ring positive,
     holes negative) and rings left without area dropped. The game's mesher rejects a face with
     crossing or touching edges, and a ring with the wrong orientation, and with it the tile's
@@ -601,7 +605,7 @@ def _untwist(rings_xy: list, stats: dict | None = None, boundary: set | None = N
         a, b = _face_edges(faces[fi])
         best, skipped = None, False
         for e, o in (pair, pair[::-1]):  # a vertex of edge o onto edge e
-            if boundary is not None and tuple(a[e].tolist()) in boundary and tuple(b[e].tolist()) in boundary:
+            if boundary is not None and frozenset((tuple(a[e].tolist()), tuple(b[e].tolist()))) in boundary:
                 skipped = True
                 continue
             seg = shapely.LineString([a[e], b[e]])
