@@ -6,7 +6,7 @@ a fixed time per signalised junction and per stop.
 - **Speed limit** per way: `maxspeed` (`maxspeed:forward`/`:backward` in the travel direction first),
   else an implicit limit (`maxspeed:type`, `source:maxspeed`, `zone:traffic` = `AT:urban` ...), else a
   default for the road class. An untagged through road is taken as rural (80 km/h) unless it is a
-  short piece (`TOWN_PIECE`) between limits of a town (at most 50 km/h). A bus drives at most 80 km/h, 100 km/h on
+  short piece (`TOWN_PIECE`) between limits of a town (at most 50 km/h) or residential streets. A bus drives at most 80 km/h, 100 km/h on
   motorways and trunk roads.
 - **Curves:** at most `CURVE_ACCEL` sideways, from the turn of the route over `CURVE_REACH` metres.
 - **Stops:** a full stop at each, with constant acceleration and braking.
@@ -47,6 +47,7 @@ FAST_ROADS = ("motorway", "motorway_link", "trunk", "trunk_link")
 # Without a limit of their own: whatever surrounds them, these are driven slowly.
 CLASS_LIMIT = {"residential": 50.0, "busway": 50.0, "unclassified": 50.0, "service": 30.0, "track": 30.0,
                "living_street": MIN_LIMIT, "pedestrian": MIN_LIMIT}
+TOWN_CLASSES = ("residential", "living_street", "pedestrian")
 IMPLICIT_TAGS = ("maxspeed:type", "source:maxspeed", "zone:traffic")
 
 Entry = Sequence[int]  # (node id, lat_e6, lon_e6, way id, index in the way): what chain_nodes chains
@@ -68,22 +69,24 @@ def tagged_limit(tags: dict[str, str], forward: bool) -> float | None:
 def bus_limits(tags: Sequence[dict[str, str]], forward: Sequence[bool], lengths: Sequence[float]) -> np.ndarray:
     """Speed limit in km/h for a bus on each of the consecutive route sections (`lengths` in m)."""
     own = [tagged_limit(t, f) for t, f in zip(tags, forward)]
+    highways = [t.get("highway", "") for t in tags]
+    fast = [h in FAST_ROADS for h in highways]
+    known = [v if v is not None else FAST_ROAD_LIMIT if f else CLASS_LIMIT.get(h)
+             for v, f, h in zip(own, fast, highways)]
+    # What a section says about the untagged through road next to it: its tag, or its class in a town.
+    hint = [v if v is not None or h not in TOWN_CLASSES else CLASS_LIMIT[h] for v, h in zip(own, highways)]
     out = np.empty(len(own))
     i = 0
     while i < len(own):
         j = i + 1
-        if own[i] is None:  # a piece without limits: i..j, between two tagged ways or the route's ends
-            while j < len(own) and own[j] is None:
+        v = known[i]
+        if v is None:  # a piece i..j of untagged through road
+            while j < len(own) and known[j] is None:
                 j += 1
-            around = [own[k] for k in (i - 1, j) if 0 <= k < len(own)]
+            around = [hint[k] for k in (i - 1, j) if 0 <= k < len(own) and hint[k] is not None]
             town = bool(around) and max(around) <= TOWN_LIMIT and sum(lengths[i:j]) <= TOWN_PIECE
-        for k in range(i, j):
-            highway = tags[k].get("highway", "")
-            fast = highway in FAST_ROADS
-            v = own[k]
-            if v is None:
-                v = FAST_ROAD_LIMIT if fast else CLASS_LIMIT.get(highway, TOWN_LIMIT if town else RURAL_LIMIT)
-            out[k] = min(max(v, MIN_LIMIT), FAST_ROAD_LIMIT if fast else BUS_LIMIT)
+            v = TOWN_LIMIT if town else RURAL_LIMIT
+        out[i:j] = min(max(v, MIN_LIMIT), FAST_ROAD_LIMIT if fast[i] else BUS_LIMIT)
         i = j
     return out
 

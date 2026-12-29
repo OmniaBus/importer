@@ -83,8 +83,8 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
      then an implicit limit (`maxspeed:type`, `source:maxspeed`, `zone:traffic` such as `AT:urban`),
      then a default: motorway and trunk 100 km/h, residential, unclassified and busway 50, service
      and track 30, living street and pedestrian 10. Other untagged roads are rural (80 km/h), unless
-     the untagged piece is at most 1 km long and only touches limits of 50 km/h or less (in town,
-     50 km/h). A bus drives at most 80 km/h, 100 km/h on motorways and trunk roads. A signed limit
+     the untagged piece is at most 1 km long and only touches limits of 50 km/h or less or
+     residential streets (in town, 50 km/h). A bus drives at most 80 km/h, 100 km/h on motorways and trunk roads. A signed limit
      above 50 km/h in a town applies.
    - Curves: at most 1.6 m/s² sideways, from the turn of the route over 15 m before and after.
    - 0.8 m/s² acceleration, 1.0 m/s² braking, a full stop at every stop.
