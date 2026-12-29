@@ -993,7 +993,7 @@ def test_no_part_of_a_shelter_reaches_onto_a_carriageway():
     kept = keep_off_carriageways(placed, cw)
     assert len(kept) == len(placed)
     for o in big:
-        assert _outline(o).distance(road) >= FOOTPRINT_CLEARANCE - 1e-6, o.cls
+        assert _outline(o).distance(road) >= FOOTPRINT_CLEARANCE - 0.011, o.cls
         x, z, h = before[id(o)]
         assert o.heading == h and math.hypot(o.x - x, o.z - z) < 6.0
 
@@ -1029,3 +1029,58 @@ def test_the_pole_of_a_route_stop_takes_the_nearest_free_spot():
     sign = Placed("sign.priority.give_way", 0.0, w / 2 + 0.3, 0.0, ROAD, {})
     assert keep_off_carriageways([pole, sign], cw) == [pole]
     assert shapely.union_all(cw.polys).distance(Point(pole.x, pole.z)) >= KERB_CLEARANCE - 1e-6
+
+
+def test_the_nearest_free_spot_is_found_between_two_bends():
+    # The first way out of one road touches the other: rounding must not keep the box from settling.
+    import shapely
+    from omniabus_importer.objects import ROAD
+    from omniabus_importer.roadside import Carriageways, keep_off_carriageways
+    lines = [line([1, 2, 3, 4, 5], [[13.884, 8.965], [9.742, 20.227], [5.302, 31.375], [-2.196, 40.744],
+                                    [-11.826, 47.904]], "residential"),
+             line([6, 7, 8, 9, 10], [[28.674, 11.464], [19.947, 19.7], [12.522, 29.127], [7.56, 40.054],
+                                     [5.855, 51.932]], "service")]
+    cw = Carriageways(lines)
+    bench = Placed("bench", 10.975, 27.211, 1.1465, ROAD, {"length": 1.8})
+    assert keep_off_carriageways([bench], cw) == [bench]
+    assert math.hypot(bench.x - 10.975, bench.z - 27.211) < 1.5
+    assert _outline(bench).distance(shapely.union_all(cw.polys)) > 0.28
+
+
+@pytest.mark.parametrize("heading", [0.5, -0.5, 2.2])
+def test_the_box_is_turned_as_the_object(heading):
+    # A long shelter end-on to a slanted road: only the right turn of its box tells how far it has to
+    # move, and it moves no further than needed.
+    import shapely
+    from omniabus_importer.objects import ROAD
+    from omniabus_importer.roadside import FOOTPRINT_CLEARANCE, Carriageways, keep_off_carriageways
+    cw = Carriageways([line([1, 2], [[-60, -30], [60, 30]], "residential")])
+    road = shapely.union_all(cw.polys)
+    o = Placed("bus_stop.shelter", -1.0, 3.0, heading, ROAD, {"length": 6.0, "depth": 1.4})
+    assert _outline(o).intersects(road)
+    assert keep_off_carriageways([o], cw) == [o]
+    assert _outline(o).distance(road) == pytest.approx(FOOTPRINT_CLEARANCE, abs=0.15)
+    assert _outline(o).distance(road) >= FOOTPRINT_CLEARANCE - 0.011
+
+
+def test_sweep_covers_the_way_between_the_two_ends():
+    import shapely
+    from omniabus_importer.roadside import _sweep
+    square = shapely.box(0, 0, 1, 1)
+    assert _sweep(square, np.array([5.0, 0.0])).equals(shapely.box(-5, 0, 6, 1))
+    assert _sweep(square, np.array([3.0, 3.0])).area == pytest.approx(1 + 2 * 6.0)  # |v| x the width across it
+    ring = shapely.box(0, 0, 10, 10).difference(shapely.box(3, 3, 7, 7))
+    assert _sweep(ring, np.array([1.0, 0.0])).area == pytest.approx(12 * 10 - 2 * 4)  # the hole shrinks, stays
+
+
+def test_a_shelter_mapped_in_a_gap_too_narrow_for_its_centre_moves_out_of_it():
+    import shapely
+    from omniabus_importer.objects import ROAD
+    from omniabus_importer.roadside import Carriageways, keep_off_carriageways
+    first = line([1, 2], [[-60, 0], [60, 0]], "residential")
+    w = first.prof.width
+    cw = Carriageways([first, line([3, 4], [[-60, w + 0.8], [60, w + 0.8]], "residential")])
+    assert cw.clear((0.0, w / 2 + 0.3)) is None
+    o = Placed("bus_stop.shelter", 0.0, w / 2 + 0.3, 0.0, ROAD, {"length": 3.0, "depth": 1.4})
+    assert keep_off_carriageways([o], cw) == [o]
+    assert not _outline(o).intersects(shapely.union_all(cw.polys))

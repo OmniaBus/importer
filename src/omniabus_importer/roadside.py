@@ -218,7 +218,9 @@ class Carriageways:
         # Half axes of the box; the front of heading 0 faces -z (objects.heading_of).
         u = np.array([c, -s]) * (length / 2 + clearance)
         v = np.array([s, c]) * (depth / 2 + clearance)
-        box = shapely.polygons([p + u + v, p + u - v, p - u - v, p - u + v])
+        # 1 cm smaller than the space it is given below, so that rounding cannot keep it from settling.
+        a, b = u * (1 - 0.01 / float(np.linalg.norm(u))), v * (1 - 0.01 / float(np.linalg.norm(v)))
+        box = shapely.polygons([p + a + b, p + a - b, p - a - b, p - a + b])
         for _ in range(steps):
             if not len(self.tree.query(box, predicate="intersects")):
                 return p
@@ -246,7 +248,7 @@ def _sweep(area, half: np.ndarray):
             a, b = pts[:-1], pts[1:]
             quads = shapely.polygons(np.stack([a - half, b - half, b + half, a + half], axis=1))
             parts += [q for q in quads if q.area > 0]
-    return shapely.union_all(parts)
+    return shapely.union_all(parts, grid_size=1e-6)  # exact coordinates can break the overlay (GEOS)
 
 
 def on_deck(line: RoadLine, d: float) -> bool:
@@ -276,10 +278,11 @@ def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float =
         if o.cls in UNCLAMPED:
             out.append(o)
             continue
-        p = carriageways.clear((o.x, o.z), clearance)
         size = footprint(o)
-        if p is not None and size is not None:
-            p = carriageways.clear_box(p, o.heading, *size)
+        if size is None:
+            p = carriageways.clear((o.x, o.z), clearance)
+        else:  # (this keeps the centre `clearance` outside, too)
+            p = carriageways.clear_box((o.x, o.z), o.heading, *size)
         if p is None and "stop" in o.params:
             p = carriageways.clear_box((o.x, o.z), o.heading, 0.0, 0.0, clearance)
             if p is None:
