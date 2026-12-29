@@ -54,6 +54,8 @@ def _catalogue(args: argparse.Namespace, stack: contextlib.ExitStack) -> int:
         return 2
     write_catalogue(cat, args.out)
     print(f"catalogue {cat.snapshot} -> {args.out}: {cat.line_count} lines")
+    print(f"  stop_m and run_s for {cat.timed} of {cat.variant_count} variants (the others have a gap, fewer than two "
+          "stops, or stops away from the route or against its direction)")
     if args.dem:
         print(f"  climb_m for {cat.climbed} of {cat.variant_count} variants (the others have no ways or leave the terrain)")
     if cat.skipped_unknown:

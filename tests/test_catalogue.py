@@ -380,7 +380,7 @@ def test_corrupt_scan_files_raise_scan_error(tmp_path):
     p.write_bytes(zstandard.ZstdCompressor().compress(b"{not json"))
     with pytest.raises(ScanError):
         read_scan(str(p))
-    write_scan({"format": "omniabus-catalogue-scan", "version": 1}, str(p))
+    write_scan({"format": "omniabus-catalogue-scan", "version": 2}, str(p))
     with pytest.raises(ScanError, match="lacks"):
         read_scan(str(p))
     assert main(["catalogue", "--scan", str(p), "--out", str(tmp_path / "o"), "--snapshot", SNAP]) == 2
