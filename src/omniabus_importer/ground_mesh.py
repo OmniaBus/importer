@@ -61,7 +61,7 @@ MAX_EDGE_DECIDED = 5.0  # m
 SIMPLIFY_AREA = 0.25  # m
 # Hairline gaps inside a decided footprint are rounding or ribbons that just miss each other,
 # never ground: narrower than SLIT and longer than SLIT_LENGTH they are closed.
-SLIT = 0.02  # m
+SLIT = 0.06  # m
 SLIT_LENGTH = 0.1  # m
 SLIT_BORDER = 0.9  # of its outline: a hairline face with this much on one decided class lies inside it
 BOUNDARY_TOL = 3.0  # mm: snap rounding moves points on the quad or a hole ring by up to ~1.4 mm
@@ -202,7 +202,7 @@ def _close_slits(fp, grid_size: float = QUANT):
     class meeting a few millimetres apart). A slit in a road would be a sliver of terrain pinned to
     the kerb or wall beside it, i.e. a wall across the lane (docs/ground.md). Only the gaps are
     added; the outline elsewhere stays within a lattice step. The tip of an island counts as a gap
-    where it is narrower than SLIT for more than SLIT_LENGTH (from about 8 degrees down)."""
+    where it is narrower than SLIT for more than SLIT_LENGTH (from about 30 degrees down: up to 17 cm at 20)."""
     gaps = slits(fp, SLIT)
     # The closing also fills the tips of sharp concave corners: those are no slits.
     gaps = gaps[shapely.length(gaps) / 2 > SLIT_LENGTH]

@@ -43,15 +43,16 @@ Every face has a class:
   as `seam_faces` (the stage-2 pilot limitation: overhangs not drawn, z-fighting on the other side).
 - **Chunks:** faces never cross the lines x, z = k · 256 m of the tile frame, so the game can
   mesh chunk by chunk; chunk and tile edges are breaklines whose vertices both sides share.
-- **No slits in a decided surface:** gaps narrower than 2 cm (`SLIT`) inside a road, sidewalk or path
+- **No slits in a decided surface:** gaps narrower than 6 cm (`SLIT`) inside a road, sidewalk or path
   footprint are closed. They come from rounding (the triangles are rounded one by one before the
   union, or the two sides of a shared edge can part by a millimetre) and from ribbons that just
-  miss each other. Left open, such a slit is a sliver of terrain, and where it reaches the kerb its
-  vertices are pinned to the sidewalk or wall top: the mesher then stands a solid wall across the
-  lane (0.94 m high near the stop Langfeldstraße until 2026-12). `_close_slits` closes the
+  miss each other (up to 4.7 cm in Linz). Left open, such a slit is a sliver of terrain, and where
+  it reaches the kerb its vertices are pinned to the sidewalk or wall top: the mesher then stands a
+  solid wall across the lane (0.94 m high near the stop Langfeldstraße until 2026-12).
+  `_close_slits` closes the
   outlines after the simplification; `_absorb_slits` gives what later rounding opens again, a
   hairline face with ≥ 90 % of its outline on one decided class, that class. An island stays
-  ground, but a tip that is narrower than 2 cm for more than 10 cm is closed.
+  ground, but a tip that is narrower than 6 cm for more than 10 cm is closed.
   `tools/road_obstacles.py <region>` lists what still stands in a carriageway (slits, bare ground,
   buildings, supports, parapets) with height and collision told apart.
 - **Simplification:** decided outlines are simplified to 2 cm and re-split to ≤ 5 m edges (their

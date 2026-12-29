@@ -884,16 +884,17 @@ def test_a_ribbon_footprint_has_no_slits(deg):
     assert fp.area == pytest.approx(6.5 * 80, abs=0.1)
 
 
-def test_a_slit_between_two_ribbons_of_a_road_is_closed():
+@pytest.mark.parametrize("gap", [0.004, 0.047])  # rounding; ribbons that miss each other (14/8841/5674)
+def test_a_slit_between_two_ribbons_of_a_road_is_closed(gap):
     """Two ribbons of one class whose ends meet off by a few millimetres: no hairline of terrain
     (pinned to the wall top beside the road) may stay between them."""
     a, f = strip(-3.25, 3.25, -40, 0, 0.1)
-    b, g = strip(-3.25, 3.25, 0.004, 40, 0.1)
+    b, g = strip(-3.25, 3.25, gap, 40, 0.1)
     wall, h = strip(3.25, 5.25, -40, 40, 1.1)
     soups = {"road": gm.Soup(np.vstack([a, b]), np.vstack([f, g + len(a)])), "path": gm.Soup(wall, h)}
     part = gm.build(QUAD, soups, [], [], chunk=1000.0)
     road = shapely.union_all([part.polygon(q) for q in part.faces if gm.CLASSES[q.cls] == "road"])  # chunks
-    assert road.geom_type == "Polygon" and not _slits(road)
+    assert road.geom_type == "Polygon" and not _slits(road, 0.03)
     m = gm.mesh(part, plane, AXIS, AXIS)
     inside = [t for t, c in zip(m.tris, m.cls) if c == gm.WALL and (np.abs(m.verts[t][:, 0]) < 3.0).any()
               and (np.abs(m.verts[t][:, 2]) < 39).all()]
