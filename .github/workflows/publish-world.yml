@@ -81,9 +81,14 @@ jobs:
       - name: Install the importer
         run: python -m pip install -e .
       - name: Build the curated regions and package the release
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
+          # The DEM comes from the DEM mirror first (docs/dem-mirror.md); pull requests never read BEV.
+          set --
+          [ "$EVENT" != pull_request ] || set -- --pull-request
           python ci/build_curated.py --release "$RELEASE" --work "$RUNNER_TEMP/work" --out out \
-            --commit "$GITHUB_SHA"
+            --commit "$GITHUB_SHA" "$@"
       - name: Check that the objects list covers every reference (GC keeps only what it lists)
         run: python tools/cdn/omnia_cdn.py check-objects --release-index out/release.json --objects out/release.objects --content out/cdn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7

@@ -465,8 +465,6 @@ def test_build_chunk_reads_the_dem_through_the_mirror(tmp_path, monkeypatch, pr)
         if argv[0] == "build-tiles":
             make_region(out, {"14/8842/5674": {"t.bin": b"1"}})
             return 0
-        if argv[0] == "dem-window" and pr:
-            return 3  # the mirror does not hold the window (--mirror-only)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"x")
         return 0
@@ -477,16 +475,38 @@ def test_build_chunk_reads_the_dem_through_the_mirror(tmp_path, monkeypatch, pr)
     assert bc.main(args + (["--pull-request"] if pr else [])) == 0
     dw = next(c for c in calls if c[0] == "dem-window")
     assert dw[dw.index("--mirror") + 1] == str(ROOT / "ci" / "dem-mirror.json")
-    assert ("--mirror-only" in dw) == pr
-    if pr:  # synthetic terrain instead of data.bev.gv.at
-        import rasterio
-        with rasterio.open(tmp_path / "work" / "dem.tif") as ds:
-            assert ds.crs.to_epsg() == 3035 and 250 < float(ds.read(1).mean()) < 350
-    # Without a mirror a pull request never calls dem-window (no source reads at all).
+    assert ("--synthetic-if-unmirrored" in dw) == pr
     calls.clear()
     shutil.rmtree(tmp_path / "region")
     assert bc.main(args + ["--pull-request", "--mirror", ""]) == 0
-    assert [c[0] for c in calls] == ["extract", "build-tiles"]
+    dw = next(c for c in calls if c[0] == "dem-window")
+    assert "--mirror" not in dw and "--synthetic-if-unmirrored" in dw
+
+
+def test_dem_window_synthetic_if_unmirrored_never_reads_the_source(tmp_path, capsys):
+    from omniabus_importer import dem_mirror as dm
+    from omniabus_importer.cli import main
+    import rasterio
+    (tmp_path / "m.json").write_bytes(dm.dump_manifest(dm.empty_manifest()))
+    gone = "/vsicurl/https://data.bev.gv.at.invalid/none.tif"  # would fail if it were opened
+    for extra in ([], ["--mirror", str(tmp_path / "m.json"), "--mirror-cache", str(tmp_path / "c")]):
+        out = tmp_path / f"w{len(extra)}.tif"
+        assert main(["dem-window", "--tile", "14/8842/5674", "--src", gone, "--out", str(out),
+                     "--synthetic-if-unmirrored", *extra]) == 0
+        text = capsys.readouterr().out
+        assert "::warning title=Synthetic terrain::" in text and "SYNTHETIC" in text
+        with rasterio.open(out) as ds:
+            assert ds.crs.to_epsg() == 3035 and 250 < float(ds.read(1).mean()) < 350
+    assert main(["dem-window", "--tile", "14/8842/5674", "--src", gone, "--out", str(tmp_path / "x.tif"),
+                 "--mirror-only"]) == 2, "--mirror-only without --mirror is an error, not a source read"
+    assert main(["catalogue", "--scan", str(tmp_path / "none"), "--out", str(tmp_path / "cat"), "--dem", gone,
+                 "--dem-mirror-only"]) == 2
+
+
+def test_curated_dry_run_never_reads_bev():
+    text = (ROOT / ".github/workflows/publish-world.yml").read_text()
+    assert '[ "$EVENT" != pull_request ] || set -- --pull-request' in text
+    assert "--synthetic-if-unmirrored" in (ROOT / "ci/build_curated.py").read_text()
 
 
 def test_sources_script_takes_the_geoid_from_the_mirror(tmp_path, monkeypatch):
@@ -557,6 +577,12 @@ def test_verify_mirror_script(tmp_path, capsys):
     (bucket / f"{dm.DEM_PREFIX}{sha}.tif").write_bytes(b"other")
     assert vm.main([str(tmp_path / "m.json"), str(bucket)]) == 1
     assert vm.main([str(tmp_path / "m.json"), str(bucket), "--only-new", str(tmp_path / "nothing")]) == 0
+    (bucket / f"{dm.DEM_PREFIX}{sha}.tif").write_bytes(body)
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact"]) == 0
+    (bucket / "heads/1").mkdir(parents=True)
+    (bucket / "heads/1/x.json").write_text("{}")
+    assert vm.main([str(tmp_path / "m.json"), str(bucket), "--exact"]) == 1, "only mirror objects may be uploaded"
+    assert "not a mirror object of the manifest: heads/1/x.json" in capsys.readouterr().err
 
 
 def test_seed_workflow_is_manual_and_keeps_secrets_out_of_the_seed():

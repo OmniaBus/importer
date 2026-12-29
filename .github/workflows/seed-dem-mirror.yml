@@ -126,6 +126,9 @@ jobs:
         with:
           name: dem-mirror
           path: mirror
+      # The artifact may hold only mirror objects the new manifest names (never heads/, tiles/, …).
+      - name: Check the artifact before uploading it
+        run: python -I ci/verify_mirror.py mirror/dem-mirror.json mirror/cdn --exact
       - name: Upload the new objects (immutable, idempotent)
         env:
           RCLONE_CONFIG_CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}

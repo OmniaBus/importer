@@ -25,6 +25,7 @@ Objects live under `mirror/`, a prefix the CDN garbage collector never deletes f
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -82,6 +83,10 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 class DemMirrorError(ValueError):
     """The manifest is malformed, or seeding cannot proceed."""
+
+
+class _ShortRead(OSError):
+    """A download ended before the object's size (retried)."""
 
 
 class DemMirrorMiss(DemWindowError):
@@ -306,16 +311,20 @@ class DemMirror:
                     req = urllib.request.Request(url, headers={"User-Agent": f"omniabus-importer/{__version__}"})
                     with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
                         shutil.copyfileobj(r, f, 1 << 20)
-                    got = sha256_file(tmp)
-                    if tmp.stat().st_size != size or got != sha256:
-                        why.append(f"{url}: size/sha256 mismatch (got {got[:12]}…, {tmp.stat().st_size} bytes)")
+                    got_size = tmp.stat().st_size
+                    if got_size != size:  # cut off (or a different object): try again
                         tmp.unlink()
-                        break  # a wrong object stays wrong here: try the next base
+                        raise _ShortRead(f"{got_size} of {size} bytes")
+                    got = sha256_file(tmp)
+                    if got != sha256:
+                        why.append(f"{url}: sha256 mismatch (got {got[:12]}…)")
+                        tmp.unlink()
+                        break  # the right size but other bytes stay wrong here: try the next base
                     os.replace(tmp, dst)
                     with self._lock:
                         self.fetched += 1
                     return dst
-                except OSError as e:
+                except (OSError, http.client.HTTPException) as e:
                     tmp.unlink(missing_ok=True)
                     gone = isinstance(e, FileNotFoundError) or (
                         isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code != 429) or (
@@ -495,7 +504,7 @@ def seed(out_dir: str | Path, manifest: dict, windows: Sequence[DemRead] = (), c
 
     `count_only` reads only the headers and returns the counts (`stats.needed`: source ->
     blocks needed / new), writing nothing."""
-    from .climb import DEM_RESOLUTION_M, climb_read
+    from .climb import DEM_RESOLUTION_M, climb_read, climb_shape
     say = progress or (lambda _m: None)
     out = Path(out_dir)
     cdn = out / "cdn"
@@ -570,9 +579,10 @@ def seed(out_dir: str | Path, manifest: dict, windows: Sequence[DemRead] = (), c
             for s in [] if count_only else climb_sources:
                 e = source_entry(s)
                 ds = ds_of(s)
+                w_, h_ = climb_shape(ds.width, ds.height, ds.res[1], ds.crs.is_geographic, res_m)
+                if f"{w_}x{h_}" in e["climb"]:
+                    continue  # mirrored already: not read again
                 data, transform, shape = climb_read(ds, res_m)
-                if shape in e["climb"]:
-                    continue
                 tmp = tmpdir / "climb.tif"
                 _write_tif(tmp, data, RasterMeta.of(ds), transform, {
                     "OMNIABUS_MIRROR_SOURCE": source_key(s), "OMNIABUS_MIRROR_CLIMB": f"{shape} average",

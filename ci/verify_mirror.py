@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Check every object of a DEM mirror manifest on a CDN (docs/dem-mirror.md). Standard library only.
 
-    python3 -I ci/verify_mirror.py MANIFEST BASE [--only-new DIR] [--objects LIST]
+    python3 -I ci/verify_mirror.py MANIFEST BASE [--only-new DIR] [--exact]
 
 BASE is https://cdn.omniabus.org/ or a local directory (a bucket copy). Every object the
 manifest names (blocks, climb reads, files) and the manifest's own provenance record
 (mirror/dem/1/<sha256 of the manifest>.json, which must be the same bytes) is fetched and checked
 against its size and sha256. --only-new DIR checks only the objects present under DIR (the
-upload of one seed run). One HTTPS connection, reused (no lookup per object).
+upload of one seed run). --exact (local BASE only, before an upload): BASE must hold nothing
+but mirror objects the manifest names, so an upload of BASE can never write another prefix.
+One HTTPS connection, reused (no lookup per object).
 """
 
 from __future__ import annotations
@@ -77,6 +79,8 @@ def main(argv=None) -> int:
     ap.add_argument("manifest")
     ap.add_argument("base")
     ap.add_argument("--only-new", metavar="DIR", help="check only the objects under DIR (one seed's cdn/ tree)")
+    ap.add_argument("--exact", action="store_true",
+                    help="BASE (a local directory) holds only files the manifest names, all under mirror/")
     a = ap.parse_args(argv)
     doc = Path(a.manifest).read_bytes()
     manifest = json.loads(doc)
@@ -89,6 +93,16 @@ def main(argv=None) -> int:
         want = {k: v for k, v in want.items() if (root / k).is_file()}
     r = Reader(a.base)
     bad, total = [], 0
+    if a.exact:
+        if r.local is None:
+            print("error: --exact needs a local directory", file=sys.stderr)
+            return 2
+        named = set(want)
+        for p in sorted(r.local.rglob("*")):
+            key = p.relative_to(r.local).as_posix()
+            if p.is_symlink() or (not p.is_dir() and (key not in named or not key.startswith("mirror/"))):
+                bad.append(f"not a mirror object of the manifest: {key}")
+        want = {k: v for k, v in want.items() if (r.local / k).is_file()}
     try:
         for key, (sha, size) in sorted(want.items()):
             body = r.get(key)

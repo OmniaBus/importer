@@ -240,3 +240,31 @@ def test_bases_are_tried_in_order(tmp_path, origin):
     mirror = dm.DemMirror(r["manifest"], tmp_path / "cache", [empty.as_uri() + "/", (out / "cdn").as_uri() + "/"])
     info = cut_dem_window([origin], _tiles(), str(tmp_path / "m.tif"), mirror=mirror, fallback=False)
     assert info["mirrored"] == 1 and not mirror.failed
+
+
+def test_cut_off_and_broken_downloads_are_retried(tmp_path, origin, monkeypatch):
+    import http.client
+    import io
+    out, r = _seed(tmp_path, origin, climb=False)
+    b = next(v for v in r["manifest"]["sources"][origin]["blocks"].values() if not v.get("empty"))
+    key = f"{dm.DEM_PREFIX}{b['sha256']}.tif"
+    body = (out / "cdn" / key).read_bytes()
+    answers = [http.client.IncompleteRead(b"x"), io.BytesIO(body[:10]), io.BytesIO(body)]
+
+    def fake_urlopen(req, timeout=None):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(dm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    mirror = dm.DemMirror(r["manifest"], tmp_path / "cache", "https://cdn.invalid/")
+    assert mirror._fetch(key, b["sha256"], b["size"]).read_bytes() == body and not answers
+
+
+def test_incremental_seed_does_not_read_climb_rasters_again(tmp_path, origin, monkeypatch):
+    import omniabus_importer.climb as climb
+    _out, r = _seed(tmp_path, origin)
+    monkeypatch.setattr(climb, "climb_read", lambda *a, **k: pytest.fail("read again"))
+    again = dm.seed(tmp_path / "again", r["manifest"], climb_sources=[origin])
+    assert again["stats"]["climb_new"] == 0

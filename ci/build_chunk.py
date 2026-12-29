@@ -32,35 +32,11 @@ from omniabus_importer.cli import main as importer
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*argv: str, ok: tuple[int, ...] = (0,)) -> int:
+def run(*argv: str) -> None:
     print("+ omniabus-import " + " ".join(argv[:12]) + (" …" if len(argv) > 12 else ""), file=sys.stderr)
     rc = importer(list(argv))
-    if rc not in ok:
+    if rc != 0:
         raise SystemExit(f"error: omniabus-import {argv[0]} failed ({rc})")
-    return rc
-
-
-def synthetic_dem(tiles: list[str], out: Path) -> None:
-    """Smooth made-up terrain (EPSG:3035, 4 m) over the DEM window of `tiles`: pull-request dry
-    runs exercise the whole pipeline without the real terrain."""
-    import numpy as np
-    import rasterio
-    from rasterio.transform import from_origin
-    from rasterio.warp import transform_bounds
-
-    from omniabus_importer.dem_window import DEFAULT_MARGIN_M, tiles_bounds
-    from omniabus_importer.grid import TileId
-    left, bottom, right, top = transform_bounds("EPSG:4326", "EPSG:3035",
-                                                *tiles_bounds([TileId.parse(t) for t in tiles]), densify_pts=64)
-    px, m = 4.0, DEFAULT_MARGIN_M + 8.0
-    x0, y1 = (left - m) // px * px, -((-(top + m)) // px) * px
-    w, h = int((right + m - x0) // px) + 1, int((y1 - bottom + m) // px) + 1
-    x = x0 + px * (np.arange(w) + 0.5)
-    y = y1 - px * (np.arange(h) + 0.5)
-    data = (300.0 + 20.0 * np.sin(y[:, None] / 900.0) + 15.0 * np.cos(x[None, :] / 700.0)).astype(np.float32)
-    with rasterio.open(out, "w", driver="GTiff", width=w, height=h, count=1, dtype="float32", crs="EPSG:3035",
-                       transform=from_origin(x0, y1, px, px), nodata=-9999.0, tiled=True, compress="deflate") as ds:
-        ds.write(data, 1)
 
 
 def merge_pbfs(inputs: list[Path], out: Path) -> None:
@@ -131,15 +107,8 @@ def _build(a: argparse.Namespace, plan: dict, chunk: dict, work: Path) -> int:
     if mirror and a.mirror_base:
         mirror += ["--mirror-base", a.mirror_base]
     if a.pull_request:
-        mirror += ["--mirror-only"] if mirror else []
-    rc = 3
-    if mirror or not a.pull_request:
-        rc = run("dem-window", "--tile", *context, "--src", *chunk["dem"].split(), "--out", str(dem), *mirror,
-                 ok=(0, 3) if a.pull_request else (0,))
-    if rc == 3:
-        print(f"::warning title=Synthetic terrain::chunk {a.chunk}: the DEM mirror does not hold its window; "
-              "this dry run builds on made-up terrain (pull requests never read data.bev.gv.at)")
-        synthetic_dem(context, dem)
+        mirror += ["--synthetic-if-unmirrored"]  # never the rasters themselves
+    run("dem-window", "--tile", *context, "--src", *chunk["dem"].split(), "--out", str(dem), *mirror)
     out = Path(a.out)
     run("build-tiles", "--pbf", str(pbf), "--dem", str(dem), "--geoid", str(src / files[chunk["geoid"]]),
         "--id", chunk["area"], "--name", plan.get("area_names", {}).get(chunk["area"], chunk["area"]),

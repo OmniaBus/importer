@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import rasterio
 from rasterio.merge import merge
+from rasterio.transform import from_origin
 from rasterio.warp import transform_bounds
 
 from . import __version__
@@ -148,3 +149,28 @@ def cut_dem_window(sources: Sequence[str], tiles: Sequence[TileId], out: str,
     return {"width": profile["width"], "height": profile["height"], "crs": first.crs.to_string(),
             "bounds": (left, bottom, right, top), "covered_fraction": covered,
             "mirrored": sum(1 for s, u in zip(sources, used) if s != u)}
+
+
+SYNTHETIC_PX = 4.0
+
+
+def synthetic_window(tiles: Sequence[TileId], out: str, margin_m: float = DEFAULT_MARGIN_M) -> dict:
+    """Write smooth made-up terrain (EPSG:3035, 4 m pixels) over the window of `tiles` (+
+    `margin_m`): pull-request dry runs exercise the whole pipeline without reading the real
+    terrain (docs/dem-mirror.md). Returns a summary like `cut_dem_window`."""
+    left, bottom, right, top = transform_bounds("EPSG:4326", "EPSG:3035", *tiles_bounds(tiles), densify_pts=64)
+    px, m = SYNTHETIC_PX, margin_m + 2 * SYNTHETIC_PX
+    x0, y1 = math.floor((left - m) / px) * px, math.ceil((top + m) / px) * px
+    w, h = math.ceil((right + m - x0) / px), math.ceil((y1 - (bottom - m)) / px)
+    x = x0 + px * (np.arange(w) + 0.5)
+    y = y1 - px * (np.arange(h) + 0.5)
+    data = (300.0 + 20.0 * np.sin(y[:, None] / 900.0) + 15.0 * np.cos(x[None, :] / 700.0)).astype(np.float32)
+    profile = {"driver": "GTiff", "width": w, "height": h, "count": 1, "dtype": "float32", "crs": "EPSG:3035",
+               "transform": from_origin(x0, y1, px, px), "nodata": -9999.0, "tiled": True, "blockxsize": 512,
+               "blockysize": 512, "compress": "deflate", "predictor": 3}
+    tmp = f"{out}.partial"
+    with rasterio.open(tmp, "w", **profile) as dst:
+        dst.write(data, 1)
+    os.replace(tmp, out)
+    return {"width": w, "height": h, "crs": "EPSG:3035", "bounds": (x0, y1 - h * px, x0 + w * px, y1),
+            "covered_fraction": 1.0, "mirrored": 0, "synthetic": True}

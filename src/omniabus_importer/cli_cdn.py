@@ -12,7 +12,7 @@ from pathlib import Path
 from .cdn_release import DEFAULT_BASE_URL, ReleaseError, package_release
 from .dem_mirror import BLOCK_PX, DemMirror, DemMirrorError, DemMirrorMiss, build_windows, empty_manifest, \
     load_manifest, prove, seed
-from .dem_window import DEFAULT_MARGIN_M, DemWindowError, cut_dem_window
+from .dem_window import DEFAULT_MARGIN_M, DemWindowError, cut_dem_window, synthetic_window
 from .grid import TileId
 from .osm_routes import RouteNotFound, find_routes
 from .tile_build import MAX_TILES, MAX_ZOOM, MIN_ZOOM, RegionError, region_tiles_for_routes
@@ -32,13 +32,26 @@ def _cmd_dem_window(args: argparse.Namespace) -> int:
         else:
             print("error: give --tile, or --pbf and --ref", file=sys.stderr)
             return 2
+        if (args.mirror_only or args.mirror_base or args.mirror_cache) and not args.mirror:
+            print("error: --mirror-only, --mirror-base and --mirror-cache need --mirror", file=sys.stderr)
+            return 2
         if args.mirror:
             cache = args.mirror_cache or tempfile.mkdtemp(prefix="omniabus-dem-mirror-")
             mirror = DemMirror.load(args.mirror, cache, args.mirror_base, progress=_progress)
         else:
             mirror = None
-        info = cut_dem_window(args.src, tiles, args.out, margin_m=args.margin, progress=_progress,
-                              mirror=mirror, fallback=not args.mirror_only)
+        try:
+            if args.synthetic_if_unmirrored and mirror is None:
+                raise DemMirrorMiss("no mirror")
+            info = cut_dem_window(args.src, tiles, args.out, margin_m=args.margin, progress=_progress,
+                                  mirror=mirror, fallback=not (args.mirror_only or args.synthetic_if_unmirrored))
+        except DemMirrorMiss as e:
+            if not args.synthetic_if_unmirrored:
+                raise
+            # GitHub annotation (plain text elsewhere): the dry run is on made-up terrain.
+            print(f"::warning title=Synthetic terrain::{e}; this build uses made-up terrain, the DEM sources "
+                  "were not read (--synthetic-if-unmirrored)")
+            info = synthetic_window(tiles, args.out, margin_m=args.margin)
     except RouteNotFound as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -53,7 +66,8 @@ def _cmd_dem_window(args: argparse.Namespace) -> int:
         return 2
     print(f"wrote {args.out}: {info['width']} x {info['height']} px ({info['crs']}) for {len(tiles)} tiles, "
           f"{info['covered_fraction'] * 100:.1f} % covered"
-          + (f", {info['mirrored']} of {len(args.src)} source(s) from the mirror" if args.mirror else ""))
+          + (f", {info['mirrored']} of {len(args.src)} source(s) from the mirror" if args.mirror else "")
+          + (", SYNTHETIC terrain" if info.get("synthetic") else ""))
     return 0
 
 
@@ -134,6 +148,9 @@ def register(sub, int_range) -> None:
     p.add_argument("--mirror-cache", metavar="DIR", help="where fetched mirror objects are kept (default: a temp dir)")
     p.add_argument("--mirror-only", action="store_true",
                    help="never read a source the mirror cannot serve (exit 3 instead)")
+    p.add_argument("--synthetic-if-unmirrored", action="store_true",
+                   help="never read the sources: where the mirror (if any) lacks the window, write synthetic "
+                        "terrain (pull-request dry runs)")
     p.set_defaults(func=_cmd_dem_window)
 
     p = sub.add_parser("dem-mirror", help="seed, size or prove the DEM mirror (docs/dem-mirror.md)")

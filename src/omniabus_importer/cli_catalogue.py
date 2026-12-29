@@ -29,6 +29,9 @@ def _cmd_catalogue(args: argparse.Namespace) -> int:
     if args.country is not None and not re.fullmatch(r"[A-Za-z]{2}", args.country):
         print("error: --country must be a two-letter ISO 3166-1 code", file=sys.stderr)
         return 2
+    if (args.dem_mirror_only or args.dem_mirror_base or args.dem_mirror_cache) and not args.dem_mirror:
+        print("error: --dem-mirror-only, --dem-mirror-base and --dem-mirror-cache need --dem-mirror", file=sys.stderr)
+        return 2
     try:
         scans = [read_scan(p) for p in args.scan or []]
         scans += [scan_extract(p, modes=args.modes, progress=_progress) for p in args.pbf or []]

@@ -91,11 +91,14 @@ manifest does not rebuild tiles, because the pixels do not change.
   bit-identical (tested). An unmirrored raster is read from BEV.
 - **Geoid.** `sources_build.py` takes the mirrored copy when its sha256 equals the pin,
   else downloads it from its URL (checked against the pin as before).
-- **Pull requests never read BEV.** `build_chunk.py --pull-request` passes `--mirror-only`; if
-  the mirror does not hold a chunk's window, the dry run builds on synthetic terrain (a
-  warning annotation says so). `catalogue_build.py --pull-request` passes `--dem-mirror-only`:
-  variants on unmirrored rasters get no `climb_m`. Both workflows set the flag on
-  `pull_request` events only; dispatched and weekly runs fall back to BEV.
+- **Pull requests never read BEV.** `build_chunk.py --pull-request` (build-tiles.yml) and
+  `build_curated.py --pull-request` (the frozen publish-world.yml) pass
+  `dem-window --synthetic-if-unmirrored`: where the mirror does not hold a window, the dry run
+  builds on synthetic terrain (`dem_window.synthetic_window`; a warning annotation says so).
+  `catalogue_build.py --pull-request` passes `--dem-mirror-only`: variants on unmirrored
+  rasters get no `climb_m`. The workflows set the flag on `pull_request` events only;
+  dispatched and weekly runs fall back to BEV. (The `sources` job still downloads the OSM
+  extract and, if not mirrored, the geoid from the PROJ CDN — not BEV.)
 
 The index's `builds.inputs.dem` keep naming the BEV URLs: the data is BEV's, the mirror is a
 transport. The weekly skip (same importer + extract md5 + DEM URLs + geoid sha256) is
@@ -113,7 +116,8 @@ mirrored object carries it in its tags and its manifest entry.
    changed BEV release needs a new URL), then `dem-mirror prove`: every chunk window and every
    climb read once from BEV and once through the mirror (the new objects, then the live CDN for
    older ones) must be byte-identical, or the job fails. Artifact `dem-mirror`.
-2. **publish** (environment `publish`, no Python packages): `upload.sh content` (immutable),
+2. **publish** (environment `publish`, no Python packages): `verify_mirror.py --exact` (the
+   artifact holds only mirror objects the manifest names), `upload.sh content` (immutable),
    `upload.sh check mirror.objects`, then `ci/verify_mirror.py` fetches every new object from
    `https://cdn.omniabus.org/` and checks it.
 3. Commit the artifact's `dem-mirror.json` as `ci/dem-mirror.json` (a pull request). From the
