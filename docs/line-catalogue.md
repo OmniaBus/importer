@@ -3,7 +3,8 @@
 The line catalogue lists every bus (and trolleybus; tram ready) line found in OpenStreetMap, per
 country, so the game can offer a line browser (country → city → line → stop) without any tile.
 Design: ADR 0017 §1 in the `omniabus` repository. Code: `catalogue_scan.py` (first pass, one
-extract), `catalogue.py` (second pass: union, lines, files) and `climb.py` (`climb_m`).
+extract), `catalogue.py` (second pass: union, lines, files), `climb.py` (`climb_m`), `stop_match.py`
+(where the stops lie along the route) and `run_times.py` (`stop_m`, `run_s`).
 
 ## Running it
 
@@ -36,7 +37,8 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
 ## How lines are built
 
 1. **Scan** (per extract): `type=route` relations of the wanted modes with their full member
-   lists, `type=route_master` relations, the member ways (node ids + positions) and stop /
+   lists, `type=route_master` relations, the member ways (node ids + positions, `highway` and the
+   speed limit tags), the `highway=traffic_signals` nodes on them, the stop /
    platform members that exist in the extract, and the admin boundaries (levels 2–8) that
    contain each stop. Boundaries whose rings are not closed in this extract are skipped;
    the scan lists them (`skipped_regions`) and reports them, naming country and state levels.
@@ -69,6 +71,34 @@ omniabus-import catalogue --scan at.scan.json.zst de.scan.json.zst --out catalog
    or with any sample outside the terrain (a cross-border line beyond the country's model),
    gets no `climb_m`: the game shows "—". Use a bare-earth model (DTM): a surface model such as
    Copernicus GLO-30 climbs every tree and building beside the road (line 38: 74 m / 40 m).
+8. **Stop distances** (`stop_m`, ADR 0020 §3): every stop is projected onto the chained ways, in stop
+   order. Where the route passes a stop several times (a street driven out and back, a loop, a
+   circular line), the combination with the smallest total distance is taken in which no stop lies
+   before the previous one; a pass with the platform on the left counts 10 m extra (right-hand
+   traffic). The ways and the stop list are often not cut at the same place, so the first stop is
+   not always at 0 nor the last at `length_m`.
+9. **Run times** (`run_s`, ADR 0020 §3) are generated, not a timetable: the fastest run within the
+   limits below, plus fixed times.
+   - Speed limit of each way: `maxspeed:forward` / `:backward` in the travel direction, `maxspeed`,
+     then an implicit limit (`maxspeed:type`, `source:maxspeed`, `zone:traffic` such as `AT:urban`),
+     then a default: motorway and trunk 100 km/h, residential, unclassified and busway 50, service
+     and track 30, living street and pedestrian 10. Other untagged roads are rural (80 km/h), unless
+     the untagged piece is at most 1 km long and only touches limits of 50 km/h or less or
+     residential streets (in town, 50 km/h). A bus drives at most 80 km/h, 100 km/h on motorways and trunk roads. A signed limit
+     above 50 km/h in a town applies.
+   - Curves: at most 1.6 m/s² sideways, from the turn of the route over 15 m before and after.
+   - 0.8 m/s² acceleration, 1.0 m/s² braking, a full stop at every stop.
+   - 15 s per junction with traffic lights (`highway=traffic_signals`, not those tagged for the
+     other direction; lights within 60 m of each other are one junction).
+   - 20 s of dwell at every stop between the first and the last.
+
+   A variant gets both fields or neither. Neither if its ways have a `gap`, it has fewer than two
+   stops, a stop is more than 150 m from the route, or a stop lies more than 30 m before the one
+   listed before it (usually a stop added at the wrong end of the relation: the run would go back).
+   Austria, 2026-12-01: 10 762 of 11 992 variants have them (850 of the others have a gap); the
+   average speed is 32 km/h (5th to 95th percentile 18 to 44). Linz line 38: 18.9 and 19.3 km/h,
+   14 minutes; line 33: 18.3 km/h, 26 minutes. Golden values for line 38:
+   `tests/fixtures/run_times/line38.json`, written by `tools/run_times_golden.py`.
 
 ### Quality issues (per variant)
 
@@ -121,7 +151,7 @@ the same id):
             "length_m": 4467, "stop_count": 22,
             "variants": [{"relation": 32260, "name": "…", "from": "…", "to": "…",
                           "length_m": 4366, "stops": [0, 1], "tiles": [8841, 5673, 1, 0],
-                          "climb_m": 47, "issues": []}]}]}
+                          "climb_m": 47, "stop_m": [0, 256], "run_s": [0, 78], "issues": []}]}]}
 ```
 
 - `regions`: flat, parents before children, `parent` -1 = the country itself; `level` is the
@@ -133,6 +163,10 @@ the same id):
 - `tiles`: z14 XYZ tiles, delta-coded `[x0, y0, dx1, dy1, …]`.
 - `climb_m` (optional, additive in 0.1): metres climbed along the variant, see "How lines are
   built" 7; absent = unknown.
+- `stop_m`, `run_s` (optional, additive in 0.1; always both, one integer per entry of `stops`, never
+  decreasing): metres from the start of the route to each stop, and the scheduled departure at each
+  stop in seconds after the departure at the first (`run_s[0]` = 0). The last value is the arrival.
+  See "How lines are built" 8 and 9; absent = unknown (the game drives without a schedule).
 - Search fields for the browser: `ref`, `name`, `from`, `to`, `operator`, `network`, region and
   stop names.
 

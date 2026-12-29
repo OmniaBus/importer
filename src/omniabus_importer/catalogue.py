@@ -29,6 +29,8 @@ import zstandard
 
 from .catalogue_scan import PLATFORM_ROLES, STOP_ROLES, WAY_ROLES, valid_snapshot
 from .climb import ClimbDem, variant_climbs
+from .run_times import RunTimes, run_times
+from .stop_match import Track, match_stops
 
 FORMAT_VERSION = "0.1"
 MAJOR = FORMAT_VERSION.split(".")[0]
@@ -43,6 +45,9 @@ MUNICIPALITY_MAX_LEVEL = 8
 # carries the same name and is at most PLATFORM_NAME_MATCH_M away.
 PLATFORM_MATCH_M = 150.0
 PLATFORM_NAME_MATCH_M = 400.0
+# A stop farther from the route than this (a wrong member, or the route's ways are elsewhere)
+# leaves its variant without distances and times.
+STOP_ROUTE_MAX_M = 150.0
 
 
 class CatalogueError(ValueError):
@@ -57,7 +62,8 @@ def union_scans(scans: list[dict]) -> dict:
     if two extracts disagree (different snapshots) the higher relation version wins."""
     if not scans:
         raise CatalogueError("no scans to merge")
-    out: dict = {k: {} for k in ("routes", "masters", "ways", "places", "regions", "place_regions")}
+    out: dict = {k: {} for k in ("routes", "masters", "ways", "way_tags", "signals", "places", "regions",
+                                 "place_regions")}
     out["snapshot"] = next((s["snapshot"] for s in scans if s.get("snapshot")), None)
     for s in scans:
         for kind in ("routes", "masters"):
@@ -65,7 +71,7 @@ def union_scans(scans: list[dict]) -> dict:
                 have = out[kind].get(rid)
                 if have is None or rel["v"] > have["v"]:
                     out[kind][rid] = rel
-        for kind in ("ways", "places", "regions"):
+        for kind in ("ways", "way_tags", "signals", "places", "regions"):
             for k, v in s[kind].items():
                 out[kind].setdefault(k, v)
         for k, v in s["place_regions"].items():
@@ -236,6 +242,7 @@ class Stop:
     name: str
     lat: int
     lon: int
+    platform: str = ""  # key of its platform: paired with the stop position, or `key` itself without one
 
     @property
     def osm_id(self) -> int:
@@ -254,6 +261,7 @@ class Variant:
     issues: list[str]
     bbox: tuple[int, int, int, int] | None = None  # (south, west, north, east) of ways + stops
     climb_m: int | None = None  # metres climbed (climb.py); None = unknown
+    times: RunTimes | None = None  # stop_m and run_s (run_times.py); None = unknown
 
 
 @dataclass
@@ -297,14 +305,34 @@ def _stops(members: list, places: dict) -> tuple[list[Stop], set[str], int]:
             issues.add("stop_without_platform")
         if not name:
             issues.add("unnamed_stop")
-        stops.append(Stop(pos, name, places[pos]["lat"], places[pos]["lon"]))
+        stops.append(Stop(pos, name, places[pos]["lat"], places[pos]["lon"], e["platform"] or ""))
     return stops, issues, missing
+
+
+def variant_times(chains: list[list[list[int]]], stops: list[Stop], merged: dict) -> RunTimes | None:
+    """`stop_m` and `run_s` of a variant (`chains` of run_times.Entry), or None where they would be a
+    guess: a route with a gap, fewer than two stops, stops far from the route or against its direction."""
+    if len(chains) != 1 or len(stops) < 2:
+        return None
+    track = Track([[(n[1] / 1e6, n[2] / 1e6) for n in chains[0]]])
+
+    def degrees(key: str) -> tuple[float, float]:
+        return merged["places"][key]["lat"] / 1e6, merged["places"][key]["lon"] / 1e6
+
+    matches = match_stops(track, [degrees(s.key) for s in stops],
+                          [degrees(s.platform) if s.platform else None for s in stops])
+    if matches is None or any(not m.in_order or m.distance > STOP_ROUTE_MAX_M for m in matches):
+        return None
+    return run_times(chains[0], merged["ways"], merged["way_tags"], merged["signals"], track, matches)
 
 
 def build_variant(rid: int, rel: dict, merged: dict) -> Variant:
     tags, members = rel["tags"], rel["members"]
     way_ids = [ref for typ, ref, role in members if typ == "w" and role in WAY_ROLES]
-    chains, gaps, missing_ways = chain_ways(way_ids, merged["ways"])
+    ways = merged["ways"]
+    entries, gaps, missing_ways = chain_nodes(way_ids, {str(w): [(*n, w, k) for k, n in enumerate(ways[str(w)])]
+                                                        for w in way_ids if str(w) in ways})
+    chains = [[(n[1], n[2]) for n in c] for c in entries]
     stops, issues, missing_stops = _stops(members, merged["places"])
     if gaps or missing_ways:
         issues.add("gap")
@@ -325,7 +353,8 @@ def build_variant(rid: int, rel: dict, merged: dict) -> Variant:
     bbox = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) \
         if pts else None
     return Variant(relation=rid, mode=tags.get("route", ""), tags=tags, stops=stops, chains=chains,
-                   length_m=int(round(length)), tiles=route_tiles(shape), issues=sorted(issues), bbox=bbox)
+                   length_m=int(round(length)), tiles=route_tiles(shape), issues=sorted(issues), bbox=bbox,
+                   times=None if gaps or missing_ways else variant_times(entries, stops, merged))
 
 
 LONE_ROUTE_JOIN_M = 2000.0
@@ -484,6 +513,7 @@ class CatalogueFiles:
     skipped_unknown: int = 0  # lines without any known country (and no fallback given)
     variant_count: int = 0  # variants of the kept lines
     climbed: int = 0  # of them with a climb_m
+    timed: int = 0  # of them with stop_m and run_s
 
 
 def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc: str | None = None,
@@ -552,7 +582,8 @@ def build_catalogue(scans: list[dict], snapshot: str | None = None, fallback_cc:
     files["index.json"] = index
     return CatalogueFiles(snapshot=snapshot, files=files, countries=countries, line_count=kept,
                           skipped_unknown=skipped, variant_count=len(kept_variants),
-                          climbed=sum(v.climb_m is not None for v in kept_variants))
+                          climbed=sum(v.climb_m is not None for v in kept_variants),
+                          timed=sum(v.times is not None for v in kept_variants))
 
 
 def _line_object(line: Line, ccs: list[str], snapshot: str) -> dict:
@@ -611,6 +642,8 @@ def _country_doc(cc: str, entries: list, merged: dict, snapshot: str) -> dict:
                              "tiles": delta_code(v.tiles), "issues": v.issues})
             if v.climb_m is not None:
                 variants[-1]["climb_m"] = v.climb_m
+            if v.times is not None:
+                variants[-1].update(stop_m=v.times.stop_m, run_s=v.times.run_s)
         # The municipality with most stops; the state only for lines without any municipality.
         counts = muni_count or state_count
         ranked = sorted(counts, key=lambda m: (-counts[m], first_seen[m]))

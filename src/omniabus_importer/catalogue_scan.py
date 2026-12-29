@@ -2,10 +2,11 @@
 
 A scan holds everything the catalogue needs from one extract — the route and route_master
 relations of the wanted modes with their full member lists, the geometry of those member ways
-and stops that are inside the extract, and the admin regions that contain each stop. It is a
-plain JSON-able dict, so a source job can scan every country extract separately (one CI job
-each) and a second pass (`catalogue.build_catalogue`) unions the scans by relation id. That
-is how a cross-border line, cut in two by the country extracts, becomes whole again.
+and stops that are inside the extract, the speed tags of the ways and the traffic lights on them,
+and the admin regions that contain each stop. It is a plain JSON-able dict, so a source job can
+scan every country extract separately (one CI job each) and a second pass
+(`catalogue.build_catalogue`) unions the scans by relation id. That is how a cross-border line,
+cut in two by the country extracts, becomes whole again.
 
 Coordinates are integer micro-degrees (round(deg * 1e6)), latitude first.
 """
@@ -23,7 +24,7 @@ import shapely
 import zstandard
 
 SCAN_FORMAT = "omniabus-catalogue-scan"
-SCAN_VERSION = 1
+SCAN_VERSION = 2  # 2: way_tags, signals
 
 DEFAULT_MODES = ("bus", "trolleybus")
 ADMIN_LEVELS = range(2, 9)  # country .. municipality; finer levels are not used
@@ -34,6 +35,9 @@ WAY_ROLES = ("", "forward", "backward")
 
 ROUTE_TAGS = ("ref", "name", "from", "to", "network", "operator", "colour", "route", "public_transport:version")
 MASTER_TAGS = ("ref", "name", "network", "operator", "colour", "route_master")
+# What the run times need of a route way (run_times.py); ways without any of them are left out.
+WAY_TAGS = ("highway", "maxspeed", "maxspeed:forward", "maxspeed:backward", "maxspeed:type", "source:maxspeed",
+            "zone:traffic")
 REGION_NAME_TAGS = ("name", "name:en")
 
 # Also a directory name and a CDN key segment: no separators, no leading dot, no colon (Windows).
@@ -123,6 +127,7 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
 
     say(f"{pbf_path}: pass 2/2 nodes and ways")
     ways: dict[int, list[list[int]]] = {}
+    way_tags: dict[int, dict[str, str]] = {}
     places: dict[str, dict] = {}  # "n<id>" / "w<id>" -> {name, lat, lon}
     lines: dict[int, list[tuple[float, float]]] = {}
     fp = (osmium.FileProcessor(pbf_path, osmium.osm.NODE | osmium.osm.WAY).with_locations()
@@ -139,6 +144,9 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
             continue  # incomplete way (cut by the extract): treated as missing
         if obj.id in route_ways:
             ways[obj.id] = [[n.ref, e6(n.lat), e6(n.lon)] for n in nodes]
+            tags = _kept(obj.tags, WAY_TAGS)
+            if tags:
+                way_tags[obj.id] = tags
         if obj.id in stop_ways:
             ring = nodes[:-1] if len(nodes) > 1 and nodes[0].ref == nodes[-1].ref else nodes
             places[f"w{obj.id}"] = {"name": obj.tags.get("name", ""),
@@ -146,6 +154,9 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
                                     "lon": round(sum(e6(n.lon) for n in ring) / len(ring))}
         if obj.id in boundary_ways:
             lines[obj.id] = [(n.lon, n.lat) for n in nodes]
+
+    say(f"{pbf_path}: traffic signals")
+    signals = _signals(pbf_path, ways)
 
     say(f"{pbf_path}: admin regions for {len(places)} stops")
     regions, stop_regions, skipped = _locate(places, boundaries, lines)
@@ -159,11 +170,24 @@ def scan_extract(pbf_path: str, modes: Iterable[str] = DEFAULT_MODES,
         "routes": {str(k): v for k, v in sorted(routes.items())},
         "masters": {str(k): v for k, v in sorted(masters.items())},
         "ways": {str(k): v for k, v in sorted(ways.items())},
+        "way_tags": {str(k): v for k, v in sorted(way_tags.items())},
+        "signals": {str(k): v for k, v in sorted(signals.items())},
         "places": dict(sorted(places.items())),
         "regions": {str(k): v for k, v in sorted(regions.items())},
         "place_regions": dict(sorted(stop_regions.items())),
         "skipped_regions": skipped,
     }
+
+
+def _signals(pbf_path: str, ways: dict[int, list[list[int]]]) -> dict[int, str]:
+    """The traffic lights on the route ways: node id -> the way direction they are for ("forward",
+    "backward", or "" = both or unknown). A pass of its own: filters on tags and on ids cannot be
+    combined, and only a few nodes carry the tag."""
+    lights = {n.id: n.tags.get("traffic_signals:direction", "")
+              for n in osmium.FileProcessor(pbf_path, osmium.osm.NODE)
+              .with_filter(osmium.filter.TagFilter(("highway", "traffic_signals")))}
+    on_route = {n[0] for w in ways.values() for n in w if n[0] in lights}
+    return {n: lights[n] if lights[n] in ("forward", "backward") else "" for n in on_route}
 
 
 def _polygon(b: dict, lines: dict[int, list]) -> shapely.Geometry | None:
@@ -215,7 +239,7 @@ def _locate(places: dict[str, dict], boundaries: dict[int, dict], lines: dict[in
             skipped)
 
 
-_SCAN_KEYS = ("routes", "masters", "ways", "places", "regions", "place_regions")
+_SCAN_KEYS = ("routes", "masters", "ways", "way_tags", "signals", "places", "regions", "place_regions")
 
 
 def write_scan(scan: dict, path: str) -> None:

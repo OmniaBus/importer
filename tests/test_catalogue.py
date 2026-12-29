@@ -380,7 +380,7 @@ def test_corrupt_scan_files_raise_scan_error(tmp_path):
     p.write_bytes(zstandard.ZstdCompressor().compress(b"{not json"))
     with pytest.raises(ScanError):
         read_scan(str(p))
-    write_scan({"format": "omniabus-catalogue-scan", "version": 1}, str(p))
+    write_scan({"format": "omniabus-catalogue-scan", "version": 2}, str(p))
     with pytest.raises(ScanError, match="lacks"):
         read_scan(str(p))
     assert main(["catalogue", "--scan", str(p), "--out", str(tmp_path / "o"), "--snapshot", SNAP]) == 2
@@ -411,7 +411,7 @@ def test_platform_pairing_rules():
     members = [["n", 1, "stop"], ["n", 2, "platform"], ["n", 3, "stop"], ["n", 3, "stop"],
                ["n", 4, "platform"], ["n", 5, "stop_entry_only"], ["n", 6, "platform_exit_only"]]
     stops, issues, missing = cat._stops(members, places)
-    assert [s.key for s in stops] == ["n1", "n3", "n4", "n5"]
+    assert [(s.key, s.platform) for s in stops] == [("n1", "n2"), ("n3", ""), ("n4", "n4"), ("n5", "n6")]
     assert issues == {"stop_without_platform"} and missing == 0
 
 

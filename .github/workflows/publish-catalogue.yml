@@ -1,8 +1,9 @@
 # Weekly line catalogue + overview rasters on the CDN (ADR 0019 §2, §5.5).
 #
 #   catalogue  no secrets. Downloads the extracts of ci/catalogue.toml (md5-checked), builds the
-#              catalogue (contract/line-catalogue, catalogue/0/; climb_m from the DEM mirror
-#              where it holds the rasters, docs/dem-mirror.md) and renders the overview
+#              catalogue (contract/line-catalogue, catalogue/0/; stop_m and run_s from the
+#              OSM tags; climb_m from the DEM mirror where it holds the rasters,
+#              docs/dem-mirror.md) and renders the overview
 #              rasters (z6 + z10 webp, overview/1/) with ci/catalogue_build.py.
 #   simulate   no secrets. Publishes them on top of the mini-CDN fixture's bootstrap head
 #              (`omniabus-import cdn-fixture`, generation 1) in a LOCAL rclone remote and walks
@@ -37,10 +38,14 @@ on:
       - ci/world_stage.py
       - src/omniabus_importer/overview.py
       - src/omniabus_importer/catalogue.py
+      - src/omniabus_importer/catalogue_scan.py
       - src/omniabus_importer/climb.py
       - src/omniabus_importer/dem_mirror.py
       - src/omniabus_importer/dem_window.py
       - src/omniabus_importer/elevation.py
+      - src/omniabus_importer/road_profile.py
+      - src/omniabus_importer/run_times.py
+      - src/omniabus_importer/stop_match.py
 
 permissions:
   contents: read
