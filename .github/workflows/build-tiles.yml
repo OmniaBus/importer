@@ -48,6 +48,10 @@ on:
         description: Rebuild tiles whose sources are unchanged
         type: boolean
         default: false
+      osm-updates:
+        description: Bring the OSM extract up to date first (minutely updates; use with force to get a fresh OSM edit)
+        type: boolean
+        default: false
       first:
         description: Nothing is live at latest/index-1.json yet (only for the very first publish)
         type: boolean
@@ -164,7 +168,12 @@ jobs:
           name: plan
           path: plan
       - name: Download the extracts and geoids once
-        run: python ci/sources_build.py --plan plan/plan.json --out sources
+        env:
+          OSM_UPDATES: ${{ inputs.osm-updates }}
+        run: |
+          set --
+          [ "$OSM_UPDATES" != true ] || set -- --osm-updates
+          python ci/sources_build.py --plan plan/plan.json --out sources "$@"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: sources
