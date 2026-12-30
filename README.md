@@ -226,6 +226,9 @@ needs no stored inputs:
 - OSM: the Upper Austria extract of download.openstreetmap.fr (~170 MB, md5-checked; its
   date goes into the cut's file name), cut to each region's `bbox`. Not Geofabrik:
   download.geofabrik.de refuses connections from GitHub-hosted runners.
+  The extracts are renewed only every other night. To build with a fresh OSM edit, dispatch
+  *build-tiles* with `force` and `osm-updates`: the sources job then applies the minutely updates
+  the same server publishes for the region (`ci/sources_build.py --osm-updates`).
 - DEM: `dem-window` reads only the region's window (+250 m) of the BEV ALS DTM 1 m
   cloud-optimised GeoTIFF over HTTPS (~150 MB for linz38, about a minute), no resampling.
 - Geoid: the BEV geoid from the PROJ CDN, pinned by sha256 in `ci/curated.toml`.

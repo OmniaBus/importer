@@ -10,7 +10,9 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import zstandard
@@ -535,6 +537,102 @@ def test_curated_build_passes_the_mirror_to_dem_window(tmp_path, monkeypatch, pr
     assert ("--synthetic-if-unmirrored" in dw) == pr
     text = (ROOT / ".github/workflows/publish-world.yml").read_text()
     assert '[ "$EVENT" != pull_request ] || set -- --pull-request' in text
+
+
+FR = "https://download.openstreetmap.fr/"
+
+
+class FakeReplication:
+    """Serves one diff that adds a node; `reach` = the last sequence the download gets to."""
+
+    def __init__(self, sequence, reach=None):
+        self.sequence, self.reach, self.urls = sequence, sequence if reach is None else reach, []
+
+    def __call__(self, url):
+        self.urls.append(url)
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def get_state_info(self):
+        if self.sequence is None:
+            return None
+        return SimpleNamespace(sequence=self.sequence, timestamp=datetime(2026, 12, 30, 2, 36, tzinfo=timezone.utc))
+
+    def apply_diffs_to_file(self, infile, outfile, start_id, max_size=None, end_id=None):
+        self.start, self.end = start_id, end_id
+        if self.reach < start_id:
+            return None
+        Path(outfile).write_bytes(Path(infile).read_bytes() + b"+diffs")
+        return self.reach, self.sequence
+
+
+def _pbf_with_sequence(path, seq):
+    import osmium
+    h = osmium.io.Header()
+    if seq:
+        h.set("osmosis_replication_sequence_number", str(seq))
+    with osmium.SimpleWriter(str(path), header=h) as w:
+        w.add_node(osmium.osm.mutable.Node(id=1, version=1, location=(14.3, 48.3)))
+    return path
+
+
+def test_osm_updates_bring_an_extract_up_to_date_or_fail(tmp_path):
+    sb = _load("sources_build")
+    url = sb.updates_url(FR + "extracts/europe/austria/oberosterreich.osm.pbf")
+    assert url == FR + "replication/europe/austria/oberosterreich/minute"
+    with pytest.raises(SystemExit, match="knows only extracts"):
+        sb.updates_url("https://download.geofabrik.de/europe/austria-latest.osm.pbf")
+    pbf = _pbf_with_sequence(tmp_path / "0.osm.pbf", 100)
+    before = pbf.read_bytes()
+    sb.apply_updates(pbf, url, FakeReplication(100))
+    assert pbf.read_bytes() == before, "nothing new: unchanged"
+    for server, why in ((FakeReplication(None), "no replication state"), (FakeReplication(105, reach=103), "incomplete"),
+                        (FakeReplication(105, reach=0), "incomplete")):
+        with pytest.raises(SystemExit, match=why):
+            sb.apply_updates(pbf, url, server)
+        assert pbf.read_bytes() == before
+        (tmp_path / "updated-0.osm.pbf").unlink(missing_ok=True)
+    server = FakeReplication(105)
+    sb.apply_updates(pbf, url, server)
+    assert pbf.read_bytes() == before + b"+diffs" and server.urls == [url]
+    assert (server.start, server.end) == (101, 105) and not (tmp_path / "updated-0.osm.pbf").exists()
+    with pytest.raises(SystemExit, match="no replication sequence number"):
+        sb.apply_updates(_pbf_with_sequence(tmp_path / "1.osm.pbf", None), url, FakeReplication(105))
+
+
+def test_sources_script_records_the_updated_extract(tmp_path, monkeypatch):
+    sb = _load("sources_build")
+    url = FR + "extracts/europe/austria/oberosterreich.osm.pbf"
+
+    def fake_fetch(_url, dst, algo=None, **kw):
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        Path(dst).write_bytes(b"old")
+        return _url, hashlib.md5(b"old").hexdigest(), None
+    seen = []
+
+    def fake_updates(pbf, where):
+        seen.append(where)
+        pbf.write_bytes(b"new")
+    monkeypatch.setattr(sb, "fetch", fake_fetch)
+    monkeypatch.setattr(sb, "apply_updates", fake_updates)
+    monkeypatch.setattr(sb, "snapshot", lambda pbf, modified: "S")
+    md5 = hashlib.md5(b"old").hexdigest()
+    plan = {"extracts": [url], "geoids": {}, "inputs": {"linz": {"osm": [{"url": url, "md5": md5}]}}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    base = ["--plan", str(tmp_path / "plan.json"), "--mirror", ""]
+    for flags, body in (([], b"old"), (["--osm-updates"], b"new")):
+        out = tmp_path / body.decode()
+        assert sb.main([*base, "--out", str(out), *flags]) == 0
+        o = json.loads((out / "inputs.json").read_text())["linz"]["osm"][0]
+        assert o == {"url": url, "md5": md5, "sha256": hashlib.sha256(body).hexdigest(), "snapshot": "S"}
+    assert seen == [FR + "replication/europe/austria/oberosterreich/minute"]
+    text = (ROOT / ".github/workflows/build-tiles.yml").read_text()
+    assert '[ "$OSM_UPDATES" != true ] || set -- --osm-updates' in text
 
 
 def test_sources_script_takes_the_geoid_from_the_mirror(tmp_path, monkeypatch):
