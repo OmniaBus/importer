@@ -80,12 +80,17 @@ def apply_updates(pbf: Path, url: str, server_type=ReplicationServer) -> None:
             print(f"{url}: already up to date at {seq}", file=sys.stderr)
             return
         new = pbf.with_name("updated-" + pbf.name)
+        new.unlink(missing_ok=True)  # left by an incomplete run; pyosmium does not overwrite
+        stamp = f"{state.timestamp:%Y-%m-%dT%H:%M:%SZ}"
+        # The header timestamp is the recorded snapshot: set here, because pyosmium silently leaves
+        # it out when its own second look at the state file fails.
         got = server.apply_diffs_to_file(str(pbf), str(new), int(seq) + 1, max_size=MAX_DIFF_KB,
-                                         end_id=state.sequence)
+                                         end_id=state.sequence,
+                                         extra_headers={"osmosis_replication_timestamp": stamp})
         if got is None or got[0] < state.sequence:
             raise SystemExit(f"error: {url}: updates {seq} -> {state.sequence} incomplete (got {got}): run again")
     new.replace(pbf)
-    print(f"{url}: updated {seq} -> {got[0]} ({state.timestamp:%Y-%m-%dT%H:%M:%SZ})", file=sys.stderr)
+    print(f"{url}: updated {seq} -> {got[0]} ({stamp})", file=sys.stderr)
 
 
 def main(argv=None) -> int:

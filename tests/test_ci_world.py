@@ -563,10 +563,11 @@ class FakeReplication:
             return None
         return SimpleNamespace(sequence=self.sequence, timestamp=datetime(2026, 12, 30, 2, 36, tzinfo=timezone.utc))
 
-    def apply_diffs_to_file(self, infile, outfile, start_id, max_size=None, end_id=None):
-        self.start, self.end = start_id, end_id
+    def apply_diffs_to_file(self, infile, outfile, start_id, max_size=None, end_id=None, extra_headers=None):
+        self.start, self.end, self.headers = start_id, end_id, extra_headers
         if self.reach < start_id:
             return None
+        assert not Path(outfile).exists(), "pyosmium does not overwrite"
         Path(outfile).write_bytes(Path(infile).read_bytes() + b"+diffs")
         return self.reach, self.sequence
 
@@ -591,15 +592,16 @@ def test_osm_updates_bring_an_extract_up_to_date_or_fail(tmp_path):
     before = pbf.read_bytes()
     sb.apply_updates(pbf, url, FakeReplication(100))
     assert pbf.read_bytes() == before, "nothing new: unchanged"
-    for server, why in ((FakeReplication(None), "no replication state"), (FakeReplication(105, reach=103), "incomplete"),
-                        (FakeReplication(105, reach=0), "incomplete")):
+    for server, why in ((FakeReplication(None), "no replication state"), (FakeReplication(105, reach=0), "incomplete"),
+                        (FakeReplication(105, reach=103), "incomplete")):
         with pytest.raises(SystemExit, match=why):
             sb.apply_updates(pbf, url, server)
         assert pbf.read_bytes() == before
-        (tmp_path / "updated-0.osm.pbf").unlink(missing_ok=True)
+    assert (tmp_path / "updated-0.osm.pbf").exists(), "left by the incomplete download, no obstacle for the next run"
     server = FakeReplication(105)
     sb.apply_updates(pbf, url, server)
     assert pbf.read_bytes() == before + b"+diffs" and server.urls == [url]
+    assert server.headers == {"osmosis_replication_timestamp": "2026-12-30T02:36:00Z"}
     assert (server.start, server.end) == (101, 105) and not (tmp_path / "updated-0.osm.pbf").exists()
     with pytest.raises(SystemExit, match="no replication sequence number"):
         sb.apply_updates(_pbf_with_sequence(tmp_path / "1.osm.pbf", None), url, FakeReplication(105))
