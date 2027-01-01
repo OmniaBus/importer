@@ -8,7 +8,9 @@ Every finding says where it is: `route`: within ROUTE_REACH of a bus route's lin
 road); `lane`: inside the strip a bus on a route sweeps, LANE_HALF to either side of the middle of
 the lane it drives in (`lane_offsets` of tile.json), at the height of the route there. Only a `lane`
 finding stops a bus: on a wide road the lane is further out than ROUTE_REACH, and much of what is near
-a route stands on a driveway beside it. Tram routes do not count (`bus_routes`).
+a route stands on a driveway beside it. Place and height are those of the highest part in the lane, if
+any. Tram routes do not count (`bus_routes`; the command names them on stderr). Limit: a tile knows only
+the routes inside it, so a lane that lies just across the tile edge from its line is not seen there.
 
 `--routes` / `--lanes`: count and list only these. Exit code 1 if anything solid is higher than `--step`.
 
@@ -44,7 +46,7 @@ import trimesh
 import zstandard
 
 from omniabus_importer import ground_mesh as gm
-from omniabus_importer import heightfield
+from omniabus_importer import heightfield, rail
 from omniabus_importer import structures as st
 from omniabus_importer.grid import TileId
 from omniabus_importer.tile_build import Terrain
@@ -56,6 +58,8 @@ BUS_HEIGHT = 3.2  # m
 ROUTE_REACH = 5.0  # m
 LANE_HALF = 1.5  # m: half a bus (2.55 m) and some room
 LANE_LEVEL = 1.0  # m between the road surface and the route's height: else another road above or below
+ON_TRACK = 0.5  # m between a tram route's points and the middle of a track
+TRAM_SHARE = 0.9  # of a tram route's points lie on tracks (the rest: gaps in the mapping)
 SAMPLE = 0.5  # m between the points tested on a building or structure
 LEVEL = 0.5  # m: an elevated road triangle this close to the ground face is at its level
 NEAR_HEIGHT = 5.0  # m: an explicit height of a ground face this near stands for the face there
@@ -73,8 +77,9 @@ def closed(poly, width: float):
     return shapely.union_all([poly, *shapely.buffer(gaps, gm.QUANT, join_style="mitre")]) if len(gaps) else poly
 
 
-def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) -> list[dict]:
+def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None, lanes: Lanes | None = None) -> list[dict]:
     """Slits and bare patches of one arrangement. `terrain(x, z)`: the heightfield."""
+    lanes = lanes or Lanes([])
     road_cls = gm.CLASSES.index("road")
     polys = np.array([g.polygon(f) for f in g.faces], dtype=object)
     is_road = np.array([f.cls == road_cls for f in g.faces], bool)
@@ -104,17 +109,19 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
             y = float(h[near]) if near >= 0 and d[near] < NEAR_HEIGHT else float(terrain(xz[:, 0], xz[:, 1])[0])
             dy = y - float(gm._plane_at(elevated.tri[[t]], xz)[0])
             if abs(dy) < LEVEL:
-                level.setdefault(f, []).append((piece, c, dy))
+                level.setdefault(f, []).append((piece, c, dy, y - dy))
         for f, found in level.items():
-            for patch in shapely.get_parts(shapely.union_all([q for q, _, _ in found], grid_size=gm.QUANT)):
+            for patch in shapely.get_parts(shapely.union_all([q for q, *_ in found], grid_size=gm.QUANT)):
                 if patch.area < BARE_AREA:
                     continue
-                here = [(dy, c.x, c.y) for _, c, dy in found if patch.distance(c) < 0.01]
+                here = [(q, c, dy, y) for q, c, dy, y in found if patch.distance(c) < 0.01]
                 if not here:
                     continue
-                dy, x, z = max(here)
+                on = lanes.over(np.array([q for q, *_ in here], dtype=object), np.array([y for *_, y in here]))
+                # The highest place, of those a bus passes over if there are any.
+                _, dy, x, z = max((bool(o), dy, c.x, c.y) for o, (_, c, dy, _) in zip(on, here))
                 out.append({"kind": "bare", "x": x, "z": z, "size": round(patch.area, 2), "height": round(max(dy, 0.0), 3),
-                            "collision": True, "class": gm.CLASSES[g.faces[f].cls]})
+                            "collision": True, "class": gm.CLASSES[g.faces[f].cls], "lane": bool(on.any())})
     if not is_road.any():
         return out
     road = shapely.union_all(polys[is_road])
@@ -135,6 +142,10 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
     faces_of: dict[int, list[int]] = {}
     for i, f in zip(gi.tolist(), fi.tolist()):
         faces_of.setdefault(i, []).append(f)
+    ids = np.array(sorted(road_y))
+    near_road: dict[int, list[int]] = {i: [] for i in range(len(gaps))}  # road vertices at each gap
+    for i, v in zip(*shapely.STRtree(shapely.points(g.xz[ids] * gm.QUANT)).query(gaps, predicate="dwithin", distance=0.01)):
+        near_road[int(i)].append(int(ids[v]))
     for i, (q, c) in enumerate(zip(gaps, inside)):
         length = shapely.length(shapely.intersection(q, core)) / 2
         if length < SLIT_LENGTH:
@@ -153,7 +164,8 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
                 y = np.where(h == gm.HEIGHTFIELD, terrain(p[:, 0], p[:, 1]), h * gm.QUANT)
                 for v, yy in zip(r[near].tolist(), y[near].tolist()):
                     height = max(height, abs(yy - road_y.get(v, yy)))
-        out.append({"kind": "slit", "x": c.x, "z": c.y, "size": round(length, 2), "height": round(height, 3),
+        y = np.array([float(np.mean([road_y[v] for v in near_road[i]] or terrain(np.array([c.x]), np.array([c.y]))))])
+        out.append({"kind": "slit", "lane": bool(lanes.over(np.array([q], dtype=object), y)[0]), "x": c.x, "z": c.y, "size": round(length, 2), "height": round(height, 3),
                     "collision": height > gm.EPS_Y, "class": name})
     return out
 
@@ -186,21 +198,33 @@ class Lanes:
             if len(p) < 2:
                 continue
             o = np.asarray(r.get("lane_offsets", np.zeros(len(keep))), float)[keep]
-            self.lines.append(shapely.LineString(p[:, [0, 2]] - st.left_normals(p[:, [0, 2]]) * o[:, None]))
-            self.ys.append((st.arclength(shapely.get_coordinates(self.lines[-1])), p[:, 1]))
+            nl, before = st.left_normals(p[:, [0, 2]]), np.concatenate([o[:1], o[:-1]])
+            # Where the offset changes, it holds from that point on (docs/routes.md); the game's autopilot
+            # moves over along the whole segment before it. A bus may be on either line.
+            both = np.repeat(p, 2, axis=0), np.repeat(nl, 2, axis=0), np.column_stack([before, o]).ravel()
+            for q, n, off in ((p, nl, o), both)[:2 if np.ptp(o) else 1]:
+                xz = q[:, [0, 2]] - n * off[:, None]
+                keep = np.concatenate([[True], np.hypot(*np.diff(xz, axis=0).T) > 1e-3])
+                if keep.sum() > 1:
+                    self.lines.append(shapely.LineString(xz[keep]))
+                    self.ys.append((st.arclength(xz[keep]), q[keep, 1]))
         self.tree = shapely.STRtree(self.lines)
 
     def on(self, xz: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Per point of a road surface at height `y`: a bus passes over it."""
-        out = np.zeros(len(xz), bool)
-        if not self.lines or not len(xz):
+        return self.over(shapely.points(xz), y)
+
+    def over(self, pts: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """`on` for any geometries: a bus passes over some part of each."""
+        out = np.zeros(len(pts), bool)
+        if not self.lines or not len(pts):
             return out
-        pts = shapely.points(xz)
         pi, li = self.tree.query(pts, predicate="dwithin", distance=LANE_HALF)
         for i, k in zip(pi.tolist(), li.tolist()):
             if not out[i]:
                 s, ys = self.ys[k]
-                at = float(shapely.line_locate_point(self.lines[k], pts[i]))
+                near = shapely.get_point(shapely.shortest_line(self.lines[k], pts[i]), 0)
+                at = float(shapely.line_locate_point(self.lines[k], near))
                 out[i] = abs(float(np.interp(at, s, ys)) - y[i]) <= LANE_LEVEL
         return out
 
@@ -221,15 +245,18 @@ def solid_findings(kind: str, pts: np.ndarray, own: np.ndarray, roads: gm.Soup, 
     for o in np.unique(own[pi[hit]]):
         k = np.nonzero(hit & (own[pi] == o))[0]
         b = k[np.argmax(dy[k])]
+        on = k[lane[k]]
+        if len(on):
+            b = on[np.argmax(dy[on])]  # what the bus meets, not a higher part beside the lane
         out.append({"kind": kind, "x": float(pts[pi[b], 0]), "z": float(pts[pi[b], 2]), "size": len(np.unique(pi[k])),
                     "height": round(float(dy[b]), 3), "collision": True, "class": str(int(o)),
-                    "lane": bool(lane[k].any())})
+                    "lane": bool(len(on))})
     return out
 
 
 def merged(found: list[dict], reach: float = 3.0) -> list[dict]:
     """The findings of one kind with those within `reach` of each other joined (the triangles of one
-    building): the highest stands for all, `size` = the points of all."""
+    building): the highest stands for all (of those in a lane, if any), `size` = the points of all."""
     if not found:
         return []
     pts = shapely.points([(f["x"], f["z"]) for f in found])
@@ -238,8 +265,8 @@ def merged(found: list[dict], reach: float = 3.0) -> list[dict]:
     for i, g in zip(*shapely.STRtree(group).query(pts, predicate="intersects")):
         f, old = found[i], out.get(g)
         size = f["size"] + (old["size"] if old else 0)
-        out[g] = {**(old if old and old["height"] >= f["height"] else f), "size": size,
-                  "lane": f.get("lane", False) or bool(old and old["lane"])}
+        first = old and (old.get("lane", False), old["height"]) >= (f.get("lane", False), f["height"])
+        out[g] = {**(old if first else f), "size": size}
     return list(out.values())
 
 
@@ -297,11 +324,30 @@ def _soup(tri: np.ndarray) -> gm.Soup:
     return gm.Soup(tri.reshape(-1, 3), np.arange(3 * len(tri)))
 
 
-def bus_routes(region: Path, keys: list[str]) -> set[int]:
-    """The route relations driven by buses: tile.json does not name the mode, but only on roads does
-    a route have a lane beside the middle of its way."""
-    metas = (json.loads(part(region, k, "tile.json")) for k in keys)
-    return {r["osm_relation"] for m in metas for r in m.get("routes", []) if any(r.get("lane_offsets", []))}
+def bus_routes(region: Path, keys: list[str]) -> tuple[set[int], set[str]]:
+    """The route relations driven by buses, and the refs of the others (trams). tile.json does not name
+    the mode: a route without a lane beside the middle of its way runs on tram tracks, or on roads of
+    one lane; it is a tram if nearly all its points lie on tracks. Tiles not on disk are left out."""
+    points: dict[int, list[int]] = {}  # relation -> [points, of these on tracks, any lane offset]
+    refs: dict[int, str] = {}
+    for key in keys:
+        if not (region / key / "tile.json.zst").exists():
+            continue
+        routes = json.loads(part(region, key, "tile.json")).get("routes", [])
+        tree = None
+        if (region / key / "rail.bin.zst").exists() and not all(any(r.get("lane_offsets", [])) for r in routes):
+            tree = shapely.STRtree([shapely.LineString(t["points"][:, [0, 2]])
+                                    for t in rail.unpack(part(region, key, "rail.bin"))["tracks"] if len(t["points"]) > 1])
+        for r in routes:
+            n = points.setdefault(r["osm_relation"], [0, 0, 0])
+            refs[r["osm_relation"]] = str(r.get("ref", r["osm_relation"]))
+            n[2] |= any(r.get("lane_offsets", []))
+            n[0] += len(r["points"])
+            if tree is not None and len(r["points"]):
+                on = tree.query(shapely.points(np.asarray(r["points"], float)[:, [0, 2]]), predicate="dwithin", distance=ON_TRACK)
+                n[1] += len(np.unique(on[0]))
+    trams = {k for k, (n, on, lanes) in points.items() if not lanes and n and on >= TRAM_SHARE * n}
+    return set(points) - trams, {refs[k] for k in trams}
 
 
 def scan_tile(job: tuple[str, str, list[str], float, set[int]]) -> list[dict]:
@@ -318,7 +364,7 @@ def scan_tile(job: tuple[str, str, list[str], float, set[int]]) -> list[dict]:
     if "ground.bin" in parts:
         elevated = _triangles(scene, "roads_elevated")
         out += ground_findings(gm.GroundPart.decode(part(region, key, "ground.bin")), terrain.sample,
-                               _soup(elevated) if len(elevated) else None)
+                               _soup(elevated) if len(elevated) else None, lanes)
     roads = _soup(_triangles(scene, "roads"))
     if len(roads.tri):
         core = shapely.buffer(closed(roads.footprint(), SLIT), -EDGE)
@@ -338,10 +384,6 @@ def scan_tile(job: tuple[str, str, list[str], float, set[int]]) -> list[dict]:
     frame = TileId.parse(key).frame()
     for f in out:
         f["route"] = routes is not None and routes.distance(shapely.Point(f["x"], f["z"])) <= ROUTE_REACH
-        if "lane" not in f:  # slits and bare patches: where they are, at the route's height
-            q = np.array([[f["x"], f["z"]]])
-            _, ti = roads.tree.query(shapely.points(q), predicate="intersects")
-            f["lane"] = any(lanes.on(q, gm._plane_at(roads.tri[[t]], q))[0] for t in ti)
         lon, lat, _ = frame.godot_to_geodetic(np.array([[f["x"], 300.0, f["z"]]]))
         f |= {"tile": key, "x": round(f["x"], 2), "z": round(f["z"], 2), "lat": round(float(lat[0]), 6),
               "lon": round(float(lon[0]), 6)}
@@ -375,7 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--worst", type=int, default=20)
     a = ap.parse_args(argv)
     entries = json.loads((a.region / "manifest.json").read_text())["tiles"]
-    buses = bus_routes(a.region, sorted(entries))
+    buses, trams = bus_routes(a.region, sorted(entries))
+    if trams:
+        print("not counted, tram routes: " + ", ".join(sorted(trams)), file=sys.stderr)
     jobs = [(str(a.region), k, list(entries[k]["parts"]), a.step, buses) for k in a.tiles or sorted(entries)]
     if a.jobs > 1 and len(jobs) > 1:
         with Pool(a.jobs) as pool:

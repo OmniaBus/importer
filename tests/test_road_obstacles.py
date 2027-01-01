@@ -134,12 +134,43 @@ def test_a_solid_is_in_a_lane_or_only_on_the_carriageway():
     assert {f["class"]: f["lane"] for f in found} == {"0": True, "1": False}
     hit = next(f for f in found if f["lane"])
     both = ro.merged([hit, {**hit, "height": 3.0, "lane": False}])
-    assert [(f["height"], f["lane"]) for f in both] == [(3.0, True)]  # its highest part is beside the lane
+    assert [(f["height"], f["lane"]) for f in both] == [(hit["height"], True)]  # a higher part is beside the lane
 
 
-def test_a_relation_without_any_lane_beside_its_line_is_no_bus_route(monkeypatch):
+def test_only_routes_on_tracks_are_trams(monkeypatch, tmp_path):
     import json
-    tiles = {"a": {"routes": [{"osm_relation": 1, "lane_offsets": [0.0, 1.5]}, {"osm_relation": 2, "lane_offsets": [0.0]}]},
-             "b": {"routes": [{"osm_relation": 1, "lane_offsets": [0.0]}]}, "c": {}}
+    line = [[float(x), 0.0, 0.0] for x in range(0, 50, 5)]
+    beside = [[x, y, 8.0] for x, y, _ in line]
+    tiles = {"a": {"routes": [{"osm_relation": 1, "ref": "33", "points": line, "lane_offsets": [0.0, 1.5]},  # over tram tracks
+                              {"osm_relation": 2, "ref": "50", "points": line, "lane_offsets": [0.0]},
+                              {"osm_relation": 3, "ref": "603", "points": beside, "lane_offsets": [0.0]}]},  # one-lane roads
+             "b": {"routes": [{"osm_relation": 1, "ref": "33", "points": line, "lane_offsets": [0.0]}]}, "c": {}}
+    for k in tiles:
+        (tmp_path / k).mkdir()
+        (tmp_path / k / "tile.json.zst").touch()
+    (tmp_path / "a" / "rail.bin.zst").touch()
     monkeypatch.setattr(ro, "part", lambda region, key, name: json.dumps(tiles[key]).encode())
-    assert ro.bus_routes(Path("."), ["a", "b", "c"]) == {1}
+    monkeypatch.setattr(ro.rail, "unpack", lambda raw: {"tracks": [{"points": np.array(line)}]})
+    assert ro.bus_routes(tmp_path, ["a", "b", "c", "not on disk"]) == ({1, 3}, {"50"})
+
+
+def test_ground_over_a_lane_counts_wherever_its_highest_place_is():
+    part = _part(0, WALL_TOP)  # the sidewalk x 8..10 at 1.1 m
+    tri = np.array([[[8, 1.0, 0.5], [10, 1.0, 0.5], [10, 1.0, 3]], [[8, 1.0, 0.5], [10, 1.0, 3], [8, 1.0, 3]],
+                    [[8, 0.8, 3], [10, 0.8, 3], [10, 0.8, 4.5]], [[8, 0.8, 3], [10, 0.8, 4.5], [8, 0.8, 4.5]]])
+    lane = lambda y: ro.Lanes([{"points": [[0, y, 1], [20, y, 1]], "lane_offsets": [0.0, 0.0]}])
+    f, = ro.ground_findings(part, flat, ro._soup(tri), lane(0.9))
+    assert f["lane"] and f["height"] == pytest.approx(0.1)  # 0.3 m is beside the lane
+    f, = ro.ground_findings(part, flat, ro._soup(tri), lane(9.0))
+    assert not f["lane"] and f["height"] == pytest.approx(0.3)
+
+
+def test_a_slit_is_in_a_lane_that_crosses_it():
+    lane = lambda z: ro.Lanes([{"points": [[2, 0, z], [6, 0, z]], "lane_offsets": [0.0, 0.0]}])
+    assert [f["lane"] for z in (10, 3) for f in ro.ground_findings(_part(0.02, WALL_TOP), flat, None, lane(z))] == [True, False]
+
+
+def test_where_the_lane_moves_over_both_ways_of_doing_it_count():
+    lanes = ro.Lanes([{"points": [[0, 0, 0], [100, 0, 0], [200, 0, 0]], "lane_offsets": [0.0, 6.0, 6.0]}])
+    xz = np.array([[50, 0], [50, 3], [99, 0], [99, 6], [150, 6], [150, 0], [20, 6]], float)
+    assert lanes.on(xz, np.zeros(7)).tolist() == [True, True, True, True, True, False, False]
