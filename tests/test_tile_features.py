@@ -561,3 +561,33 @@ def test_canopy_over_a_tree_and_a_shop_is_no_ground_building(osm, tmp_path, flat
     assert np.any(np.hypot(trees[:, 0] - 100, trees[:, 2] - 6) < 1.0), "the tree is not pushed out from under it"
     centres = _blind_wall_centres(view)
     assert np.any((np.abs(centres[:, 0] - 100) < 9) & (np.abs(centres[:, 2] - 8.5) < 6)), "the slab's edge is blind"
+
+
+def _ring(b, first, x0, y0, x1, y1):
+    refs = [b.node(first + i, x, y) for i, (x, y) in enumerate(((x0, y0), (x1, y0), (x1, y1), (x0, y1)))]
+    return refs + refs[:1]
+
+
+def test_no_building_stands_in_the_way_of_a_bus(osm, tmp_path, flat_dem):
+    """The main road (y = 0) carries line 99, the side road (x = 0) no bus."""
+    from test_buildings import _hits
+
+    def extra(b):
+        b.way(140, _ring(b, 200, 190, -15, 205, 15), building="yes", layer="2")  # a pipe bridge, no passage tag
+        b.way(141, _ring(b, 205, -110, -15, -95, 15), building="yes", **{"building:min_level": "1", "building:levels": "2"})
+        b.way(142, _ring(b, 210, 60, 2.5, 75, 14), building="yes")  # the outline reaches onto the carriageway
+        b.way(143, _ring(b, 215, -8, -110, 8, -95), building="yes")  # across the side road
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walls = _building_mesh_in_town_frame(view)
+    for z in (-2.5, 0.0, 2.5):
+        for dy in (0.3, 2.0, 3.4):
+            hits = _hits(walls, [-290, view.height(-290, 0) + dy, z], [1, 0, 0])
+            assert len(hits) == 0, f"free for a bus at z = {z}, {dy} m above the road"
+    g = view.height(197, 0)
+    assert len(_hits(walls, [180, g + 5.0, 0], [1, 0, 0])) == 2, "the pipe bridge itself stays, above the road"
+    assert len(_hits(walls, [60, g + 1.0, -14.5], [0, 0, 1])) <= 2
+    house = np.asarray(walls.vertices)
+    house = house[(house[:, 0] > 59) & (house[:, 0] < 76)]
+    assert -14.1 < house[:, 2].min() < -13.9 and -4.5 < house[:, 2].max() < -3.3, "only its front is moved back"
+    assert len(_hits(walls, [0, view.height(0, 80) + 1.5, 80], [0, 0, 1])) == 2, "off the bus roads as mapped"
