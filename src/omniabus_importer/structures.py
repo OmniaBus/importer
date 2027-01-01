@@ -107,7 +107,8 @@ BOUND_MAX = 1e8  # largest weight of a bound in smooth_above
 MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short)
 GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
 TOUCH_DY = 0.75  # m: decks of merging roads side by side within this height difference join (no parapet)
-MIN_PIECE = 10.0  # m, shortest deck piece cut where a merging deck comes alongside
+MIN_PIECE = 4.0  # m, shortest deck piece cut where a merging deck or a carriageway comes alongside
+WIDEN = 2.0  # m a deck edge follows a junction that spreads out at the bridge end; beyond it the side is open
 EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
@@ -899,14 +900,81 @@ class Outline:
     tags: dict
 
 
+class RoadSurfaces:
+    """The carriageways decks may run into: the road ribbons between the junctions, (points (n, 2),
+    heights, half width) each, and the junctions as (polygons, height lookup (n, 2) -> y, NaN outside)."""
+
+    def __init__(self, ribbons: Sequence[tuple[np.ndarray, np.ndarray, float]] = (), polygons: Sequence[Polygon] = (),
+                 height: Callable[[np.ndarray], np.ndarray] | None = None):
+        ribbons = [r for r in ribbons if len(r[0]) > 1]
+        self.lines = np.array([LineString(p) for p, _, _ in ribbons], dtype=object)
+        self.ribbons = [(arclength(np.asarray(p, float)), np.asarray(y, float), h) for p, y, h in ribbons]
+        self.half = np.array([h for _, _, h in ribbons], float)
+        self.tree = shapely.STRtree(self.lines) if len(self.lines) else None
+        self.polygons = list(polygons)
+        self.poly_tree = shapely.STRtree(self.polygons) if self.polygons else None
+        self.height = height
+
+    def on(self, xz: np.ndarray, y: np.ndarray, max_dy: float) -> np.ndarray:
+        """Per point: it stands on a carriageway, at least EDGE_INSIDE from its edge and at most
+        `max_dy` above or below it."""
+        pts = shapely.points(xz)
+        out = np.zeros(len(xz), bool)
+        if self.tree is not None:
+            pi, li = self.tree.query(pts, predicate="dwithin", distance=float(self.half.max()))
+            near = shapely.distance(pts[pi], self.lines[li]) < self.half[li] - EDGE_INSIDE
+            for i, k in zip(pi[near].tolist(), li[near].tolist()):
+                s, ys, _ = self.ribbons[k]
+                at = float(shapely.line_locate_point(self.lines[k], pts[i]))
+                out[i] |= 0.0 < at < s[-1] and abs(float(np.interp(at, s, ys)) - y[i]) <= max_dy
+        if self.poly_tree is not None:
+            pi, k = self.poly_tree.query(pts, predicate="intersects")
+            deep = np.array([self.polygons[b].boundary.distance(pts[a]) > EDGE_INSIDE for a, b in zip(pi, k)], bool)
+            pi = np.unique(pi[deep])
+            h = self.height(xz[pi])
+            out[pi] |= np.abs(h - y[pi]) <= max_dy  # (NaN: False)
+        return out
+
+    def fit(self, d: "Deck") -> None:
+        """A junction reaching onto the bridge (the lane count changes at its end, a side road joins
+        there): the deck's edges follow the junction's where it is up to WIDEN wider, and its top
+        stays under the junction's surface, which may be lower than the bridge road's own profile."""
+        if self.poly_tree is None:
+            return
+        pi, k = self.poly_tree.query(shapely.points(d.pts), predicate="intersects")
+        if not len(pi):
+            return
+        nl = left_normals(d.pts)
+        y = d.y.copy()
+        for i, j in zip(pi.tolist(), k.tolist()):
+            p = d.pts[i]
+            if not abs(float(self.height(p[None])[0]) - d.y[i]) <= TOUCH_DY:
+                continue  # a junction above or below the bridge
+            reach = max(d.w_left[i], d.w_right[i]) + WIDEN + 1.0
+            cross = LineString([p - nl[i] * reach, p + nl[i] * reach]).intersection(self.polygons[j])
+            for g in shapely.get_parts(cross):
+                if g.geom_type != "LineString" or g.distance(shapely.Point(p)) > 1e-6:
+                    continue
+                across = (np.asarray(g.coords) - p) @ nl[i]
+                for w, edge in ((d.w_left, across.max()), (d.w_right, -across.min())):
+                    if w[i] < edge + PARAPET_MARGIN <= w[i] + WIDEN:
+                        w[i] = edge + PARAPET_MARGIN
+            t = np.arange(-d.w_right[i], d.w_left[i] + 0.5, 0.5)
+            h = self.height(p + nl[i] * t[:, None])
+            h = h[np.abs(h - d.y[i]) <= TOUCH_DY]
+            if len(h):
+                y[i] = min(y[i], float(h.min()))
+        d.y = y
+
+
 def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Clearance,
                 ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
-                piers: np.ndarray | None = None) -> list[Deck]:
+                piers: np.ndarray | None = None, surfaces: RoadSurfaces | None = None) -> list[Deck]:
     """Decks for the bridge ways (profiles already decided), with supports.
 
     `ground(x, z)`: natural ground height (bare earth) in the working frame. `piers`: mapped
     pier positions (bridge:support=pier nodes, (n, 2)); a deck over some of them puts its piers
-    there."""
+    there. `surfaces`: the carriageways no parapet may stand on."""
     bridges = [w for w in ways if w.bridge]
     # Ways running mostly on a man_made=bridge outline belong to it (the first outline wins).
     member_of: dict[int, int] = {}
@@ -1018,9 +1086,11 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for d in decks:
         d.open_start = on_deck.get(d.end_nodes[0], 0) > 1
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
+        if surfaces is not None and d.carries in (ROAD, MIXED):
+            surfaces.fit(d)
         _room(d, clearance)
     _close_groups(decks)
-    cuts = _touch_runs(decks)
+    cuts = _touch_runs(decks, surfaces)
     # The main deck of an outline first: the others put their piers where it has them.
     order = sorted(range(len(decks)), key=lambda k: (decks[k].group, not decks[k].primary, k))
     main: dict[int, Deck] = {}
@@ -1208,14 +1278,15 @@ def _beside(d: Deck, o: Deck, side: float, w: np.ndarray, max_dy: float | None) 
     return near
 
 
-def _touch_runs(decks: list[Deck]) -> dict[int, list[list]]:
+def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[int, list[list]]:
     """Decks of roads that merge or diverge on a bridge (they share a node) run side by side
     near the junction: the parapet between them would stand in the other's lane. Such a deck
     is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
     the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
     in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
     lose its parapet rather than keep a wall in a lane). Decks of one outline count too
-    (`_close_groups` already drops the parapet of decks alongside for most of their length).
+    (`_close_groups` already drops the parapet of decks alongside for most of their length), and
+    so does any carriageway of `roads` the edge of a road deck stands on.
     Returns deck index -> runs [i0, i1, no parapet left, no parapet right] for the decks to
     cut; `_cut` cuts them once the supports are laid out on the whole deck."""
     by_node: dict[int, list[int]] = {}
@@ -1233,6 +1304,10 @@ def _touch_runs(decks: list[Deck]) -> dict[int, list[list]]:
         for j in sorted(linked):
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
                 state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
+        if roads is not None and d.carries in (ROAD, MIXED):
+            nl = left_normals(d.pts)
+            for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
+                state[:, c] |= roads.on(d.pts + nl * (side * w)[:, None], d.y, TOUCH_DY)
         if not state.any():
             continue
         s = arclength(d.pts)

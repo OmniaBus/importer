@@ -3,6 +3,7 @@ import struct
 import numpy as np
 import osmium
 import pytest
+import shapely
 from shapely.geometry import LineString, Point, Polygon
 
 from omniabus_importer import structures as st
@@ -908,6 +909,52 @@ def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there
     assert all(d.parapet_left != st.P_NONE for d in mains)
 
 
+def _junction(ring, y):
+    """RoadSurfaces of one level junction."""
+    poly = Polygon(ring)
+    return st.RoadSurfaces([], [poly], lambda q: np.where(shapely.intersects_xy(poly, q[:, 0], q[:, 1]), y, np.nan))
+
+
+def test_a_junction_at_the_bridge_end_has_no_parapet_across_its_mouths():
+    # Dießenleitenbachbrücke (line 33): the two-lane bridge ends at a three-lane road where a side
+    # street joins; the junction reaches 10 m onto the bridge and lies 0.2 m below its profile.
+    ring = [(20, -3.5), (24, -3.7), (26, -14), (32, -14), (34, -5), (34, 5), (20, 3.5)]  # the side street at -z (left)
+    way = _way(1, [1, 2], [[0, 0], [30, 0]], 10.0)
+    decks = st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 9.8))
+    edge = lambda d, side, w: d.pts + st.left_normals(d.pts) * (side * w)[:, None]
+    mouth = Polygon(ring).buffer(-st.EDGE_INSIDE)
+    for d in decks:
+        for side, w, kind in ((1, d.w_left, d.parapet_left), (-1, d.w_right, d.parapet_right)):
+            assert kind == st.P_NONE or not LineString(edge(d, side, w)).intersects(mouth)
+    assert [d.parapet_left != st.P_NONE for d in decks] == [True, False], "it stands up to the side street"
+    assert all(d.parapet_right != st.P_NONE for d in decks), "the other side only spreads out a little"
+    assert decks[-1].w_right[-1] > decks[0].w_right[0] + 0.3, "... and its parapet follows the carriageway"
+    for d in decks:
+        on = d.pts[:, 0] > 20.5
+        assert np.all(d.y[on] <= 9.8 + 1e-9) and np.all(d.y[d.pts[:, 0] < 19.5] == 10.0), "the deck stays under the road"
+
+
+def test_a_junction_below_a_bridge_leaves_its_parapets():
+    way = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0)
+    ring = [(20, -15), (40, -15), (40, 15), (20, 15)]
+    (d,) = st.build_decks([way], [], st.Clearance(), _flat(4.0), None, _junction(ring, 4.5))
+    assert st.P_NONE not in _side_parapets(d) and np.all(d.y == 10.0)
+
+
+def test_parallel_decks_without_a_shared_node_have_no_parapet_in_each_others_lane():
+    # A7: an exit deck and the main deck (no outline, no common node) overlap where they part.
+    main = _way(1, [1, 2], [[0, 0], [80, 0]], 10.0)
+    ramp = _way(2, [3, 4], [[0, 5], [30, 5.5], [80, 25]], 10.0, half=2.5)
+    roads = st.RoadSurfaces([(w.pts, w.y, w.half) for w in (main, ramp)])
+    decks = st.build_decks([main, ramp], [], st.Clearance(), _flat(4.0), None, roads)
+    for d in decks:
+        for side, w, kind in ((1, d.w_left, d.parapet_left), (-1, d.w_right, d.parapet_right)):
+            e = d.pts + st.left_normals(d.pts) * (side * w)[:, None]
+            assert kind == st.P_NONE or not roads.on(e[1:-1], d.y[1:-1], st.TOUCH_DY).any()
+    last = max((d for d in decks if d.osm_id == 1), key=lambda d: d.pts[-1, 0])
+    assert st.P_NONE not in _side_parapets(last), "apart from each other both keep them"
+
+
 def test_stacking_conflicts_report_crossing_decks_without_clear_height():
     low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0)
     high = _way(2, [3, 4], [[1, -50], [1, 50]], 9.0)  # 3 m above: bodies nearly touch
@@ -1030,7 +1077,7 @@ def test_cut_deck_pieces_keep_the_supports_of_the_whole_deck(monkeypatch):
         return [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
 
     pieces = build()
-    monkeypatch.setattr(st, "_touch_runs", lambda decks: {})
+    monkeypatch.setattr(st, "_touch_runs", lambda decks, roads=None: {})
     (whole,) = build()
     assert len(pieces) >= 2
     got = sorted((u.kind, round(u.x, 1)) for d in pieces for u in d.supports)

@@ -1994,7 +1994,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           if w.carries == structures.RAIL else None, daylight)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
-    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
+    surfaces = structures.RoadSurfaces(
+        [(p.pts, p.ys, ln.prof.width / 2) for li, ln in enumerate(lines) for p in split_line(ln, layout.cuts.get(li, []))],
+        [j.polygon for j in layout.junctions], Surfaces(layout.junctions).height)
+    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers, surfaces)
     spacing = max((t.spacing for t in tiles), default=1.6)
     tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing)
     holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
