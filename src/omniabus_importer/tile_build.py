@@ -63,7 +63,7 @@ from .buildings import (LEVEL_HEIGHT, SHOP_BUILDING_TYPES, PassageZone, building
                         facade_uv, is_passage, is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
                         passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
-from .furniture import collect as collect_furniture, place_furniture
+from .furniture import collect as collect_furniture, is_stop_shelter, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import (RoadLine, Surfaces, build_junctions, crossing_marking, is_vehicle_signal, offset_normals,
@@ -772,6 +772,11 @@ def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
     return best
 
 
+# m²: a stop shelter also tagged as a building is no house. Up to this size only its object
+# (`bus_stop.shelter`, at most 12 m x 4 m) is placed; a larger one is an open station roof.
+STOP_SHELTER_AREA = 60.0
+
+
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
                bus_ways: frozenset[int] = frozenset()):
     """Extrude OSM building footprints (closed ways and multipolygon relations) in the working frame.
@@ -823,8 +828,14 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             if len(coords) < 4:
                 continue
             poly = Polygon(xz(coords))
-            if poly.is_valid:
-                yield ("w", w.id), w.id, w.tags, poly
+            if not poly.is_valid:
+                continue
+            tags = w.tags
+            if is_stop_shelter(tags):  # placed as an object
+                if poly.area <= STOP_SHELTER_AREA:
+                    continue
+                tags = {**dict(tags), "building": "roof"}
+            yield ("w", w.id), w.id, tags, poly
         for rid, (rel_tags, rings) in relations.items():
             tags = {**inherited.get(rid, {}), **rel_tags}  # the relation's own tags win
             for outer, inners in rings:

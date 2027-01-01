@@ -116,6 +116,11 @@ def is_ped_signal(tags) -> bool:
     return tags.get("crossing") == "traffic_signals" or tags.get("crossing:signals") == "yes"
 
 
+def is_stop_shelter(t) -> bool:
+    """A mapped shelter of a stop: placed as a `bus_stop.shelter` object (unless it is the stop itself)."""
+    return t.get("amenity") == "shelter" and t.get("shelter_type") == "public_transport" and not is_stop(t)
+
+
 _AMENITIES = ("bench", "waste_basket", "post_box", "bicycle_parking", "shelter")
 # Places a city-limit sign may name (anywhere in the extract: the town may lie outside the region).
 PLACES = ("city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood", "isolated_dwelling")
@@ -179,14 +184,14 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
                 out.post_boxes.append(xz)
             elif a == "bicycle_parking":
                 out.bicycle_parking.append((xz, _tags(t)))
-            elif a == "shelter" and t.get("shelter_type") == "public_transport":
+            elif is_stop_shelter(t):
                 out.shelters.append((xz, SHELTER_LENGTH, SHELTER_DEPTH, None))
             if t.get("barrier") == "bollard":
                 out.bollards.append(xz)
             continue
         # Ways.
         relevant = is_stop(t) or t.get("amenity") in ("bench", "bicycle_parking") or t.get("barrier") == "bollard" or \
-            t.get("amenity") == "shelter" and t.get("shelter_type") == "public_transport"
+            is_stop_shelter(t)
         if not relevant:
             continue
         locs = [(n.lon, n.lat) for n in o.nodes if n.location.valid()]
