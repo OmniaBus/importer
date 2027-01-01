@@ -156,13 +156,38 @@ def test_only_routes_on_tracks_are_trams(monkeypatch, tmp_path):
 
 def test_ground_over_a_lane_counts_wherever_its_highest_place_is():
     part = _part(0, WALL_TOP)  # the sidewalk x 8..10 at 1.1 m
-    tri = np.array([[[8, 1.0, 0.5], [10, 1.0, 0.5], [10, 1.0, 3]], [[8, 1.0, 0.5], [10, 1.0, 3], [8, 1.0, 3]],
+    tri = np.array([[[8, 0.9, 0.5], [10, 0.9, 0.5], [10, 0.9, 3]], [[8, 0.9, 0.5], [10, 0.9, 3], [8, 0.9, 3]],
                     [[8, 0.8, 3], [10, 0.8, 3], [10, 0.8, 4.5]], [[8, 0.8, 3], [10, 0.8, 4.5], [8, 0.8, 4.5]]])
     lane = lambda y: ro.Lanes([{"points": [[0, y, 1], [20, y, 1]], "lane_offsets": [0.0, 0.0]}])
     f, = ro.ground_findings(part, flat, ro._soup(tri), lane(0.9))
-    assert f["lane"] and f["height"] == pytest.approx(0.1)  # 0.3 m is beside the lane
+    assert f["lane"] and f["height"] == pytest.approx(0.2)  # 0.3 m is beside the lane
     f, = ro.ground_findings(part, flat, ro._soup(tri), lane(9.0))
     assert not f["lane"] and f["height"] == pytest.approx(0.3)
+
+
+def test_a_flush_part_in_the_lane_does_not_hide_a_high_part_beside_it():
+    part = _part(0, WALL_TOP)
+    tri = np.array([[[8, 1.1, 0.5], [10, 1.1, 0.5], [10, 1.1, 3]], [[8, 1.1, 0.5], [10, 1.1, 3], [8, 1.1, 3]],
+                    [[8, 0.8, 3], [10, 0.8, 3], [10, 0.8, 4.5]], [[8, 0.8, 3], [10, 0.8, 4.5], [8, 0.8, 4.5]]])
+    f, = ro.ground_findings(part, flat, ro._soup(tri), ro.Lanes([{"points": [[0, 1, 0.5], [20, 1, 0.5]], "lane_offsets": [0, 0]}]))
+    assert f["height"] == pytest.approx(0.3) and not f["lane"]
+    assert ro.summary([{**f, "route": True}], 0.15)["bare"]["higher_solid"] == 1
+
+
+def test_the_place_of_a_patch_in_a_lane_lies_in_the_lane():
+    part = _part(0, WALL_TOP)
+    tri = np.array([[[8, 0.8, 0], [10, 0.8, 0], [10, 0.8, 5]], [[8, 0.8, 0], [10, 0.8, 5], [8, 0.8, 5]]])
+    f, = ro.ground_findings(part, flat, ro._soup(tri), ro.Lanes([{"points": [[0, 1, -1], [20, 1, -1]], "lane_offsets": [0, 0]}]))
+    assert f["lane"] and 0 <= f["z"] <= 0.5
+
+
+def test_lanes_on_a_slope_and_over_themselves():
+    # 6 % uphill, then a loop back over the start, 8 m higher.
+    lanes = ro.Lanes([{"points": [[0, 0, 0], [60, 3.6, 0], [60, 5, 40], [30, 8, 40], [30, 8, -40]], "lane_offsets": [0.0] * 5}])
+    slit = np.array([shapely.LineString([(0, 0), (60, 0)])], dtype=object)
+    assert lanes.over(slit, np.array([0.0]), np.array([3.6]))[0]
+    at = np.array([[30.0, 0.0]] * 3)
+    assert lanes.on(at, np.array([1.8, 8.0, 5.0])).tolist() == [True, True, False]
 
 
 def test_a_slit_is_in_a_lane_that_crosses_it():
