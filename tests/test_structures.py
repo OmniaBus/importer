@@ -1011,6 +1011,19 @@ def test_a_very_short_bridge_opens_to_a_side_street_too():
     assert len(d.pts) == 2 and d.parapet_left == st.P_NONE and d.parapet_right != st.P_NONE
 
 
+def test_a_narrow_side_street_between_two_deck_points_is_seen():
+    way = _way(1, [1, 2], [[0, 0], [40, 0]], 10.0)
+    i = len(way.pts) // 2
+    (a, _), (b, _) = way.pts[i], way.pts[i + 1]
+    m, h = (a + b) / 2, 0.35 * (b - a) + st.EDGE_INSIDE
+    assert m - h + st.EDGE_INSIDE > a  # no deck point's edge is well inside it
+    roads = st.RoadSurfaces([(np.array([[m, -30.0], [m, 0.0]]), np.array([10.0, 10.0]), h)])
+    decks = st.build_decks([way], [], st.Clearance(), _flat(4.0), None, roads)
+    d = next(d for d in decks if d.pts[0, 0] <= m <= d.pts[-1, 0])
+    assert d.parapet_left == st.P_NONE and d.parapet_right != st.P_NONE
+    assert len(decks) > 1 and decks[0].parapet_left != st.P_NONE
+
+
 def test_parallel_decks_without_a_shared_node_have_no_parapet_in_each_others_lane():
     # A7: an exit deck and the main deck (no outline, no common node) overlap where they part.
     main = _way(1, [1, 2], [[0, 0], [80, 0]], 10.0)

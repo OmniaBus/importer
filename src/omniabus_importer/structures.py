@@ -109,6 +109,7 @@ GROUP_GAP = 3.0  # m between decks of one outline that still close up to each ot
 TOUCH_DY = 0.75  # m: decks of merging roads side by side within this height difference join (no parapet)
 MIN_PIECE = 4.0  # m, shortest deck piece cut where a merging deck or a carriageway comes alongside
 WIDEN = 3.5  # m (a lane) a deck edge follows a junction that spreads out at the bridge end; beyond it the side is open
+EDGE_STEPS = 5  # parts of a deck edge between two deck points, each tested for a carriageway
 EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
@@ -1317,18 +1318,23 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
         for j in sorted(linked):
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
                 state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
+        between = np.zeros((len(d.pts) - 1, 2), bool)  # the edge touches between a point and the next
         if roads is not None and d.along_road:
             nl = left_normals(d.pts)
+            t = np.linspace(0.0, 1.0, EDGE_STEPS + 1)[1:-1, None, None]
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
-                state[:, c] |= roads.on(d.pts + nl * (side * w)[:, None], d.y, TOUCH_DY)
-        if not state.any():
+                edge = np.column_stack([d.pts + nl * (side * w)[:, None], d.y])
+                state[:, c] |= roads.on(edge[:, :2], edge[:, 2], TOUCH_DY)
+                q = (edge[:-1] + t * (edge[1:] - edge[:-1])).reshape(-1, 3)
+                between[:, c] = roads.on(q[:, :2], q[:, 2], TOUCH_DY).reshape(len(t), -1).any(axis=0)
+        if not state.any() and not between.any():
             continue
         s = arclength(d.pts)
         # Runs of equal state (a point's state holds for the segment after it); short runs join
         # the shorter neighbour, touching wherever either touched.
         runs = []  # [i0, i1, left, right]
         for i in range(len(s) - 1):
-            st_ = (bool(state[i, 0] or state[i + 1, 0]), bool(state[i, 1] or state[i + 1, 1]))
+            st_ = tuple(bool(state[i, c] or state[i + 1, c] or between[i, c]) for c in (0, 1))
             if runs and (runs[-1][2], runs[-1][3]) == st_:
                 runs[-1][1] = i + 1
             else:
