@@ -1962,7 +1962,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     flat = [RoadLine(nw.nodes, nw.xz, nw.xz, np.zeros(len(nw.xz)), prof, _structural(nw))
             for nw, prof in drivable]
     specs = junction_specs(build_junctions(flat, crossings - unmarked, signals, signal_dirs))
-    net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs)
+    net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs,
+                      [(w.xz, w.half, w.layer) for w in extras.rails if w.bridge])
     drivable = [(nw, prof) for nw, prof in drivable if nw.way_id not in net.dropped]
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}

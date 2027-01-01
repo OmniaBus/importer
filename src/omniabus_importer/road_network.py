@@ -17,6 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import shapely
+from shapely.geometry import LineString
 
 from . import structures as st
 from .profile_solve import SUPPORT_SPACING, JunctionSpec, Plane, solve_profiles
@@ -27,6 +29,8 @@ GROUND_BELOW_ROAD = 0.15  # m, shaped ground under the road surface
 MAX_RAMP_RAISE = 8.0  # m an overpass may lift its approaches to clear what passes underneath
 MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical curve
 TUNNEL_KEY = -(10 ** 6)  # layer key of tunnel points: they join any component they touch
+BURIED_ROOM = 3.0  # m: terrain less than this below the tracks of a railway bridge is no road under it
+BURIED_MARGIN = 6.0  # m beside the track bed that the slope of such an embankment reaches
 OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
 
 
@@ -62,10 +66,11 @@ class RoadNetwork:
     own ground roads and, layer by layer, its bridges to it. Tunnel components with fewer than
     two connections to ground roads (underground garages) are listed in `dropped` (way ids).
     `junctions`: junction specs with `JunctionArm.way` indexing `ways`; each gets a plane
-    (`self.planes`, by junction node)."""
+    (`self.planes`, by junction node). `rail_bridges`: (points, half width, layer) of the
+    railway bridges, see `_buried`."""
 
     def __init__(self, ways: list[NetWay], terrain, lift: float, clearance: st.Clearance | None = None,
-                 junctions: list[JunctionSpec] = ()):
+                 junctions: list[JunctionSpec] = (), rail_bridges: list[tuple[np.ndarray, float, int]] = ()):
         self.ways = ways
         self.terrain = terrain
         self.lift = lift
@@ -103,7 +108,41 @@ class RoadNetwork:
                 self.point_ways.setdefault(s, set()).add(wi)
                 if not (w.bridge or w.tube):
                     self.ground.add(s)
+        self.buried = self._buried(rail_bridges)
         self.height = self._solve()
+
+    def _buried(self, rail_bridges) -> set[int]:
+        """Support points of ground roads where the terrain model has no opening under a railway
+        bridge: it shows the embankment running through, metres above the road, and the road would
+        climb over it to the level of the tracks. Where a road crosses below such a bridge and the
+        terrain at the crossing is nearer to the tracks than a road can be, its points under the
+        bridge and as far beside it as the embankment's slope reaches are buried."""
+        out: set[int] = set()
+        if not rail_bridges:
+            return out
+        lines = [LineString(p) for p, _, _ in rail_bridges]
+        ends = [self.terrain.sample(np.asarray(p)[[0, -1], 0], np.asarray(p)[[0, -1], 1]) for p, _, _ in rail_bridges]
+        tree = shapely.STRtree(lines)
+        for w in self.ways:
+            if w.bridge or w.tube:
+                continue
+            road = LineString(w.sxz)
+            zones = []
+            for k in sorted(tree.query(road, predicate="intersects")):
+                line, (_, half, layer) = lines[k], rail_bridges[k]
+                if layer <= w.layer:
+                    continue
+                for c in shapely.get_parts(road.intersection(line)):
+                    c = c.centroid
+                    at = line.project(c, normalized=True)
+                    level = float(ends[k][0] + (ends[k][1] - ends[k][0]) * at)
+                    if level - float(self.terrain.sample(c.x, c.y)) < BURIED_ROOM:
+                        zones.append(line.buffer(half + BURIED_MARGIN, cap_style="flat"))
+                        break
+            if zones:
+                inside = shapely.intersects_xy(shapely.union_all(zones), w.sxz[:, 0], w.sxz[:, 1])
+                out.update(s for s, i in zip(w.sid, inside) if i)
+        return out
 
     def _solve(self) -> dict[int, float]:
         if not self.ways:
@@ -112,7 +151,7 @@ class RoadNetwork:
         # (no terrain on them); their own heights are decided below (`_structures`).
         solved, self.planes, self.deviation = solve_profiles(
             self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
-            [w.bridge or w.tube for w in self.ways], tube=[w.tube for w in self.ways])
+            [w.bridge or w.tube for w in self.ways], tube=[w.tube for w in self.ways], buried=self.buried)
         h = {s: y for s, y in solved.items() if s in self.ground}
         first = dict(h)
         self._link = solved  # decks as smooth links between their approaches
@@ -138,7 +177,8 @@ class RoadNetwork:
         if fixed or self._floor:
             solved, self.planes, self.deviation = solve_profiles(
                 self.ways, [w.rank for w in self.ways], self.terrain, self.lift, self.junctions,
-                [w.bridge or w.tube for w in self.ways], fixed, self._floor, [w.tube for w in self.ways])
+                [w.bridge or w.tube for w in self.ways], fixed, self._floor, [w.tube for w in self.ways],
+                self.buried)
             h = {s: solved[s] for s in h}
             # What passes under the decks (ground roads and lower decks), as built.
             for wi, item in list(self._clear_item.items()) + list(self._deck_item.items()):

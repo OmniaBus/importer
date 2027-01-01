@@ -189,3 +189,34 @@ def test_a_steep_road_stays_layer_0_ground_all_the_way(town, tmp_path):
     build_town_region(town, str(path), tmp_path / "r", samples=257)
     view = RegionView(tmp_path / "r")
     assert len(view.triangles("roads_elevated_")) == 0
+
+
+def _underpass(road_layer=0, bridge=True):
+    """A road (z = 0) under ten tracks on an embankment 6 m high that the terrain model shows as solid
+    (a narrow one is taken for a wall and smoothed away)."""
+    x = np.arange(-120.0, 121.0, 2.0)
+    h = np.interp(np.abs(x), [25.0, 31.0], [6.0, 0.0])
+    t = Terrain(np.tile(h, (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, layer=road_layer, rank=6)
+    tracks = [(np.array([[x0, -12.0], [x0, 12.0]]), 2.0, 1) for x0 in np.arange(-22.5, 23.0, 5.0)]
+    return RoadNetwork([road], t, 0.1, rail_bridges=tracks if bridge else []).profile(road)[1]
+
+
+def test_a_road_runs_through_under_a_railway_bridge_the_terrain_model_shows_as_solid():
+    # Friedhofstraße and Dinghoferstraße at Linz Hbf: the road climbed the embankment to the tracks.
+    assert _underpass(bridge=False).max() > 4.0, "without the bridge it follows the terrain"
+    assert np.abs(_underpass() - 0.1).max() < 0.3, "level through the underpass"
+
+
+def test_a_road_on_the_level_of_the_railway_bridge_keeps_its_terrain():
+    assert _underpass(road_layer=1).max() > 4.0
+
+
+def test_an_open_underpass_keeps_its_terrain():
+    # The model has the opening, and the road really dips under the tracks.
+    x = np.arange(-120.0, 121.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [10.0, 50.0], [-3.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    t.h[:50], t.h[71:] = 2.0, 2.0  # the embankment beside the road, where the bridge ends stand
+    road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
+    net = RoadNetwork([road], t, 0.1, rail_bridges=[(np.array([[0.0, -24.0], [0.0, 24.0]]), 2.0, 1)])
+    assert not net.buried and net.profile(road)[1].min() < -2.5

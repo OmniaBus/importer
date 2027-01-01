@@ -155,7 +155,8 @@ def _uf_find(parent: list[int], i: int) -> int:
 
 def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[JunctionSpec] = (),
                    deck: list[bool] | None = None, fixed: dict[int, float] | None = None,
-                   floor: dict[int, float] | None = None, tube: list[bool] | None = None
+                   floor: dict[int, float] | None = None, tube: list[bool] | None = None,
+                   buried: frozenset[int] | set[int] = frozenset()
                    ) -> tuple[dict[int, float], dict[int, Plane], np.ndarray]:
     """Heights of every support point of `ways` (NetWay with `sid`/`sxz` filled), `rank[i]`
     the road class of `ways[i]` (DRAW_RANK). `deck[i]`: the way is a bridge deck; its points
@@ -167,7 +168,9 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     heights (support id -> height), e.g. what a bridge deck must clear and the ramps an overpass
     needs; such points stay free above it, so decks and their approaches form one smooth line
     (no kink at an abutment). `tube[i]`: the deck way is a tunnel tube (its ends hold the road
-    to the terrain range like the ground; a bridge end lets it rise to the deck)."""
+    to the terrain range like the ground; a bridge end lets it rise to the deck). `buried`:
+    support ids where the terrain model shows an embankment over the road (a railway bridge it
+    takes for solid ground): no terrain there, the road runs through smoothly."""
     deck = list(deck) if deck is not None else [False] * len(ways)
     # --- support points -------------------------------------------------------------------
     index: dict[int, int] = {}
@@ -220,6 +223,7 @@ def solve_profiles(ways, rank: list[int], terrain, lift: float, junctions: list[
     samples = [terrain.sample(q[:, 0], q[:, 1]) for q in (pos, pos + left * half[:, None], pos - left * half[:, None])]
     with np.errstate(all="ignore"):
         z = np.nanmedian(np.vstack(samples), axis=0) + lift  # (all-NaN columns warn: handled below)
+    z[[index[s] for s in buried if s in index]] = np.nan
     bad = ~np.isfinite(z)  # no terrain there: such points follow the smoothness only
     has_data &= ~bad
     # A bare-earth model has no bridge decks: under every unmapped culvert or underpass the road
