@@ -344,6 +344,41 @@ def _building_mesh_in_town_frame(view):
     return trimesh.util.concatenate(parts)
 
 
+def test_a_stop_shelter_tagged_as_a_building_is_no_house(osm, tmp_path, flat_dem):
+    # Linke Brückenstraße: amenity=shelter + building=yes was placed as a shelter object and built
+    # as a small house that stood in the carriageway.
+    def ring(b, first, x0, y0, x1, y1):
+        refs = [b.node(first + i, x, y) for i, (x, y) in enumerate(((x0, y0), (x1, y0), (x1, y1), (x0, y1)))]
+        return refs + refs[:1]
+
+    def shelters(b):
+        stop = {"amenity": "shelter", "shelter_type": "public_transport", "building": "yes"}
+        b.way(140, ring(b, 90, -40, 4, -36, 6), **stop)
+        b.way(141, ring(b, 95, -80, 20, -60, 28), **stop)  # 160 m2: a station roof
+        b.way(142, ring(b, 100, -40, 40, -36, 44), building="yes", amenity="shelter", shelter_type="gazebo")
+        b.way(143, ring(b, 110, -40, 60, -20, 62), **stop)  # 20 m x 2 m: longer than any shelter object
+        b.way(144, ring(b, 115, -80, 60, -60, 68), **{**stop, "building": "no"})
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, shelters)
+    assert stats["buildings"] == 4, "the town's house, the gazebo and two station roofs"
+    v = np.asarray(_building_mesh_in_town_frame(view).vertices)
+    near = lambda x0, x1, z0, z1: v[(v[:, 0] > x0) & (v[:, 0] < x1) & (v[:, 2] > z0) & (v[:, 2] < z1)]
+    assert len(near(-45, -30, -15, 0)) == 0, "no house where the shelter is"
+    roof = near(-85, -55, -35, -15)
+    assert len(roof) and roof[:, 1].min() > view.height(-70, -24) + 3.2, "an open roof, a bus fits under it"
+    found = [r for r in _objects(view)[0] if r["class"] == "bus_stop.shelter"]
+    assert len(found) == 4
+
+
+def test_a_shelter_node_that_is_also_the_stop_is_both(osm, tmp_path):
+    from omniabus_importer.furniture import collect
+    from shapely.geometry import box
+
+    osm.node(1, 0, 0, highway="bus_stop", amenity="shelter", shelter_type="public_transport")
+    found = collect(osm.write(tmp_path / "stop.osm.pbf"), lambda lon, lat: (lon, lat), box(-180, -90, 180, 90))
+    assert len(found.stops) == 1 and len(found.shelters) == 1
+
+
 def test_building_passage_is_cut_through_the_house(osm, tmp_path, flat_dem):
     from test_buildings import _hits
 

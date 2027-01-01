@@ -63,7 +63,7 @@ from .buildings import (LEVEL_HEIGHT, SHOP_BUILDING_TYPES, PassageZone, building
                         facade_uv, is_passage, is_shop_poi, neighbour_passage_faces, passage_for_way, passage_wall_faces,
                         passage_zones, shopfront_faces, split_footprint)
 from .elevation import ElevationModel, Geoid
-from .furniture import collect as collect_furniture, place_furniture
+from .furniture import collect as collect_furniture, is_stop_shelter, place_furniture
 from .geo import EnuFrame, geodetic_to_ecef
 from .grid import TileId, apply, godot_transform, tile_xy
 from .junctions import (RoadLine, Surfaces, build_junctions, crossing_marking, is_vehicle_signal, offset_normals,
@@ -772,6 +772,18 @@ def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
     return best
 
 
+# m: a stop shelter also tagged as a building is no house. Up to this size only its object
+# (`bus_stop.shelter`, which the game draws at most 12 m x 4 m; none where roads leave it no room) is
+# placed; a larger one is an open station roof.
+STOP_SHELTER_SIZE = (14.0, 5.0)
+
+
+def _fits_shelter(poly: Polygon) -> bool:
+    c = np.asarray(poly.minimum_rotated_rectangle.exterior.coords)
+    short, long_ = sorted((float(np.linalg.norm(c[1] - c[0])), float(np.linalg.norm(c[2] - c[1]))))
+    return long_ <= STOP_SHELTER_SIZE[0] and short <= STOP_SHELTER_SIZE[1]
+
+
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
                bus_ways: frozenset[int] = frozenset()):
     """Extrude OSM building footprints (closed ways and multipolygon relations) in the working frame.
@@ -823,8 +835,15 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             if len(coords) < 4:
                 continue
             poly = Polygon(xz(coords))
-            if poly.is_valid:
-                yield ("w", w.id), w.id, w.tags, poly
+            if not poly.is_valid:
+                continue
+            tags = w.tags
+            if is_stop_shelter(tags):  # placed as an object
+                if _fits_shelter(poly):
+                    continue
+                if building_spec(w.id, tags, poly) is not None:  # (not building=no, ruins, ...)
+                    tags = {**dict(tags), "building": "roof"}
+            yield ("w", w.id), w.id, tags, poly
         for rid, (rel_tags, rings) in relations.items():
             tags = {**inherited.get(rid, {}), **rel_tags}  # the relation's own tags win
             for outer, inners in rings:
