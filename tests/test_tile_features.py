@@ -563,7 +563,7 @@ def test_canopy_over_a_tree_and_a_shop_is_no_ground_building(osm, tmp_path, flat
     assert np.any((np.abs(centres[:, 0] - 100) < 9) & (np.abs(centres[:, 2] - 8.5) < 6)), "the slab's edge is blind"
 
 
-def _ring(b, first, x0, y0, x1, y1):
+def _box_ring(b, first, x0, y0, x1, y1):
     refs = [b.node(first + i, x, y) for i, (x, y) in enumerate(((x0, y0), (x1, y0), (x1, y1), (x0, y1)))]
     return refs + refs[:1]
 
@@ -573,10 +573,10 @@ def test_no_building_stands_in_the_way_of_a_bus(osm, tmp_path, flat_dem):
     from test_buildings import _hits
 
     def extra(b):
-        b.way(140, _ring(b, 200, 190, -15, 205, 15), building="yes", layer="2")  # a pipe bridge, no passage tag
-        b.way(141, _ring(b, 205, -110, -15, -95, 15), building="yes", **{"building:min_level": "1", "building:levels": "2"})
-        b.way(142, _ring(b, 210, 60, 2.5, 75, 14), building="yes")  # the outline reaches onto the carriageway
-        b.way(143, _ring(b, 215, -8, -110, 8, -95), building="yes")  # across the side road
+        b.way(140, _box_ring(b, 200, 190, -15, 205, 15), building="yes", layer="2")  # a pipe bridge, no passage tag
+        b.way(141, _box_ring(b, 205, -110, -15, -95, 15), building="yes", **{"building:min_level": "1", "building:levels": "2"})
+        b.way(142, _box_ring(b, 210, 60, 2.5, 75, 14), building="yes")  # the outline reaches onto the carriageway
+        b.way(143, _box_ring(b, 215, -8, -110, 8, -95), building="yes")  # across the side road
 
     _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
     walls = _building_mesh_in_town_frame(view)
