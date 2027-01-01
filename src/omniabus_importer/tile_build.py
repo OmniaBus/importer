@@ -1995,7 +1995,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     surfaces = structures.RoadSurfaces(
-        [(p.pts, p.ys, ln.prof.width / 2) for li, ln in enumerate(lines) for p in split_line(ln, layout.cuts.get(li, []))],
+        [(p.pts, p.ys, min(ln.prof.width / 2, MAX_HALF_WIDTH)) for li, ln in enumerate(lines)
+         for p in split_line(ln, layout.cuts.get(li, []))],
         [j.polygon for j in layout.junctions], Surfaces(layout.junctions).height)
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers, surfaces)
     spacing = max((t.spacing for t in tiles), default=1.6)

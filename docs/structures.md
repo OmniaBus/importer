@@ -119,8 +119,12 @@ truss, suspension and cable-stayed bridges).
   Decks of roads that merge or diverge on a bridge (they share a node) and decks of one outline
   run side by side near a junction: a deck is cut where the other comes alongside (within
   0.75 m of height) or leaves it, and the pieces alongside have no parapet on
-  that side (it would stand in the other's lane; the parapet type is per deck). Pieces are at
-  least 10 m long, share the cut point and are open there.
+  that side (it would stand in the other's lane; the parapet type is per deck). The same holds
+  wherever the edge of a road deck stands on any other carriageway at its height. Pieces are at
+  least 4 m long, share the cut point and are open there.
+- A junction that reaches onto a bridge (the lane count changes at its end, a side road joins
+  there): the deck's edges follow the junction's where it is up to 2 m wider, and the side is open
+  (no parapet) where it is wider still. The deck stays under the junction's surface.
 - Supports: an abutment at every true end (2 m wide, front face 3 m inside the deck end) unless a
   way passes right under that end; piers
   spaced by type (beam: road 35 m, rail 30 m, path 25 m; arch 60 m, truss 70 m, tied arch
