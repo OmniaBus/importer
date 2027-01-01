@@ -102,6 +102,37 @@ def test_supports_and_parapets_become_points():
 
 
 def test_summary_tells_height_collision_and_route_apart():
-    f = {"kind": "slit", "height": 0.5, "collision": True, "route": True}
+    f = {"kind": "slit", "height": 0.5, "collision": True, "route": True, "lane": True}
     s = ro.summary([f, {**f, "route": False}, {**f, "height": 0.0, "collision": False}], 0.15)
-    assert s == {"slit": {"all": 3, "higher": 2, "higher_solid": 2, "higher_solid_route": 1, "max": 0.5}}
+    assert s == {"slit": {"all": 3, "higher": 2, "higher_solid": 2, "higher_solid_route": 1, "higher_solid_lane": 2,
+                          "max": 0.5}}
+
+
+def test_a_lane_is_the_strip_right_of_the_line_at_the_height_of_the_route():
+    # Eastwards (+x), the lane 5 m to the right: z = +5 (south). The line climbs from 0 to 10 m.
+    lanes = ro.Lanes([{"points": [[0, 0, 0], [0, 0, 0], [100, 10, 0]], "lane_offsets": [5.0, 5.0, 5.0]},
+                      {"points": [[0, 0, 50]], "lane_offsets": [0.0]}])
+    xz = np.array([[50, 5], [50, 6.4], [50, 6.6], [50, 0], [50, -5], [50, 5]], float)
+    y = np.array([5, 5, 5, 5, 5, 11], float)  # the last: a road on a bridge above
+    assert lanes.on(xz, y).tolist() == [True, True, False, False, False, False]
+    assert not ro.Lanes([]).on(xz, y).any()
+
+
+def test_a_solid_is_in_a_lane_or_only_on_the_carriageway():
+    road = ro._soup(np.array([[[0, 0, 0], [20, 0, 0], [20, 0, 20.0]], [[0, 0, 0], [20, 0, 20.0], [0, 0, 20.0]]], float))
+    core = shapely.buffer(box(0, 0, 20, 20), -ro.EDGE)
+    lanes = ro.Lanes([{"points": [[0, 0, 5], [20, 0, 5]], "lane_offsets": [5.0, 5.0]}])
+    wall = np.array([[[9, 0, 10], [11, 0, 10], [11, 2.0, 10]], [[9, 0, 4], [11, 0, 4], [11, 2.0, 4]]], float)
+    found = ro.solid_findings("building", *ro._sampled(wall), road, core, 0.15, lanes)
+    assert {f["class"]: f["lane"] for f in found} == {"0": True, "1": False}
+    hit = next(f for f in found if f["lane"])
+    both = ro.merged([hit, {**hit, "height": 3.0, "lane": False}])
+    assert [(f["height"], f["lane"]) for f in both] == [(3.0, True)]  # its highest part is beside the lane
+
+
+def test_a_relation_without_any_lane_beside_its_line_is_no_bus_route(monkeypatch):
+    import json
+    tiles = {"a": {"routes": [{"osm_relation": 1, "lane_offsets": [0.0, 1.5]}, {"osm_relation": 2, "lane_offsets": [0.0]}]},
+             "b": {"routes": [{"osm_relation": 1, "lane_offsets": [0.0]}]}, "c": {}}
+    monkeypatch.setattr(ro, "part", lambda region, key, name: json.dumps(tiles[key]).encode())
+    assert ro.bus_routes(Path("."), ["a", "b", "c"]) == {1}
