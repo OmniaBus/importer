@@ -912,7 +912,7 @@ def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there
 def _junction(ring, y):
     """RoadSurfaces of one level junction."""
     poly = Polygon(ring)
-    return st.RoadSurfaces([], [poly], lambda q: np.where(shapely.intersects_xy(poly, q[:, 0], q[:, 1]), y, np.nan))
+    return st.RoadSurfaces([], [poly], lambda _, q: np.where(shapely.intersects_xy(poly, q[:, 0], q[:, 1]), y, np.nan))
 
 
 def test_a_junction_at_the_bridge_end_has_no_parapet_across_its_mouths():
@@ -939,6 +939,50 @@ def test_a_junction_below_a_bridge_leaves_its_parapets():
     ring = [(20, -15), (40, -15), (40, 15), (20, 15)]
     (d,) = st.build_decks([way], [], st.Clearance(), _flat(4.0), None, _junction(ring, 4.5))
     assert st.P_NONE not in _side_parapets(d) and np.all(d.y == 10.0)
+
+
+def test_a_junction_corner_on_a_deck_point_is_no_error():
+    # The cross line at that point may miss the polygon by rounding: an empty intersection.
+    rng = np.random.default_rng(1)
+    for a in rng.uniform(0, 2 * np.pi, 200):
+        u = np.array([np.cos(a), np.sin(a)])
+        way = _way(1, [1, 2], [[0, 0], 30 * u], 10.0)
+        c = way.pts[len(way.pts) // 2]
+        ring = [c, c + 9 * u + 4 * u[::-1] * [-1, 1], c + 9 * u - 4 * u[::-1] * [-1, 1]]
+        assert st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 10.0))
+
+
+def test_a_taper_without_a_side_road_keeps_its_parapets_at_the_wider_edge():
+    # Two lanes grow to four over the bridge end: 2.5 m more on both sides, no road beside it.
+    ring = [(20, -4), (26, -6.5), (40, -6.5), (40, 6.5), (26, 6.5), (20, 4)]
+    way = _way(1, [1, 2], [[0, 0], [40, 0]], 10.0)
+    decks = st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 10.0))
+    assert all(st.P_NONE not in _side_parapets(d) for d in decks)
+    assert decks[-1].w_left[-2] == pytest.approx(6.5 + st.PARAPET_MARGIN)
+
+
+def test_paths_riding_on_a_deck_come_down_with_it():
+    road = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0)
+    path = _way(2, [3, 4], [[0, 6], [60, 6]], 9.0, carries=st.PATH, half=1.0)
+    outline = st.Outline(9, Polygon([(0, -5), (60, -5), (60, 8), (0, 8)]), {"man_made": "bridge"})
+    decks = st.build_decks([road, path], [outline], st.Clearance(), _flat(4.0), None,
+                           _junction([(40, -4), (60, -4), (60, 4), (40, 4)], 9.5))
+    x = path.pts[:, 0]
+    assert np.allclose(path.y[x > 41], 9.5) and np.allclose(path.y[x < 39], 10.0)
+    assert min(float(d.y.min()) for d in decks) == pytest.approx(9.5)
+
+
+def test_overlapping_junctions_count_at_their_own_heights():
+    polys = [Polygon([(20, -6), (40, -6), (40, 6), (20, 6)]), Polygon([(22, -5), (38, -5), (38, 5), (22, 5)])]
+    for ys in ((10.0, 4.0), (4.0, 10.0)):
+        roads = st.RoadSurfaces([], polys, lambda j, q: np.where(
+            shapely.intersects_xy(polys[j], q[:, 0], q[:, 1]), ys[j], np.nan))
+        at = np.array([[30.0, 0.0]])
+        assert roads.on(at, np.array([10.0]), st.TOUCH_DY)[0] and roads.on(at, np.array([4.0]), st.TOUCH_DY)[0]
+        assert not roads.on(at, np.array([7.0]), st.TOUCH_DY)[0]
+        (d, *_) = st.build_decks([_way(1, [1, 2], [[0, 0], [60, 0]], 10.0)], [], st.Clearance(), _flat(0.0), None, roads)
+        upper = polys[ys.index(10.0)].bounds[3]
+        assert d.y.min() == 10.0 and max(d.w_left.max(), d.w_right.max()) == pytest.approx(upper + st.PARAPET_MARGIN)
 
 
 def test_parallel_decks_without_a_shared_node_have_no_parapet_in_each_others_lane():

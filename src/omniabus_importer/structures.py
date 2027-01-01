@@ -108,7 +108,7 @@ MIN_DEPTH = 0.3  # m, thinnest girder (where the room above a way below is short
 GROUP_GAP = 3.0  # m between decks of one outline that still close up to each other
 TOUCH_DY = 0.75  # m: decks of merging roads side by side within this height difference join (no parapet)
 MIN_PIECE = 4.0  # m, shortest deck piece cut where a merging deck or a carriageway comes alongside
-WIDEN = 2.0  # m a deck edge follows a junction that spreads out at the bridge end; beyond it the side is open
+WIDEN = 3.5  # m (a lane) a deck edge follows a junction that spreads out at the bridge end; beyond it the side is open
 EDGE_INSIDE = 0.3  # m: a deck edge this far inside another deck stands on it
 HAUNCH = 1.6  # girder depth over a pier, relative to the span depth
 HAUNCH_REACH = 0.25  # of the span over which the haunch fades out
@@ -902,10 +902,11 @@ class Outline:
 
 class RoadSurfaces:
     """The carriageways decks may run into: the road ribbons between the junctions, (points (n, 2),
-    heights, half width) each, and the junctions as (polygons, height lookup (n, 2) -> y, NaN outside)."""
+    heights, half width) each, and the junctions as (polygons, height lookup (index of the polygon,
+    (n, 2)) -> y, NaN outside): overlapping junctions lie at their own heights."""
 
     def __init__(self, ribbons: Sequence[tuple[np.ndarray, np.ndarray, float]] = (), polygons: Sequence[Polygon] = (),
-                 height: Callable[[np.ndarray], np.ndarray] | None = None):
+                 height: Callable[[int, np.ndarray], np.ndarray] | None = None):
         ribbons = [r for r in ribbons if len(r[0]) > 1]
         self.lines = np.array([LineString(p) for p, _, _ in ribbons], dtype=object)
         self.ribbons = [(arclength(np.asarray(p, float)), np.asarray(y, float), h) for p, y, h in ribbons]
@@ -929,10 +930,9 @@ class RoadSurfaces:
                 out[i] |= 0.0 < at < s[-1] and abs(float(np.interp(at, s, ys)) - y[i]) <= max_dy
         if self.poly_tree is not None:
             pi, k = self.poly_tree.query(pts, predicate="intersects")
-            deep = np.array([self.polygons[b].boundary.distance(pts[a]) > EDGE_INSIDE for a, b in zip(pi, k)], bool)
-            pi = np.unique(pi[deep])
-            h = self.height(xz[pi])
-            out[pi] |= np.abs(h - y[pi]) <= max_dy  # (NaN: False)
+            for i, j in zip(pi.tolist(), k.tolist()):
+                if not out[i] and self.polygons[j].boundary.distance(pts[i]) > EDGE_INSIDE:
+                    out[i] = abs(float(self.height(j, xz[i:i + 1])[0]) - y[i]) <= max_dy  # (NaN: False)
         return out
 
     def fit(self, d: "Deck") -> None:
@@ -948,19 +948,19 @@ class RoadSurfaces:
         y = d.y.copy()
         for i, j in zip(pi.tolist(), k.tolist()):
             p = d.pts[i]
-            if not abs(float(self.height(p[None])[0]) - d.y[i]) <= TOUCH_DY:
+            if not abs(float(self.height(j, p[None])[0]) - d.y[i]) <= TOUCH_DY:
                 continue  # a junction above or below the bridge
             reach = max(d.w_left[i], d.w_right[i]) + WIDEN + 1.0
             cross = LineString([p - nl[i] * reach, p + nl[i] * reach]).intersection(self.polygons[j])
             for g in shapely.get_parts(cross):
-                if g.geom_type != "LineString" or g.distance(shapely.Point(p)) > 1e-6:
+                if g.is_empty or g.geom_type != "LineString" or g.distance(shapely.Point(p)) > 1e-6:
                     continue
                 across = (np.asarray(g.coords) - p) @ nl[i]
                 for w, edge in ((d.w_left, across.max()), (d.w_right, -across.min())):
                     if w[i] < edge + PARAPET_MARGIN <= w[i] + WIDEN:
                         w[i] = edge + PARAPET_MARGIN
             t = np.arange(-d.w_right[i], d.w_left[i] + 0.5, 0.5)
-            h = self.height(p + nl[i] * t[:, None])
+            h = self.height(j, p + nl[i] * t[:, None])
             h = h[np.abs(h - d.y[i]) <= TOUCH_DY]
             if len(h):
                 y[i] = min(y[i], float(h.min()))
@@ -987,6 +987,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
             if wi not in member_of and ls.length > 0 and ls.intersection(area).length >= 0.6 * ls.length:
                 member_of[wi] = oi
     decks: list[Deck] = []
+    levelled: dict[int, list[StructureWay]] = {}  # index of a road deck -> the paths levelled onto it
     groups: dict[int, list[int]] = {}
     for wi, oi in member_of.items():
         groups.setdefault(oi, []).append(wi)
@@ -1030,6 +1031,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
             own = max(w.half for w, _ in ch) + PARAPET_MARGIN
             wl, wr = np.full(len(p), own), np.full(len(p), own)
             group_ways = [w for w, _ in ch]
+            on_top = levelled.setdefault(len(decks), [])
             for k in riders[j]:
                 for w, _ in cs[k][0]:
                     group_ways.append(w)
@@ -1050,6 +1052,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                             top[lo:hi + 1] = np.minimum(top[lo:hi + 1], wy[m])
                     if spine.carries == ROAD and w.carries == PATH:
                         w.y = np.where(inside, np.interp(st, s, top), w.y)  # levelled onto the road deck
+                        on_top.append(w)
             # Never wider than the outline (where the outline is wider than the road itself).
             owl, owr = _outline_widths(p, o.poly, np.full(len(p), own), np.full(len(p), own))
             wl, wr = np.minimum(wl, owl), np.minimum(wr, owr)
@@ -1083,11 +1086,17 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for d in decks:
         for n in d.nodes:
             on_deck[n] = on_deck.get(n, 0) + 1
-    for d in decks:
+    for k, d in enumerate(decks):
         d.open_start = on_deck.get(d.end_nodes[0], 0) > 1
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
         if surfaces is not None and d.carries in (ROAD, MIXED):
+            before = d.y
             surfaces.fit(d)
+            if d.y is not before:  # the paths riding on it come down with it
+                sl, s = LineString(d.pts), arclength(d.pts)
+                for w in levelled.get(k, []):
+                    at = shapely.line_locate_point(sl, shapely.points(w.pts))
+                    w.y = w.y + np.where(np.abs(np.interp(at, s, before) - w.y) < 1e-6, np.interp(at, s, d.y - before), 0.0)
         _room(d, clearance)
     _close_groups(decks)
     cuts = _touch_runs(decks, surfaces)

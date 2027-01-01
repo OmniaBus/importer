@@ -124,7 +124,9 @@ truss, suspension and cable-stayed bridges).
   least 4 m long, share the cut point and are open there.
 - A junction that reaches onto a bridge (the lane count changes at its end, a side road joins
   there): the deck's edges follow the junction's where it is up to 2 m wider, and the side is open
-  (no parapet) where it is wider still. The deck stays under the junction's surface.
+  (no parapet) where it is wider still. The deck stays under the junction's surface, and paths riding
+  on it come down with it. Exception: a tied arch is one arch over the whole span, never cut; it keeps
+  its parapets.
 - Supports: an abutment at every true end (2 m wide, front face 3 m inside the deck end) unless a
   way passes right under that end; piers
   spaced by type (beam: road 35 m, rail 30 m, path 25 m; arch 60 m, truss 70 m, tied arch
