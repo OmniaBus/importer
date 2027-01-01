@@ -66,6 +66,13 @@ def test_ground_under_an_elevated_road_triangle_at_its_level_is_bare():
     assert ro.ground_findings(part, flat, ro._soup(tri + [0, 6.0, 0])) == []  # a bridge above it
 
 
+def test_a_hole_under_an_elevated_road_is_not_bare():
+    part = _part(0, WALL_TOP)  # at a tunnel portal: the game does not mesh a hole
+    next(f for f in part.faces if f.cls == gm.CLASSES.index("sidewalk")).cls = gm.CLASSES.index("hole")
+    tri = np.array([[[8.5, 1.0, 1.0], [9.5, 1.0, 2.0], [9.5, 1.0, 4.0]]])
+    assert ro.ground_findings(part, flat, ro._soup(tri)) == []
+
+
 def test_bare_patches_are_judged_one_by_one_also_beside_a_bridge_over_the_same_face():
     part = _part(0, WALL_TOP)
     patch = np.array([[[8.5, 1.0, 1.0], [9.5, 1.0, 2.0], [9.5, 1.0, 4.0]]])

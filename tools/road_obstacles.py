@@ -18,7 +18,7 @@ Kinds:
   game stands a wall across the lane. `height` = that wall's height, 0 = flush (invisible).
 - `bare`: a non-road ground face under a road triangle that is drawn as a `roads_elevated_*` mesh
   at the same level: the ground shows through the road; one finding per connected patch.
-  `height` = the face above the road.
+  `height` = the face above the road. A `hole` face is not meshed: nothing there.
 - `building`, `support`, `parapet`: these inside the carriageway, between `--step` and BUS_HEIGHT
   above a road surface there. `height` = the highest such point.
 
@@ -78,6 +78,7 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
     road_cls = gm.CLASSES.index("road")
     polys = np.array([g.polygon(f) for f in g.faces], dtype=object)
     is_road = np.array([f.cls == road_cls for f in g.faces], bool)
+    hole_cls = gm.CLASSES.index("hole")
     out: list[dict] = []
     if elevated is not None and len(elevated.tri):
         fi, ti = shapely.STRtree(elevated.polys).query(polys, predicate="intersects")
@@ -85,7 +86,7 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None) 
         level: dict[int, list[tuple]] = {}
         outline: dict[int, tuple] = {}
         for f, t in zip(fi.tolist(), ti.tolist()):
-            if is_road[f]:
+            if is_road[f] or g.faces[f].cls == hole_cls:
                 continue
             tri = elevated.polys[t]  # clipped first: a terrain face may have thousands of vertices
             piece = shapely.intersection(shapely.make_valid(shapely.clip_by_rect(polys[f], *tri.bounds)), tri)
