@@ -123,7 +123,7 @@ truss, suspension and cable-stayed bridges).
   wherever the edge of a road deck stands on any other carriageway at its height. Pieces are at
   least 4 m long, share the cut point and are open there.
 - A junction that reaches onto a bridge (the lane count changes at its end, a side road joins
-  there): the deck's edges follow the junction's where it is up to 2 m wider, and the side is open
+  there): the deck's edges follow the junction's where it is up to 3.5 m (a lane) wider, and the side is open
   (no parapet) where it is wider still. The deck stays under the junction's surface, and paths riding
   on it come down with it. Exception: a tied arch is one arch over the whole span, never cut; it keeps
   its parapets.

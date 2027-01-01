@@ -985,6 +985,32 @@ def test_overlapping_junctions_count_at_their_own_heights():
         assert d.y.min() == 10.0 and max(d.w_left.max(), d.w_right.max()) == pytest.approx(upper + st.PARAPET_MARGIN)
 
 
+def test_overlapping_junctions_do_not_widen_a_deck_twice():
+    wide = [Polygon([(20, -h), (40, -h), (40, h), (20, h)]) for h in (6.5, 9.5)]
+    for polys in (wide, wide[::-1]):
+        roads = st.RoadSurfaces([], polys, lambda j, q: np.where(
+            shapely.intersects_xy(polys[j], q[:, 0], q[:, 1]), 10.0, np.nan))
+        decks = st.build_decks([_way(1, [1, 2], [[0, 0], [60, 0]], 10.0)], [], st.Clearance(), _flat(4.0), None, roads)
+        assert max(float(d.w_left.max()) for d in decks) == pytest.approx(6.5 + st.PARAPET_MARGIN)
+
+
+def test_a_track_with_a_path_follows_no_road_junction():
+    rail = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0, carries=st.RAIL, half=2.5)
+    path = _way(2, [3, 4], [[0, 4], [60, 4]], 9.9, carries=st.PATH, half=1.0)
+    outline = st.Outline(9, Polygon([(0, -4), (60, -4), (60, 6), (0, 6)]), {"man_made": "bridge"})
+    ring = [(40, -5), (60, -5), (60, 7), (40, 7)]
+    (a,), (b,) = (st.build_decks([rail, path], [outline], st.Clearance(), _flat(4.0), None, r)
+                  for r in (None, _junction(ring, 9.3)))
+    assert a.carries == st.MIXED and np.array_equal(a.y, b.y) and np.array_equal(a.w_left, b.w_left)
+
+
+def test_a_very_short_bridge_opens_to_a_side_street_too():
+    way = _way(1, [1, 2], [[0, 0], [1.9, 0]], 10.0)
+    ring = [(-5, -4), (-3, -20), (5, -20), (7, -4), (7, 4), (-5, 4)]  # the side street at -z (left)
+    (d,) = st.build_decks([way], [], st.Clearance(), _flat(8.0), None, _junction(ring, 10.0))
+    assert len(d.pts) == 2 and d.parapet_left == st.P_NONE and d.parapet_right != st.P_NONE
+
+
 def test_parallel_decks_without_a_shared_node_have_no_parapet_in_each_others_lane():
     # A7: an exit deck and the main deck (no outline, no common node) overlap where they part.
     main = _way(1, [1, 2], [[0, 0], [80, 0]], 10.0)

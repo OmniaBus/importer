@@ -717,6 +717,7 @@ class Deck:
     nodes: frozenset = frozenset()
     end_nodes: tuple[int, int] = (0, 0)
     primary: bool = True  # the main deck of its outline (pylons stand only there)
+    along_road: bool = False  # its line is a road's (MIXED alone may also be a track with a path)
     supports: list[Support] = field(default_factory=list)
     group: int = 0  # man_made=bridge outline it belongs to (0: none)
     room: np.ndarray | None = None  # per point: deepest the girder may be (what passes under it)
@@ -946,18 +947,19 @@ class RoadSurfaces:
             return
         nl = left_normals(d.pts)
         y = d.y.copy()
+        own = {id(w): w.copy() for w in (d.w_left, d.w_right)}  # overlapping junctions do not add up
         for i, j in zip(pi.tolist(), k.tolist()):
             p = d.pts[i]
             if not abs(float(self.height(j, p[None])[0]) - d.y[i]) <= TOUCH_DY:
                 continue  # a junction above or below the bridge
-            reach = max(d.w_left[i], d.w_right[i]) + WIDEN + 1.0
+            reach = max(own[id(d.w_left)][i], own[id(d.w_right)][i]) + WIDEN + 1.0
             cross = LineString([p - nl[i] * reach, p + nl[i] * reach]).intersection(self.polygons[j])
             for g in shapely.get_parts(cross):
                 if g.is_empty or g.geom_type != "LineString" or g.distance(shapely.Point(p)) > 1e-6:
                     continue
                 across = (np.asarray(g.coords) - p) @ nl[i]
                 for w, edge in ((d.w_left, across.max()), (d.w_right, -across.min())):
-                    if w[i] < edge + PARAPET_MARGIN <= w[i] + WIDEN:
+                    if w[i] < edge + PARAPET_MARGIN <= own[id(w)][i] + WIDEN:
                         w[i] = edge + PARAPET_MARGIN
             t = np.arange(-d.w_right[i], d.w_left[i] + 0.5, 0.5)
             h = self.height(j, p + nl[i] * t[:, None])
@@ -1064,6 +1066,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                            max(w.layer for w in group_ways), p, top, wl, wr, par, par, nodes,
                            frozenset(n for w in group_ways for n in w.nodes))
             d.primary = j == primary
+            d.along_road = spine.carries == ROAD
             d.group = o.osm_id
             d.clear_under = _clear_under(group_ways)
             decks.append(d)
@@ -1081,6 +1084,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
                                 _default_parapet(w0.carries, material, sl, None),
                                 _default_parapet(w0.carries, material, sr, None), nodes, frozenset(nodes)))
         decks[-1].clear_under = _clear_under([w for w, _ in ch])
+        decks[-1].along_road = w0.carries == ROAD
     # An end where another deck continues (a deck junction on the bridge) has no abutment.
     on_deck: dict[int, int] = {}
     for d in decks:
@@ -1089,7 +1093,7 @@ def build_decks(ways: list[StructureWay], outlines: list[Outline], clearance: Cl
     for k, d in enumerate(decks):
         d.open_start = on_deck.get(d.end_nodes[0], 0) > 1
         d.open_end = on_deck.get(d.end_nodes[1], 0) > 1
-        if surfaces is not None and d.carries in (ROAD, MIXED):
+        if surfaces is not None and d.along_road:
             before = d.y
             surfaces.fit(d)
             if d.y is not before:  # the paths riding on it come down with it
@@ -1304,7 +1308,7 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
             by_node.setdefault(n, []).append(k)
     out: dict[int, list[list]] = {}
     for k, d in enumerate(decks):
-        if len(d.pts) < 3:
+        if len(d.pts) < 2:
             continue
         linked = {j for n in d.nodes for j in by_node[n] if j != k}
         if d.group:
@@ -1313,7 +1317,7 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
         for j in sorted(linked):
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
                 state[:, c] |= _beside(d, decks[j], side, w, TOUCH_DY)
-        if roads is not None and d.carries in (ROAD, MIXED):
+        if roads is not None and d.along_road:
             nl = left_normals(d.pts)
             for c, (side, w) in enumerate(((1.0, d.w_left), (-1.0, d.w_right))):
                 state[:, c] |= roads.on(d.pts + nl * (side * w)[:, None], d.y, TOUCH_DY)

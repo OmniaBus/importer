@@ -35,6 +35,7 @@ profile). Terrain carving order per tile: roads, then water, then rail, then str
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -761,10 +762,11 @@ PASSAGE_FLOOR_MARGIN = 1.5  # m around the footprint over which the ground count
 
 def _road_surfaces(lines: list[RoadLine], layout) -> structures.RoadSurfaces:
     """The carriageways as built: the ribbons between the junctions, and the junctions."""
+    one = functools.cache(lambda j: Surfaces([layout.junctions[j]]))  # triangulated only where a deck asks
     return structures.RoadSurfaces(
         [(p.pts, p.ys, min(ln.prof.width / 2, MAX_HALF_WIDTH)) for li, ln in enumerate(lines)
          for p in split_line(ln, layout.cuts.get(li, []))],
-        [j.polygon for j in layout.junctions], Surfaces(layout.junctions).height_on)
+        [j.polygon for j in layout.junctions], lambda j, xz: one(j).height_on(0, xz))
 
 
 def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
