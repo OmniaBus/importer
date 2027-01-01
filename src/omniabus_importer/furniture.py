@@ -117,7 +117,7 @@ def is_ped_signal(tags) -> bool:
 
 
 def is_stop_shelter(t) -> bool:
-    """A mapped shelter of a stop: placed as a `bus_stop.shelter` object (unless it is the stop itself)."""
+    """A way that is a stop's shelter: placed as a `bus_stop.shelter` object (unless it is the stop itself)."""
     return t.get("amenity") == "shelter" and t.get("shelter_type") == "public_transport" and not is_stop(t)
 
 
@@ -184,7 +184,7 @@ def collect(pbf: str, to_w, region_box) -> OsmFurniture:
                 out.post_boxes.append(xz)
             elif a == "bicycle_parking":
                 out.bicycle_parking.append((xz, _tags(t)))
-            elif is_stop_shelter(t):
+            elif a == "shelter" and t.get("shelter_type") == "public_transport":
                 out.shelters.append((xz, SHELTER_LENGTH, SHELTER_DEPTH, None))
             if t.get("barrier") == "bollard":
                 out.bollards.append(xz)

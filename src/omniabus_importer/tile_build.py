@@ -772,9 +772,16 @@ def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
     return best
 
 
-# m²: a stop shelter also tagged as a building is no house. Up to this size only its object
-# (`bus_stop.shelter`, at most 12 m x 4 m) is placed; a larger one is an open station roof.
-STOP_SHELTER_AREA = 60.0
+# m: a stop shelter also tagged as a building is no house. Up to this size only its object
+# (`bus_stop.shelter`, which the game draws at most 12 m x 4 m; none where roads leave it no room) is
+# placed; a larger one is an open station roof.
+STOP_SHELTER_SIZE = (14.0, 5.0)
+
+
+def _fits_shelter(poly: Polygon) -> bool:
+    c = np.asarray(poly.minimum_rotated_rectangle.exterior.coords)
+    short, long_ = sorted((float(np.linalg.norm(c[1] - c[0])), float(np.linalg.norm(c[2] - c[1]))))
+    return long_ <= STOP_SHELTER_SIZE[0] and short <= STOP_SHELTER_SIZE[1]
 
 
 def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owners, roads=None,
@@ -832,9 +839,10 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                 continue
             tags = w.tags
             if is_stop_shelter(tags):  # placed as an object
-                if poly.area <= STOP_SHELTER_AREA:
+                if _fits_shelter(poly):
                     continue
-                tags = {**dict(tags), "building": "roof"}
+                if building_spec(w.id, tags, poly) is not None:  # (not building=no, ruins, ...)
+                    tags = {**dict(tags), "building": "roof"}
             yield ("w", w.id), w.id, tags, poly
         for rid, (rel_tags, rings) in relations.items():
             tags = {**inherited.get(rid, {}), **rel_tags}  # the relation's own tags win
