@@ -1764,32 +1764,6 @@ def mouth_room(carries: int, height: float) -> float:
     return max(least, min(height - MOUTH_LOWER, UNDERPASS_ROOM)) if carries == ROAD else least
 
 
-def _mouth_rooms(bored: list[dict]) -> list[float]:
-    """mouth_room of every tunnel chain; road tunnels side by side (close enough to share a tube, see
-    _widen) get the strictest of them, so that one of two carriageways is no tube beside the other's cutting."""
-    own = [mouth_room(c["carries"], c["height"]) for c in bored]
-    roads = [k for k, c in enumerate(bored) if c["carries"] == ROAD and not c["at_grade"]]
-    if len(roads) < 2:
-        return own
-    lines = [LineString(bored[k]["p"]) for k in roads]
-    tree = shapely.STRtree(lines)
-    widest = max(bored[k]["width"] for k in roads) / 2
-    out = list(own)
-    for k, line in zip(roads, lines):
-        c = bored[k]
-        q = shapely.points(c["p"])
-        for i in tree.query(line.buffer(c["width"] / 2 + widest + SHARED_GAP)):
-            o = bored[roads[i]]
-            if own[roads[i]] <= out[k]:
-                continue
-            t = shapely.line_locate_point(lines[i], q)
-            near = (shapely.distance(q, lines[i]) < (c["width"] + o["width"]) / 2 + SHARED_GAP) & \
-                (np.abs(np.interp(t, o["s"], o["floor"]) - c["floor"]) <= MERGE_STEP) & (t > 1e-6) & (t < lines[i].length - 1e-6)
-            if near.any():
-                out[k] = own[roads[i]]
-    return out
-
-
 def _widen(h: _Bore, g: _Bore) -> None:
     """Where the clear space of `g` (the narrower tube, with whatever it has taken in already)
     comes within SHARED_GAP of `h`'s (side by side, at heights that meet, floors within
@@ -2061,7 +2035,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     room_at = {k: ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE - TUBE_SHELL - c["floor"]
                for k, c in enumerate(bored) if not c["at_grade"]}
     buried_at = {k: bored[k]["height"] <= room for k, room in room_at.items()}
-    mouth = _mouth_rooms(bored)
+    mouth = [mouth_room(c["carries"], c["height"]) for c in bored]
     changed = True
     while changed:
         changed = False
@@ -2107,7 +2081,6 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 cuttings.append((p[a:b + 1], floor[a:b + 1], c["half"]))
         bores.append(_Bore(c["osm_id"], c["shape"], c["carries"], c["flags"], p[i0:i1 + 1], floor[i0:i1 + 1],
                            c["width"] / 2, c["height"], portals[0], portals[1]))
-        bores[-1].need[:] = bores[-1].floor + min(mouth[k], c["height"])
         bores[-1].top[:] = bores[-1].floor + _mouth_ceiling(room_at[k][i0:i1 + 1], c["height"], full[0] - i0, full[1] - i0) \
             if full != (i0, i1) else np.inf
     _merge_overlaps(bores)

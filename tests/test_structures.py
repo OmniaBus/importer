@@ -1933,7 +1933,7 @@ def test_no_roof_of_a_low_mouth_stands_out_of_the_ground(low, carriageways):
     _check_mouth(tubes, ground)
 
 
-@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.2, -1.2)])  # the second: UNDERPASS_ROOM for the host
+@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.3, -1.3)])  # the second: UNDERPASS_ROOM for the host
 def test_a_tube_that_takes_in_a_low_mouth_stays_under_the_ground_there(host_floor, ceiling):
     """The embankment reaches the mouth of the wider carriageway, not that of the one beside it."""
     def ground(x, z):
@@ -2004,6 +2004,16 @@ def test_carriageways_side_by_side_at_slightly_different_levels_begin_alike(apar
     tubes, _, _ = st.build_tubes([low, high], _steps((9.0, -2.5), -6.5 + 5.5 + st.TUBE_SHELL + st.ROOM_MARGIN))
     assert min(tb.pts[:, 0].min() for tb in tubes) == pytest.approx(9.0, abs=2.0)
     assert all(tb.height >= st.UNDERPASS_ROOM - 1e-6 for tb in tubes)
+
+
+@pytest.mark.parametrize("apart", [0.1, 0.3, 0.5])
+def test_the_higher_of_two_carriageways_begins_with_the_lower_one_under_an_embankment(apart):
+    """Room for 4.35 m at the mouth of the lower one, a little less over the one beside it: a tube for both."""
+    higher = _mouth_road(8, 8.5)
+    higher.y = higher.y + apart
+    tubes, _, cuts = st.build_tubes([_mouth_road(7), higher], _steps((9.0, -2.25), -0.15))
+    assert not cuts
+    assert min(tb.pts[:, 0].min() for tb in tubes) < 0.1
 
 
 @pytest.mark.parametrize("height, room", [(5.5, 4.0), (5.35, 3.85), (4.8, 3.3), (3.3, 3.3)])
