@@ -102,6 +102,7 @@ SPAN_LENGTH = 45.0  # m: a tunnel of a bus route up to this long also spans what
 ROAD_SHOULDER = 2.0  # m of ground beside a road the road carve keeps level (road_network.FLAT_MARGIN)
 SPAN_COVER = TUBE_SHELL + 0.1  # m above the clear space: how thin the ground may lie on such a tube (a path over it)
 SPAN_LEAD = 0.5  # m the mouth of such a tube lies further out than the rise of its cover needs
+THIN_INSET = 0.5  # samples behind the mouth of such a tube where the ground over it begins (1.5 at others)
 SPAN_SLOPE = 0.15  # grade at which the ground falls off beside it ...
 SPAN_REACH = 8.0  # m ... this far
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
@@ -2182,12 +2183,14 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             g = np.maximum(g, floor + tb.height + tb.cover)  # the cover fill buries the roof
             for k, inward, portal in ((0, 1, tb.portal_start), (len(pts) - 1, -1, tb.portal_end)):
                 if portal:
-                    # (beside a tube under thin ground the hole ends within its walls: no gap next to the bare roof)
-                    thin = tb.cover < FILL_COVER
-                    holes.append(_portal_hole(pts, s, floor, g, k, inward,
-                                              half + (TUBE_SHELL - 0.05 if thin else HOLE_MARGIN), tb.height,
-                                              HOLE_OUTWARD, portal_hole_in(spacing),
-                                              tb.cover if thin else PORTAL_COVER))
+                    if tb.cover < FILL_COVER:
+                        # Within the walls and only up to where `fill` covers the roof: no gap beside the bare roof,
+                        # none between it and the ground of a way that crosses high above it.
+                        holes.append(_portal_hole(pts, s, floor, g, k, inward, half + TUBE_SHELL - 0.05, tb.height,
+                                                  HOLE_OUTWARD, (THIN_INSET + 1.5) * spacing, True))
+                        continue
+                    holes.append(_portal_hole(pts, s, floor, g, k, inward, half + HOLE_MARGIN, tb.height, HOLE_OUTWARD,
+                                              portal_hole_in(spacing)))
             tp = densify_with(pts, floor, TUNNEL_STEP, TUBE_TOLERANCE)
             tubes.append(replace(tb, pts=tp[0], y=tp[1]))
     # No vault spans several carriageways: it would be so flat that a bus beside the wall touches it.
@@ -2287,13 +2290,13 @@ def portal_hole_in(spacing: float) -> float:
 
 
 def _portal_hole(p, s, floor, g, k, inward, half, height, outward, hole_in=PORTAL_HOLE_IN,
-                 cover=PORTAL_COVER) -> np.ndarray:
+                 exact=False) -> np.ndarray:
     """Terrain hole at the portal at index k: from `outward` metres outside the portal to where
-    the ground is `cover` above the crown (at least a few metres), across the tube + margin."""
+    the ground is PORTAL_COVER above the crown (at least a few metres; `exact`: just `hole_in`), across the tube + margin."""
     s0 = s[k]
-    crown = floor + height + cover - 1e-6
+    crown = floor + height + PORTAL_COVER
     deep = s0 + inward * hole_in
-    idx = range(k, len(s)) if inward > 0 else range(k, -1, -1)
+    idx = () if exact else range(k, len(s)) if inward > 0 else range(k, -1, -1)
     for i in idx:
         if g[i] >= crown[i] and abs(s[i] - s0) >= hole_in:
             deep = s[i]
@@ -2584,7 +2587,6 @@ def fill(terrain, tubes: Sequence[tuple],
     tunnel that spans a path) the ground also falls off gently beside the tube (SPAN_SLOPE), so the path gets over."""
     h = terrain.h
     sp = terrain.spacing
-    inset = 1.5 * sp
     for pts, ys, half, height, portal_start, portal_end, *more in tubes:
         if len(pts) < 2:
             continue
@@ -2593,6 +2595,7 @@ def fill(terrain, tubes: Sequence[tuple],
         wall = half + TUBE_SHELL
         cover = more[0] if more else FILL_COVER
         thin = cover < FILL_COVER
+        inset = (THIN_INSET if thin else 1.5) * sp
         reach = wall + (SPAN_REACH if thin else sp)
         for k in range(len(pts)):
             x, z = pts[k]
