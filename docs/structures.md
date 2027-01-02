@@ -192,7 +192,9 @@ stop at the track bed, which nothing digs through, and leave the embankment in t
 profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
 
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
-nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it.
+nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it. A system with a
+tube wider than `WIDEST_VAULT` (20 m) over `WIDE_STRETCH` (50 m; several carriageways under one roof, like Linz's Bindermichl) is a
+box: the game's vault over 33 m leaves 3 m of height half a metre from the wall, and buses touched it.
 Each portal gets a terrain hole (tube width + 1 m each side) from 4 m outside the portal to
 `PORTAL_HOLE_IN` (6 m) inside, or further until the ground is 1.5 m above the crown, so the
 heightfield does not cover the tube mouth. Holes are listed in every tile whose heightfield they
