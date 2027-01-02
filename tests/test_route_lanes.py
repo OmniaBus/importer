@@ -155,10 +155,13 @@ def test_an_exit_on_a_bridge_has_its_lane_at_the_node():
 
 
 def test_a_side_road_or_a_driveway_is_no_exit():
+    """The road turns a little to the right: with a road that goes on to its left it would be an exit."""
     wide, narrow = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
-    changed = _lanes([wide, narrow])
-    for other in ((11, 50, 0, {"highway": "residential"}), (11, 10, 50, {"highway": "service"}), (11, 0, -50, wide)):
-        assert _lanes([wide, narrow], others=[other]) == changed
+    changed = _lanes([wide, narrow], points=_bend(6))
+    assert changed[-2] == (100.0, _off(narrow))
+    for other in ((11, -50, 0, {"highway": "residential"}), (11, -5, 50, {"highway": "service"}), (11, 0, -50, wide)):
+        assert _lanes([wide, narrow], points=_bend(6), others=[other]) == changed
+    assert _lanes([wide, narrow], points=_bend(6), others=[(11, -5, 50, wide)]) != changed
 
 
 def test_a_road_that_leads_to_the_node_is_no_exit():
