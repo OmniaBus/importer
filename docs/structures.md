@@ -93,6 +93,19 @@ truss, suspension and cable-stayed bridges).
   rail 6.5 m; grade: road 7 %, path 8 %, tram 6 %, heavy rail 2.5 %. Rail is judged on the
   ground at the track centre (as RAIL's own `tunnel_profile`); `structure_profiles()` maps each
   OSM way id to its level (rail: track = formation + 0.65 m).
+- **Level of a rail tunnel mouth** (`rail.approach_level`): where the arriving track can get to, at the
+  tunnel's grade, from the ground 2–6 m before it, not simply the ground at the OSM node: a terrain
+  model shows the wall over the mouth as a slope, and the node often lies up on it (4 m above the
+  track at Linz's Bahnhofstraße, where the tunnel then came up through the street).
+- **Level of a rail bridge end**: the mirror image. The node may lie down on the end slope of the
+  embankment (4 m at Linz's Voestschleife, where the bridge hung too low over the road), so the track
+  arrives no lower than it can get down to, at its grade, from the ground 2–30 m before the bridge. Where
+  it comes out of a tunnel just before, the wall over that mouth does not count. Both rules follow the
+  track across OSM's way splits, and leave out funiculars and rack railways: they may climb at any grade.
+  Where bridges join at a switch, or ground track begins at a node along one, they meet there in one
+  level (`structures._bridge_levels`): what lies below such a switch is no measure (Linz, Turmstraße:
+  the second bridge came down to 3 m above the road). Known rest:
+  on end slopes longer than 10 m the ground track itself sags up to 1.2 m just before the bridge.
 - **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
   portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
   portals over the network (straight by distance along any one way), lowered under the same
@@ -182,7 +195,8 @@ lower; path 2.5 m, rail 4.5 m). Under less there is no tube at all, and the emba
 where the ground covers its roof; the ramp in front is an open cutting. At an underpass the road
 still goes down under the outer track, and the ground covers the full height only some metres in:
 there the tube begins at its portal (within `HOLE_OUTWARD`, 4 m) with a lower ceiling, as high as
-the ground allows but at least `MIN_ROOM`, for at most `LOW_MOUTH` (15 m), and rises from there by
+the ground allows but at least `MIN_ROOM` (a road tunnel that has its full 5.5 m further in: at least
+`UNDERPASS_ROOM`, 4 m, so that a lorry gets through; else the cutting stays), for at most `LOW_MOUTH` (15 m), and rises from there by
 `MOUTH_RISE` (0.15 m) every 2 m. Carriageways that share a tube share the low mouth. A cutting there would
 stop at the track bed, which nothing digs through, and leave the embankment in the lane. Tube points follow the road
 profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
@@ -204,7 +218,9 @@ those under the highest ground. What passes over the road keeps its height; a fo
 ground at the lowered approach, and its own tunnel begins there.
 
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
-nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it.
+nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it. A system with a
+tube wider than `WIDEST_VAULT` (20 m) over `WIDE_STRETCH` (50 m; several carriageways under one roof, like Linz's Bindermichl) is a
+box: the game's vault over 33 m leaves 3 m of height half a metre from the wall, and buses touched it.
 Each portal gets a terrain hole (tube width + 1 m each side) from 4 m outside the portal to
 `PORTAL_HOLE_IN` (6 m) inside, or further until the ground is 1.5 m above the crown, so the
 heightfield does not cover the tube mouth. Holes are listed in every tile whose heightfield they

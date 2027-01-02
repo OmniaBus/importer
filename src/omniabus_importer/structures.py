@@ -95,6 +95,8 @@ MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds 
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 3.3, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment (road: a bus fits)
 UNDERPASS_ROOM = 4.0  # m, clear height a larger road goes down for under a low embankment (RoadNetwork._dip)
+WIDEST_VAULT = 20.0  # m: a wider vault would hang low over its outer lanes: the tunnel system is a box ...
+WIDE_STRETCH = 50.0  # m ... if its tubes are that wide over this length (not only where a ramp branches off)
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
 MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
@@ -2092,6 +2094,13 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                                               portal_hole_in(spacing)))
             tp = densify_with(pts, floor, TUNNEL_STEP, TUBE_TOLERANCE)
             tubes.append(replace(tb, pts=tp[0], y=tp[1]))
+    # No vault spans several carriageways: it would be so flat that a bus beside the wall touches it.
+    wide: dict[int, float] = {}
+    for t in tubes:
+        if t.shape == ARCHED and t.width > WIDEST_VAULT:
+            wide[root(t.osm_id)] = wide.get(root(t.osm_id), 0.0) + float(arclength(t.pts)[-1])
+    tubes = [replace(t, shape=BOX) if t.shape == ARCHED and wide.get(root(t.osm_id), 0.0) > WIDE_STRETCH else t
+             for t in tubes]
     # A portal taken into a wider tube (a ramp starting beside a carriageway) whose opening no
     # hole covers yet: the wider tube's pieces are open there, so it gets its own.
     covered_by = [Polygon(h) for h in holes]
@@ -2553,7 +2562,7 @@ RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
 def rail_half(tags) -> float:
     """Half width of a rail structure: one bed, plus the track spacing per extra track
     (tracks=N ways are laid as N parallel tracks by rail.py)."""
-    from .rail import TRACK_SPACING, track_tags  # rail does not import structures
+    from .rail import TRACK_SPACING, track_tags  # here, not at the top: rail imports this module
     tt = track_tags(tags)
     if tt is None or tt.tracks <= 1:
         return RAIL_HALF
@@ -2767,13 +2776,73 @@ def _buried_levels(chains, ground, lift, end_level, daylight) -> dict[int, dict[
     return out
 
 
+def _bridge_levels(chains, end_level, track_ends: set[int]) -> dict[int, dict[int, float]]:
+    """Track levels along the rail bridge chains that meet others or ground track on their way, per chain
+    (id(chain) -> {node: level}, both ends included).
+
+    A bridge may begin at a switch on another bridge: what lies below that node is no measure for it.
+    Ends where no other bridge goes on and nodes where ground track begins (`track_ends`) have the
+    level of the arriving track (`end_level`); the switches between them get the smooth (harmonic)
+    interpolation over the joined bridges: straight along a single one."""
+    at: dict[int, list[int]] = {}  # node -> chains through it
+    lines = []
+    for k, ch in enumerate(chains):
+        nodes, pts = [], []
+        for w, rev in ch:
+            skip = 1 if nodes else 0
+            nodes += (w.nodes[::-1] if rev else w.nodes)[skip:]
+            pts.append((w.xz[::-1] if rev else w.xz)[skip:])
+        lines.append((nodes, np.vstack(pts)))
+        for n in set(nodes):
+            at.setdefault(n, []).append(k)
+    level: dict[int, float] = {}
+    links: dict[int, list[tuple[int, float]]] = {}  # switch -> its neighbours and the distances
+    stops = []
+    for ch, (nodes, p) in zip(chains, lines):
+        s = arclength(p)
+        stop = [i for i, n in enumerate(nodes) if i in (0, len(nodes) - 1) or n in track_ends or len(at[n]) > 1]
+        stops.append([nodes[i] for i in stop])
+        for i in stop:
+            n = nodes[i]
+            if n in track_ends or len(at[n]) == 1:
+                own = ch[0][0] if i == 0 else ch[-1][0]
+                e = end_level(own, p[i])
+                if e is not None:
+                    level[n] = float(e)
+        for i, j in zip(stop, stop[1:]):
+            d = max(float(s[j] - s[i]), 1e-3)
+            links.setdefault(nodes[i], []).append((nodes[j], d))
+            links.setdefault(nodes[j], []).append((nodes[i], d))
+    reached, stack = set(level), list(level)
+    while stack:
+        for n, _ in links.get(stack.pop(), []):
+            if n not in reached:
+                reached.add(n)
+                stack.append(n)
+    free = sorted(n for n in reached if n not in level)
+    if free:
+        at_row = {n: i for i, n in enumerate(free)}
+        a, b = np.zeros((len(free), len(free))), np.zeros(len(free))
+        for n, i in at_row.items():
+            for m, d in links[n]:
+                a[i, i] += 1.0 / d
+                if m in at_row:
+                    a[i, at_row[m]] -= 1.0 / d
+                else:
+                    b[i] += level[m] / d
+        level.update(zip(free, np.linalg.solve(a, b).tolist()))
+    return {id(ch): {n: level[n] for n in stop} for ch, stop in zip(chains, stops)
+            if all(n in level for n in stop) and (len(stop) > 2 or any(len(at[n]) > 1 for n in stop))}
+
+
 def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clearance: Clearance | None,
                end_level: Callable[[RawWay, np.ndarray], float | None] | None = None,
-               daylight: set[int] | None = None) -> list[StructureWay]:
+               daylight: set[int] | None = None, track_ends: set[int] | None = None) -> list[StructureWay]:
     """Profiles of bridge/tunnel ways outside the road network (paths, rail, culverts): ways
     chained end to end, then
 
-    - rail: straight between the track levels at the chain ends (ground + TRACK_HEIGHT),
+    - rail: straight between the track levels at the chain ends (ground + TRACK_HEIGHT); bridges joined
+      at switches meet there (`_bridge_levels`, with `track_ends`: OSM nodes where ground track ends),
     - culverts: straight between the ground (stream bed) at the ends,
     - path bridges: vertical curve clearing what passes underneath,
     - path tunnels: straight, lowered to stay covered.
@@ -2791,6 +2860,9 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
     chains.sort(key=lambda ch: (max(w.layer for w, _ in ch), ch[0][0].osm_id))
     buried = _buried_levels([ch for ch in chains if ch[0][0].tunnel and not ch[0][0].bridge and
                              ch[0][0].carries != WATER], ground, lift, end_level, daylight)
+    joined = {}
+    if end_level is not None and track_ends is not None:
+        joined = _bridge_levels([ch for ch in chains if ch[0][0].bridge and ch[0][0].carries == RAIL], end_level, track_ends)
     for ch in chains:
         w0 = ch[0][0]
         pts, nodes = [], []
@@ -2823,6 +2895,10 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
             y = floor + TRACK_HEIGHT
         elif w0.carries == RAIL:
             y = straight_level(p, y0, y1)
+            if id(ch) in joined:
+                at = {n: x for w, _ in ch for n, x in zip(w.nodes, w.xz)}
+                on = [(int(np.argmin(np.linalg.norm(p - at[n], axis=1))), v) for n, v in joined[id(ch)].items()]
+                y = np.interp(s, [s[i] for i, _ in on], [v for _, v in on])
         elif w0.bridge:
             req = hard = None
             if clearance is not None:

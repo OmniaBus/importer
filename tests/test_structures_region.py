@@ -3,6 +3,8 @@ bridge, a culvert under the main road and a road tunnel through a hill (syntheti
 
 import numpy as np
 import pytest
+import rasterio
+from rasterio.transform import from_origin
 
 from omniabus_importer import structures as st
 from conftest import LAT0, LON0, RegionView, build_town_region, make_town, read_meta, read_part
@@ -168,6 +170,52 @@ def test_a_long_bridge_is_cut_at_tile_edges_with_shared_points_and_supports_once
     d = np.linalg.norm(sups[:, None, [0, 2]] - sups[None, :, [0, 2]], axis=2) + np.eye(len(sups)) * 1e9
     assert d.min() > 1.0, "every support appears once"
     assert sum(1 for d in pieces for s in d["supports"] if s[0] == st.ABUTMENT) == 2
+
+
+@pytest.fixture
+def embankment_dem(tmp_path) -> str:
+    """Flat ground at 300 m with a 3.3 m embankment, 16 m wide at its top, running north-south at x = 150."""
+    path, px, n = tmp_path / "embankment.tif", 0.00004, 1000
+    x0, y1 = LON0 - 0.02, LAT0 + 0.02
+    dx = (x0 + (np.arange(n) + 0.5) * px - LON0) * 74_100.0
+    row = 300.0 + np.clip((14.0 - np.abs(dx - 150.0)) / 2.0, 0.0, 3.3)
+    with rasterio.open(path, "w", driver="GTiff", width=n, height=n, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_origin(x0, y1, px, px), nodata=-9999.0) as ds:
+        ds.write(np.tile(row.astype(np.float32), (n, 1)), 1)
+    return str(path)
+
+
+@pytest.mark.parametrize("bus", [False, True])
+def test_an_underpass_is_lowered_where_a_bus_runs_and_the_footway_beside_it_follows(osm, tmp_path, embankment_dem, bus):
+    """What the tile build hands on: the room a residential road needs (only with a bus route) and the level of
+    the footway tunnel's ends beside it."""
+    make_town(osm)
+    for k, (dy, tags) in enumerate(((-100, {"highway": "residential"}), (-107, {"highway": "footway"}))):
+        n = 600 + 10 * k
+        for i, dx in enumerate((0, 140, 160, 300)):
+            osm.node(n + i, dx, dy)
+        osm.way(n, [n, n + 1], **tags)
+        osm.way(n + 1, [n + 1, n + 2], tunnel="yes", layer="-1", **tags)
+        osm.way(n + 2, [n + 2, n + 3], **tags)
+    if bus:
+        osm.relation(501, [("w", w, "") for w in (600, 601, 602)], type="route", route="bus", ref="98",
+                     name="Bus 98", operator="Test Linien")
+    said = []
+    out = tmp_path / "region"
+    build_town_region(osm.write(tmp_path / "scene.osm.pbf"), embankment_dem, out, samples=257, progress=said.append)
+    view = RegionView(out)
+
+    def level(mesh, z):
+        """Surface in the middle of the tunnel, over the ground in front of the embankment."""
+        v = view.vertices(mesh)
+        v = v[(np.abs(v[:, 2] - z) < 2.5) & (np.abs(v[:, 0] - 150.0) < 8.0)]
+        return float(v[:, 1].min()) - view.height(110.0, z)
+    road, footway = level("roads", 100.0), level("sidewalks", 107.0)
+    assert any("1 underpasses lowered" in m for m in said) == bus
+    if bus:
+        assert road <= 3.3 - st.UNDERPASS_ROOM - st.TUBE_SHELL + 0.05 and footway < 0.0
+    else:
+        assert road > -0.5 and footway > 1.0
 
 
 def test_ground_pilot_leaves_bridges_and_tunnels_to_structures(osm, tmp_path, hill_dem):

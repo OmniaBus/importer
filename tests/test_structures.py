@@ -1568,6 +1568,23 @@ def test_all_tubes_of_a_tunnel_system_share_one_shape():
     assert st.build_tubes([short], hill)[0][0].shape == st.BOX
 
 
+def test_no_flat_vault_over_several_carriageways():
+    """Tunnel Bindermichl, 20 routes: four lanes each way in one tube of 33 m. Its vault was so flat that
+    a bus in the outer lane touched it. Tunnels joined to it get the same shape, others keep theirs."""
+    def hill(x, z):
+        return np.full(np.shape(np.asarray(x, float)), 60.0)
+
+    a = _road_tube(1, [1, 2], [[0, 0], [300, 0]], half=7.0)
+    b = _road_tube(2, [3, 4], [[300, 16], [0, 16]], half=7.0)
+    on = _road_tube(3, [2, 5], [[300, 0], [500, -60]], half=3.0)
+    far = _road_tube(4, [6, 7], [[0, 200], [300, 200]], half=7.0)
+    tubes, _, _ = st.build_tubes([a, b, on, far], hill)
+    assert max(t.width for t in tubes) > st.WIDEST_VAULT
+    assert {t.shape for t in tubes if t.osm_id == 4} == {st.ARCHED}
+    others = [t for t in tubes if t.osm_id != 4]
+    assert {t.shape for t in others} == {st.BOX} and max(t.pts[:, 0].max() for t in others) > 490.0  # the ramp, too
+
+
 def test_a_covered_road_runs_smoothly_between_its_portals_whatever_the_terrain_model_shows():
     """Einhausung Niedernhart: the terrain model shows the ground beside a raised stretch (or not
     the road under the roof). A covered road is solved like a tunnel without the cover ceiling:
@@ -1968,6 +1985,15 @@ def test_a_low_mouth_has_one_ceiling_as_high_as_the_ground_allows_all_along_it()
     mouth = next(tb for tb in tubes if tb.portal_start)
     assert mouth.height == pytest.approx(6.5 - 1.8 + st.BURIED_TOLERANCE - st.TUBE_SHELL, abs=st.ROOM_TOLERANCE)
     _check_mouth(tubes, ground)
+
+
+@pytest.mark.parametrize("inner, starts", [(0.0, 9.0), (-1.5, 0.0)])
+def test_a_tunnel_of_full_height_has_no_mouth_too_low_for_a_lorry(inner, starts):
+    """Room for 3.8 m at the mouth: a tunnel that has its full height further in stays an open cutting there, an
+    underpass the ground keeps low all along begins at its portal."""
+    tubes, _, _ = st.build_tubes([_mouth_road()], _steps((9.0, -2.5), inner))
+    assert min(tb.pts[:, 0].min() for tb in tubes) == pytest.approx(starts, abs=2.0)
+    assert (max(tb.height for tb in tubes) >= st.TUBE_HEIGHT[st.ROAD] - 1e-6) == (starts > 0.0)
 
 
 @pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.6)])  # too long; no room for a bus
