@@ -177,7 +177,7 @@ between pieces of different widths: the contract has no end faces for OPEN ends)
 
 Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
 (a short one under an embankment) keeps under the highest ground over its tunnel system less
-0.8 m, never below `MIN_ROOM` (road 3.3 m: a bus fits, or the signed `maxheight` + 0.1 m where that is
+0.8 m (less 0.5 m for a road with no more than 4 m, or its lower signed height), never below `MIN_ROOM` (road 3.3 m: a bus fits, or the signed `maxheight` + 0.1 m where that is
 lower; path 2.5 m, rail 4.5 m). Under less there is no tube at all, and the embankment stays in the lane. From a portal the tube begins
 where the ground covers its roof; the ramp in front is an open cutting. At an underpass the road
 still goes down under the outer track, and the ground covers the full height only some metres in:
@@ -193,7 +193,8 @@ down between them. Where less than the clear height + 0.5 m roof is left under t
 the road goes lower as a whole, as short and as little as that takes: level with its old line under the
 ground within 0.5 m of the highest, and back up through the mouths and out on the approaches, no steeper
 than 7 % (or than it is anyway) and no tighter than a radius of 100 m (buses must not ground). It ends before the
-next junction surface or structure; where that is too near, the road goes only as low as it can
+next junction surface or structure; where that is too near, the road goes only as low as it can (keeping its old
+line, with the bend in it, where that is lower)
 (`RoadNetwork.dips`: metres lower and metres still missing per OSM way). Ground less than 1 m above the road is
 no embankment (the terrain model left out the bridge): nothing changes there. Only for `tunnel=yes` roads with a bus
 route or from `tertiary` up; the clear height is `underpass_room`: 4 m, or the signed `maxheight`

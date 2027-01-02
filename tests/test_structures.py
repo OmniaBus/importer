@@ -1511,7 +1511,7 @@ def test_a_short_underpass_keeps_under_the_embankment_over_it():
     assert not low[0] and len(low[2]) == 1
     # Donaulaende: 4 m above the road, and the road cannot get lower: room for a bus, not an earth wall.
     short = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 4.0, 0.0))
-    assert short[0][0].height == pytest.approx(st.MIN_ROOM[st.ROAD]) and st.MIN_ROOM[st.ROAD] >= 3.2
+    assert short[0][0].height == pytest.approx(4.0 - st.TUBE_SHELL) and st.MIN_ROOM[st.ROAD] >= 3.2
     deep = st.build_tubes([w], _flat(40.0))[0][0]
     assert deep.height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
     covered = _road_tube(2, [3, 4], [[0, 0], [30, 0]], kind="covered", layer=0)

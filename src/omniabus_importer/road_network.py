@@ -109,7 +109,7 @@ class RoadNetwork:
         self.dropped: set[int] = set()
         self.junctions = list(junctions)
         self.planes: dict[int, Plane] = {}
-        # Underpasses whose road goes lower than the terrain model has it: way id -> (m lower, m still missing)
+        # Underpasses with too little room in the terrain model: way id -> (m the road goes lower, m still missing)
         self.dips: dict[int, tuple[float, float]] = {}
         self.deviation = np.zeros(0)  # m each ground support point moved from the terrain + lift
         self.pos: dict[int, np.ndarray] = {}
@@ -331,7 +331,8 @@ class RoadNetwork:
         with its own line under the highest ground (DIP_CORE), and back up to its old height on both
         sides, through the mouths and out on the approaches (`h` is changed there), no steeper than
         TUNNEL_GRADE or the road is anyway and no tighter than DIP_RADIUS. The approaches end at the
-        next junction surface or structure: where that is too near, the road goes as low as it can."""
+        next junction surface or structure: where that is too near, the road goes as low as it can,
+        and keeps the heights `ys` where those are lower (with their bend at the lowest point)."""
         g = self.terrain.sample(pts[:, 0], pts[:, 1])
         core = np.zeros(len(pts), bool)
         core[1:-1] = g[1:-1] >= g[1:-1].max(initial=-np.inf) - DIP_CORE
@@ -365,7 +366,9 @@ class RoadNetwork:
         if drop < wanted:  # not as low as wanted: no higher anywhere than without the dip
             new = np.minimum(new, ys)
         if (new[core] - need[core]).max() > (ys[core] - need[core]).max() - DIP_SLACK:
-            return ys  # the grade between the mouths already does as well
+            # No room for a dip, or the grade between the mouths already does as well.
+            self.dips.update({self.ways[wi].way_id: (0.0, round(float((ys - need)[core].max()), 2)) for wi in wis})
+            return ys
         changed = {s for s, y in lowered.items() if s in self.ground and abs(y - h[s]) > 1e-3}
         for s in changed:
             h[s] = float(lowered[s])

@@ -2160,7 +2160,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                       structures.rail_bridges(extras.rails))
     if net.dips:
         short = [f"{w} {m:.1f} m" for w, (_, m) in net.dips.items() if m > 0.1]
-        say(f"{len(net.dips)} underpasses lowered for their clear height" +
+        say(f"{sum(d > 0 for d, _ in net.dips.values())} underpasses lowered for their clear height" +
             (f"; warning, still missing (too near a junction): {', '.join(short[:8])}" + (" ..." if len(short) > 8 else "") if short else ""))
     drivable = [(nw, prof) for nw, prof in drivable if nw.way_id not in net.dropped]
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]

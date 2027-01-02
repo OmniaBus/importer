@@ -3,6 +3,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
+from omniabus_importer import structures as st
 from omniabus_importer.profile_solve import planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
 from omniabus_importer.tile_build import Terrain
@@ -379,6 +380,24 @@ def test_a_short_approach_gives_a_smaller_dip_and_says_so():
     assert 0.3 < lower and missing > 0.3
     full, _ = _dam(4.0, top=3.0)
     assert full.dips[2][0] == pytest.approx(lower + missing, abs=0.05) and full.dips[2][1] == 0.0
+
+
+def test_an_underpass_right_between_junctions_is_reported():
+    net, ways = _dam(4.0, half=2.0, top=2.0)
+    assert net.dips[2] == (0.0, pytest.approx(2.0, abs=0.1))
+    assert np.array_equal(_along(net, ways), _along(*_dam(0.0, half=2.0, top=2.0)))
+
+
+@pytest.mark.parametrize("room, top, maxheight, height", [
+    (4.0, 3.0, None, 4.0), (4.0, 4.0, None, 4.0), (3.8, 3.5, "3.7", 3.8)])
+def test_the_tube_has_the_height_its_road_went_down_for(room, top, maxheight, height):
+    net, (_, tube, _) = _dam(room, top=top)
+    assert net.dips.get(2, (0, 0))[1] == 0.0
+    tags = {"highway": "tertiary", "tunnel": "yes"} | ({"maxheight": maxheight} if maxheight else {})
+    p, y = net.profile(tube)
+    way = st.StructureWay(2, st.ROAD, [2, 3], p, y, 4.0, -1, tags, False, "tunnel")
+    (tb,), _, _ = st.build_tubes([way], net.terrain.sample)
+    assert tb.height == pytest.approx(height, abs=0.06)
 
 
 def test_no_dip_where_the_terrain_shows_no_embankment():

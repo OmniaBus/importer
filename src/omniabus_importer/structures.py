@@ -1993,8 +1993,8 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             # the whole tunnel system (a short way at a portal is part of the long tunnel).
             room = system_room[root(w0.osm_id)] - TUBE_SHELL - ROOM_MARGIN
             least = MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD])
-            if w0.carries == ROAD:
-                least = min(least, road_clearance(w0.tags))
+            if w0.carries == ROAD:  # (the height its road went down for, as far as it got: the roof ends at the ground)
+                least = max(min(least, road_clearance(w0.tags)), min(underpass_room(w0.tags), room + ROOM_MARGIN))
             height = min(height, max(least, room))
         bored.append(dict(osm_id=w0.osm_id, shape=shape, carries=w0.carries, flags=flags, p=p, floor=floor, s=s,
                           width=width, height=height, half=chain_half, at_grade=at_grade, inner=inner,
