@@ -55,7 +55,8 @@ SMOOTH_ITERATIONS = 100  # Laplacian steps over the track graph (~20 m smoothing
 LIFT = {BALLAST: 0.35, GRASS: 0.05, PAVED: 0.05}  # m, rail top above the bare-earth model
 FORMATION_DEPTH = 0.65  # m, ballast formation below the rail top (contract)
 MOUTH_APPROACH = (2.0, 4.0, 6.0)  # m before a tunnel mouth where the ground tells how high the track arrives
-ABUTMENT_APPROACH = (2.0, 4.0, 6.0, 8.0, 12.0)  # the same before a bridge (an embankment's slope is wider than a wall's)
+# The same before a bridge: the end slope of an embankment is much wider than a wall (up to 30 m in Linz).
+ABUTMENT_APPROACH = (2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0)
 FLAT_BED_DEPTH = 0.05  # m, ground below the rail top on grass/paved beds
 TRACK_SPACING = {RAIL: 4.0, LIGHT_RAIL: 3.2, TRAM: 3.0, NARROW_GAUGE: 3.0, SUBWAY: 3.6, FUNICULAR: 3.0}
 EMBED_TOLERANCE = 1.0  # m beyond the carriageway edge that still counts as in the road (mapping offsets)
@@ -518,6 +519,7 @@ class BedIndex:
                        for line in (w.xz, w.xz[::-1])]
         self.ends = ground_ends  # (the way's points from that end on, its tags)
         self.end_tree = shapely.STRtree(shapely.points(np.array([p[0] for p, _ in ground_ends]))) if ground_ends else None
+        self.mouths = shapely.MultiPoint([p for w in ways if w.tags.tunnel for p in (w.xz[0], w.xz[-1])])
 
     def classify(self, tt: TrackTags, pts: np.ndarray, terrain: np.ndarray):
         """(bed, road osm id or 0, road surface height or nan) per point."""
@@ -556,7 +558,8 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 
     A bridge end is the mirror image: at the top of the embankment's end slope, which the node may
     lie well down on. The track arrives no lower than it can descend from the ground ABUTMENT_APPROACH
-    before it (the bare-earth model has no bridge in it: nothing but the embankment is up there).
+    before it (the bare-earth model has no bridge in it: nothing but the embankment is up there). Only
+    the wall over a tunnel mouth is, where the track comes out of one just before: not from there.
 
     Neither for a funicular or a rack railway: they may climb at any grade. At a node where a bridge ends in
     a tunnel mouth the two may get different levels."""
@@ -582,10 +585,13 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
         if not any_grade and len(line) > 1:
             reach = MOUTH_APPROACH if tt.tunnel else ABUTMENT_APPROACH
             track = LineString(_track_before(beds, line, max(reach)))
-            d = np.minimum(reach, track.length)
+            d = np.unique(np.minimum(reach, track.length))
+            if not tt.tunnel and beds.mouths.distance(shapely.Point(track.coords[-1])) < 0.01:
+                d = d[d <= track.length - max(MOUTH_APPROACH)]
             at = shapely.get_coordinates(shapely.line_interpolate_point(track, d))
             before, change = ground(at[:, 0], at[:, 1]), structures.tunnel_grade(tags, structures.RAIL) * d
-            terrain = min(terrain, float(np.min(before + change))) if tt.tunnel else max(terrain, float(np.max(before - change)))
+            terrain = min(terrain, float(np.min(before + change))) if tt.tunnel \
+                else max(terrain, float(np.max(before - change, initial=-np.inf)))
         levels.append(terrain + LIFT[int(bed[0])])
     return min(levels)
 
