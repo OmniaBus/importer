@@ -77,7 +77,7 @@ from . import route_pieces as route_pieces_mod
 from .path_clip import clip_path, drivable_surface, overlap_area
 from .profile_solve import apply_planes, fade_along, junction_specs, planar_cap
 from .road_network import FLAT_MARGIN, GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve
-from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
+from .road_profile import DRAW_RANK, KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
 from .signs import place_signs
@@ -2066,6 +2066,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     paths = _MeshBucket()  # draped onto each tile's own terrain when distributed
     path_lift: list[np.ndarray] = []
     drivable: list[tuple[NetWay, RoadProfile]] = []
+    bus_ways = frozenset(w for r in [*routes, *transit] for w in r.way_ids)
     lit_by_way: dict[int, bool] = {}
     path_ways: list[tuple[np.ndarray, float, bool, bool]] = []
     path_structures: list[structures.RawWay] = []
@@ -2123,7 +2124,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
             # (half width capped: a broken width tag must not make km-sized holes or lifts)
             drivable.append((NetWay(w.id, list(ids), xz, min(prof.total_half_width, MAX_HALF_WIDTH), is_bridge,
                                     is_tunnel, layer,
-                                    prof.rank, clear, covered=kind == "covered"), prof))
+                                    prof.rank, clear, covered=kind == "covered",
+                                    room=structures.underpass_room(tags) if is_tunnel and (
+                                        w.id in bus_ways or prof.rank >= DRAW_RANK["tertiary"]) else 0.0), prof))
             if is_bridge or kind in ("tunnel", "covered"):
                 structure_tags[w.id] = dict(tags)
             lit_by_way[w.id] = is_lit(tags) and tags.get("tunnel") not in ("building_passage", "passage")
@@ -2155,6 +2158,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     specs = junction_specs(build_junctions(flat, crossings - unmarked, signals, signal_dirs))
     net = RoadNetwork([nw for nw, _ in drivable], surf, ROAD_LIFT, clearance, specs,
                       structures.rail_bridges(extras.rails))
+    if net.dips:
+        short = [f"{w} {m:.1f} m" for w, (_, m) in net.dips.items() if m > 0.1]
+        say(f"{len(net.dips)} underpasses lowered for their clear height" +
+            (f"; warning, still missing (too near a junction): {', '.join(short[:8])}" + (" ..." if len(short) > 8 else "") if short else ""))
     drivable = [(nw, prof) for nw, prof in drivable if nw.way_id not in net.dropped]
     road_meta = [(ls, meta) for ls, meta in road_meta if meta["osm_id"] not in net.dropped]
     profile_by_way = {nw.way_id: prof for nw, prof in drivable}
@@ -2410,7 +2417,6 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_union = shapely.union_all([LineString(pts) for nw, _, pts, _ in profiles
                                     if not _structural(nw)]) if profiles else None
     road_edge = NearestEdge(road_union) if road_union is not None and not road_union.is_empty else road_union
-    bus_ways = frozenset(w for r in [*routes, *transit] for w in r.way_ids)
     bus_lines = {li for li, (nw, *_) in enumerate(profiles) if nw.way_id in bus_ways and not _structural(nw)}
     buildings, building_polys, n_shopfronts = _buildings(
         cfg, surf, to_w, region_box, owners, road_edge, bus_ways,

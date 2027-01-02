@@ -201,6 +201,11 @@ def road_clearance(tags) -> float:
     return CLEARANCE["road"]
 
 
+def underpass_room(tags) -> float:
+    """Clear height (m) a road tunnel is made with at least: MIN_ROOM, or less where a lower one is signed."""
+    return min(road_clearance(tags), MIN_ROOM[ROAD])
+
+
 def is_bridge(tags) -> bool:
     return tags.get("bridge") not in (None, "no")
 
@@ -1986,7 +1991,8 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             # embankment): the tube keeps under what passes over it, down to MIN_ROOM. Judged on
             # the whole tunnel system (a short way at a portal is part of the long tunnel).
             room = system_room[root(w0.osm_id)] - TUBE_SHELL - ROOM_MARGIN
-            height = min(height, max(MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD]), room))
+            least = underpass_room(w0.tags) if w0.carries == ROAD else MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD])
+            height = min(height, max(least, room))
         bored.append(dict(osm_id=w0.osm_id, shape=shape, carries=w0.carries, flags=flags, p=p, floor=floor, s=s,
                           width=width, height=height, half=chain_half, at_grade=at_grade, inner=inner,
                           ends=(nodes[0], nodes[-1])))

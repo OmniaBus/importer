@@ -186,6 +186,19 @@ the ground allows but at least `MIN_ROOM`, for at most `LOW_MOUTH` (15 m), and r
 stop at the track bed, which nothing digs through, and leave the embankment in the lane. Tube points follow the road
 profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
 
+**Underpasses whose road is too high** (`RoadNetwork._dip`): the road between the two mouths is a guess (the
+terrain model shows neither it nor the underside of the bridge), and at 7 % a short underpass cannot get
+down between them. Where less than the clear height + 0.5 m roof is left under the highest ground over it,
+the road goes lower as a whole, as short and as little as that takes: level with its old line under the
+ground within 0.5 m of the highest, and back up through the mouths and out on the approaches, no steeper
+than 7 % (or than it is anyway) and no tighter than a radius of 150 m (buses must not ground). It ends before the
+next junction surface or structure; where that is too near, the road goes only as low as it can
+(`RoadNetwork.dips`: metres lower and metres still missing per OSM way). Ground less than 1 m above the road is
+no embankment (the terrain model left out the bridge): nothing changes there. Only for `tunnel=yes` roads with a bus
+route or from `tertiary` up; the clear height is `underpass_room`: `MIN_ROOM` (4 m), or the signed `maxheight`
+(+ 0.1 m) where it is lower. No tube is made higher than that either, so a low underpass stays low.
+What passes over and beside the road keeps its height.
+
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
 nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it.
 Each portal gets a terrain hole (tube width + 1 m each side) from 4 m outside the portal to

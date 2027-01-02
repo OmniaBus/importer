@@ -334,3 +334,54 @@ def test_a_railway_bridge_of_several_ways_counts_from_abutment_to_abutment():
                            rail(3, [2, 4], [[0, 0], [5, 24]])])
     for b in got:
         assert sorted(map(tuple, b[3])) == [(0, 0), (0, 24), (5, 24)]
+
+
+def _dam(room, half=60.0, crest=2.5, junctions=(), extra=(), top=4.0):
+    """A road along x at 0 m through a 20 m tunnel under a dam `top` m high (crest +-`crest` m, sides 1:1)."""
+    x = np.arange(-160.0, 161.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [crest + 2, crest + 2 + top], [top, 0.0]), (161, 1)).astype(np.float32), 2.0, -160.0, -160.0)
+    west = NetWay(1, [1, 2], np.array([[-half - 10, 0.0], [-10.0, 0.0]]), 4.0, False, rank=6)
+    tube = NetWay(2, [2, 3], np.array([[-10.0, 0.0], [10.0, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room)
+    east = NetWay(3, [3, 4], np.array([[10.0, 0.0], [half + 10, 0.0]]), 4.0, False, rank=6)
+    return RoadNetwork([west, tube, east, *extra], t, 0.1, junctions=list(junctions)), (west, tube, east)
+
+
+def _along(net, ways):
+    p = np.vstack([np.column_stack([net.profile(w)[0][:, 0], net.profile(w)[1]]) for w in ways])
+    return p[np.argsort(p[:, 0], kind="stable")]
+
+
+def test_a_road_goes_down_to_pass_under_a_low_dam():
+    """Donaulaende, 5 routes: 3 m from the road to the tracks over it; the embankment stood in the lane."""
+    before, after = (_along(*_dam(r)) for r in (0.0, 4.0))
+    assert np.interp(0.0, *before.T) > -0.9
+    assert np.interp(0.0, *after.T) == pytest.approx(4.0 - 4.5, abs=0.06), "4 m of room and the roof"
+    grade = np.abs(np.diff(after[:, 1]) / np.maximum(np.diff(after[:, 0]), 1e-6))[np.diff(after[:, 0]) > 0.1]
+    assert grade.max() <= 0.0701
+    assert np.abs(after[np.abs(after[:, 0]) > 50][:, 1] - 0.1).max() < 0.03, "a short dip"
+
+
+def test_a_signed_height_asks_for_no_more():
+    assert _dam(3.7)[0].dips == {}, "the grade between the mouths is enough"
+    net, ways = _dam(3.7, top=3.5)
+    assert np.interp(0.0, *_along(net, ways).T) == pytest.approx(3.5 - 4.2, abs=0.06)
+    assert net.dips[2][1] == 0.0
+
+
+def test_no_dip_where_there_is_room():
+    net, ways = _dam(4.0, top=6.0)
+    assert net.dips == {} and np.array_equal(_along(net, ways), _along(*_dam(0.0, top=6.0)))
+
+
+def test_a_short_approach_gives_a_smaller_dip_and_says_so():
+    net, ways = _dam(4.0, half=22.0, top=3.0)
+    lower, missing = net.dips[2]
+    assert 0.3 < lower and missing > 0.3
+    full, _ = _dam(4.0, top=3.0)
+    assert full.dips[2][0] == pytest.approx(lower + missing, abs=0.05) and full.dips[2][1] == 0.0
+
+
+def test_no_dip_where_the_terrain_shows_no_embankment():
+    """Industriepark, 6 routes: flat ground under a bridge the terrain model leaves out."""
+    net, ways = _dam(4.0, top=0.5)
+    assert net.dips == {} and np.array_equal(_along(net, ways), _along(*_dam(0.0, top=0.5)))
