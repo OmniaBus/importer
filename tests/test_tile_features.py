@@ -695,3 +695,97 @@ def test_bus_roads_in_a_build_are_joined_and_their_junctions_kept_free(osm, tmp_
     v = np.asarray(walls.vertices)
     corner = v[(v[:, 0] > 3) & (v[:, 0] < 19) & (v[:, 2] > 3)]
     assert len(corner) and np.hypot(corner[:, 0], corner[:, 2]).min() > 6.2, "the kerb corner is free"
+
+
+def test_a_bus_road_is_cut_through_a_house_at_any_angle():
+    from shapely import affinity
+    from shapely.geometry import LineString, Polygon, box
+    from omniabus_importer.buildings import Passage, building_opening
+    house = Polygon([(238.4804477125411, -0.366622464906385), (215.42902701049448, -19.566414224643182),
+                     (226.72405828738664, -33.12731743987598), (249.77547898943322, -13.927525680139155)])
+    line = LineString([(247.222922, -55.90321), (230.603836, -19.519066), (207.623496, 13.220879)])
+    assert building_opening(house, Passage(1, line, 4.0, 4.0, 0.0)) is not None
+    for a in np.linspace(1.0, 179.0, 400):
+        house = affinity.translate(affinity.rotate(box(-10, -15, 10, 15), a), 231.7, -19.3)
+        line = affinity.translate(affinity.rotate(LineString([(1, -40), (-1, 3), (2, 40)]), a), 231.7, -19.3)
+        assert building_opening(house, Passage(1, line, 4.0, 4.0, 0.0)) is not None, a
+
+
+def test_opened_shapes_are_valid():
+    """A mitred ring may cross itself: here the yard of an irregular house grows out of its walls."""
+    from shapely.geometry import Polygon
+    from omniabus_importer.tile_build import _leftovers, _opened
+    from shapely.geometry import box
+    house = Polygon([(5.516848529958305, -4.430745848274461), (15.49542323293392, -13.786231323408177),
+                     (-0.0580117772975682, -21.009989870423286), (-6.967880551884664, -16.10572873928523),
+                     (-5.621718629059719, 14.677417939287492), (14.495235281833073, 3.5227641511788508)],
+                    [[(-2.1900776873123533, 5.8086272393344425), (-5.492193424096431, 1.750247066672317),
+                      (-0.7205254823376969, -2.1322378486957625), (2.5815902544463802, 1.9261423239663633)]])
+    assert house.is_valid
+    raw = house.buffer(-0.5, join_style="mitre").buffer(0.5, join_style="mitre", mitre_limit=5.0)
+    assert not raw.is_valid, "the case that needs the repair"
+    assert _opened(house, 1.0, 5.0).is_valid
+    _leftovers(house, box(-20, -4, 20, 4))
+
+
+def test_leftovers_that_become_too_small_go_as_well():
+    from shapely.geometry import Polygon
+    from omniabus_importer.tile_build import _out_of_the_way
+    house = Polygon([(-15, -20), (15, -20), (15, 4.9), (10, 4.9), (10, 5.6), (8, 5.6), (8, 4.9), (-15, 4.9)])
+    left = _out_of_the_way(_house(house), [_bus(1, (-30, 0), (30, 0))], []).footprint
+    assert abs(left.bounds[3] - 4.0) < 1e-6, "nothing beyond the road"
+
+
+def test_a_building_cut_by_one_bus_road_and_clipped_by_another():
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _out_of_the_way
+    # Road 1 runs through at z = 0 (its carriageway 4 m to either side, like the cut), road 2 along x < 2.5.
+    surfaces = [box(-40, -4, 40, 4), box(-5, -40, 2.5, 40)]
+    out = _out_of_the_way(_house(box(1, -20, 20, 20)), [_bus(1, (-30, 0), (30, 0))], surfaces).footprint
+    for z0, z1 in ((-20, -4.4), (4.4, 20)):
+        side = out.intersection(box(-10, z0, 30, z1))
+        assert abs(side.bounds[0] - 2.8) < 1e-6 and side.area > 0.999 * 17.2 * (z1 - z0)
+    assert out.intersection(box(5, -4, 19, 4.3)).area > 14 * 8.29, "the gap beside the cut is no second cut"
+
+
+def test_joined_bus_roads_take_the_widest_and_highest_of_their_ways():
+    from dataclasses import replace
+    from omniabus_importer.tile_build import _joined
+    (p,) = _joined([_bus(1, (0, 0), (9, 0)), replace(_bus(2, (9, 0), (20, 1)), half_width=5.0, clearance=4.3)])
+    assert (p.half_width, p.clearance) == (5.0, 4.3)
+
+
+def test_a_raised_building_over_a_bus_road_is_lifted_and_one_at_its_edge_moved_back():
+    from dataclasses import replace
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _lifted
+    road = [replace(_bus(1, (-30, 0), (30, 0)), floor=100.5, clearance=6.0)]
+    surface = [box(-30, -3.5, 30, 3.5)]
+    low = replace(_house(box(-5, -10, 5, 10)), min_height=3.0)
+    up = _lifted(low, 100.0, road, surface)
+    assert (up.min_height, up.height) == (5.0, 11.0), "4.5 m over the road at most, as thick as before"
+    assert _lifted(replace(low, min_height=5.5), 100.0, road, surface).min_height == 5.5
+    edge = _lifted(replace(low, footprint=box(-5, 3, 5, 15)), 100.0, road, surface)
+    assert edge.min_height == 3.0 and abs(edge.footprint.bounds[1] - 3.8) < 1e-6
+    high = replace(low, footprint=box(-5, 3, 5, 15), min_height=5.5)
+    assert _lifted(high, 100.0, road, surface) is high, "high enough: it may reach over the road"
+
+
+def test_no_wall_is_left_where_a_cut_ends_and_the_road_goes_on():
+    """Neither the gap beside the cut nor a slit of zero thickness (rounding: at any angle)."""
+    import shapely
+    from shapely import affinity
+    from shapely.geometry import LineString, Polygon, box
+    from omniabus_importer.buildings import Passage, building_mesh
+    from omniabus_importer.tile_build import _out_of_the_way
+    # Way 1 runs through the house's wing and ends at x = 12, outside it; the carriageway goes on past its front.
+    house = Polygon([(0, -20), (30, -20), (30, -1), (11, -1), (11, 10), (0, 10)])
+    for a in [0.0, *np.linspace(3.0, 177.0, 60)]:
+        def turn(g):
+            return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
+        roads = [Passage(1, turn(LineString([(-20, 0), (12, 0)])), 4.0, 4.0, 0.0)]
+        surface = [turn(box(-20, -3.5, 12, 3.5)), turn(box(12, -3.5, 50, 3.5))]
+        walls, _ = building_mesh(_out_of_the_way(_house(turn(house)), roads, surface), 0.0, roads)
+        low = walls.triangles[(walls.triangles[:, :, 1].min(1) < 3.9) & (walls.triangles[:, :, 1].max(1) > 0.1)]
+        edges = shapely.linestrings(low[:, [0, 1, 2, 0]][:, :, [0, 2]])
+        assert not shapely.intersects(edges, turn(box(-20, -3.45, 50, 3.45))).any(), a

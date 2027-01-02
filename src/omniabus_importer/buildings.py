@@ -224,7 +224,8 @@ def building_opening(poly: Polygon, passage: Passage):
     axis = LineString(beyond(0, 1) + pts + beyond(-1, -2))
     corridor = axis.buffer(passage.half_width, cap_style="flat", join_style="mitre")
     region = corridor.intersection(poly)
-    if region.is_empty or region.area < 1.0 or poly.boundary.intersection(region).length < 0.5:
+    # (the walls against the corridor: the corners of `region` are rounded off an oblique wall)
+    if region.is_empty or region.area < 1.0 or poly.boundary.intersection(corridor).length < 0.5:
         return None
     return region, corridor, axis
 
@@ -299,7 +300,8 @@ def building_mesh(spec: BuildingSpec, base: float,
         return walls, _gable(spec, base)
     openings = _openings(poly, passages, top)
     if openings:
-        shell = poly.difference(unary_union([corridor for _, _, corridor in openings]))
+        # (on a 0.1 mm grid: no wall of zero thickness where a side of the footprint lies on the cut)
+        shell = poly.difference(unary_union([corridor for _, _, corridor in openings]), grid_size=1e-4)
         pieces = [_to_world(trimesh.creation.extrude_polygon(g, spec.height + SINK), base - SINK)
                   for g in _polygons(shell)]
         for region, ceiling, _ in openings:

@@ -805,23 +805,23 @@ MIN_LEFTOVER = 4.0  # m2, likewise
 def _opened(g, width: float, mitre_limit: float = 1.5):
     """`g` without what is narrower than `width`. The default limit keeps right-angled corners and
     cuts off sharp points, a high one keeps those wider than `width` at their foot."""
-    return g.buffer(-width / 2, join_style="mitre").buffer(width / 2, join_style="mitre", mitre_limit=mitre_limit)
+    out = g.buffer(-width / 2, join_style="mitre").buffer(width / 2, join_style="mitre", mitre_limit=mitre_limit)
+    return shapely.union_all(_polygon_parts(out))  # (the union repairs a mitred ring that crosses itself)
 
 
 def _drivable(surfaces: list[Polygon]):
-    """Where a bus drives on these carriageways, and the gap to a wall beside them."""
-    return _opened(shapely.union_all(surfaces), MIN_ROAD_WIDTH).buffer(WALL_GAP, join_style="mitre")
+    """Where a bus drives on these carriageways."""
+    return _opened(shapely.union_all(surfaces), MIN_ROAD_WIDTH)
 
 
 def _leftovers(poly: Polygon, hole) -> list[Polygon]:
     """What a cut of `hole` would leave standing of `poly` as slivers beside it."""
     out = []
     for part in _polygon_parts(poly.difference(hole)):
-        if part.area < MIN_LEFTOVER:
-            out.append(part)
-        else:
-            out += [g for g in _polygon_parts(part.difference(_opened(part, MIN_WALL, 5.0)))
-                    if g.area > 0.05 and g.distance(hole) < 0.01]
+        thin = [g for g in _polygon_parts(part.difference(_opened(part, MIN_WALL, 5.0)))
+                if g.area > 0.05 and g.distance(hole) < 0.01]
+        rest = _polygon_parts(part.difference(shapely.union_all(thin))) if thin else [part]
+        out += thin + [g for g in rest if g.area < MIN_LEFTOVER]
     return out
 
 
@@ -859,9 +859,11 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
         if poly.difference(hole).area < MIN_LEFTOVER:
             return None
     if surfaces:
-        road = _drivable(surfaces)
-        if cuts:  # (the gap beside the cut itself is no wall to move)
-            road = _opened(road.difference(hole.buffer(WALL_GAP, join_style="mitre")), 2 * WALL_GAP)
+        free = _drivable(surfaces)
+        road = free.buffer(WALL_GAP, join_style="mitre")
+        if cuts:  # the gap beside the cut itself is no wall to move, but the road goes on at its ends
+            beyond = _opened(road.difference(hole.buffer(WALL_GAP, join_style="mitre")), 2 * WALL_GAP)
+            road = shapely.union_all([free.difference(hole), beyond])
         clipped = _clip_to_road(poly, road)
         if clipped is not poly and spec.gabled and clipped.minimum_rotated_rectangle.intersection(road).area > 0.05:
             spec = replace(spec, gabled=False)  # the pitched roof stands on that rectangle
@@ -869,11 +871,16 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
     return spec if poly is spec.footprint else replace(spec, footprint=poly)
 
 
-def _lifted(spec: BuildingSpec, base: float, roads: list[Passage]) -> BuildingSpec:
-    """A raised building high enough above the bus roads (`roads`: with their floor) under it."""
+def _lifted(spec: BuildingSpec, base: float, roads: list[Passage], surfaces: list[Polygon]) -> BuildingSpec:
+    """A raised building high enough above the bus roads (`roads`: with their floor) under it. One
+    that is too low and only reaches onto a carriageway (`surfaces`) is moved back instead."""
     need = max((p.floor + min(p.clearance, BRIDGE_CLEARANCE) for p in roads), default=-np.inf) - base
     if need <= spec.min_height:
         return spec
+    if not any(p.line.intersects(spec.footprint) for p in roads):
+        back = _out_of_the_way(spec, [], surfaces)
+        if back.footprint is not spec.footprint:
+            return back
     return replace(spec, min_height=need, height=spec.height + need - spec.min_height)
 
 
@@ -985,8 +992,11 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             x, z = np.asarray(poly.exterior.coords).T
             base = float(np.min(surf.sample(x, z)))
             if raised and under_tree is not None and any(poly.intersection(b).area > 0.05 for b in beside):
-                spec = _lifted(spec, base, [replace(under[i], floor=_passage_floor(under[i], poly, surf))
-                                            for i in sorted(under_tree.query(poly, predicate="intersects"))])
+                below = [replace(under[i], floor=_passage_floor(under[i], poly, surf))
+                         for i in sorted(under_tree.query(poly, predicate="intersects"))]
+                spec = _lifted(spec, base, below, beside)
+                poly = spec.footprint
+                x, z = np.asarray(poly.exterior.coords).T
             through = [replace(p, floor=_passage_floor(p, poly, surf)) for p in through]
             need = max((p.floor + p.clearance + PASSAGE_LINTEL - base for p in through[len(through) - len(roads):]
                         if building_opening(poly, p) is not None), default=0.0)
