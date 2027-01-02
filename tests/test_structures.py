@@ -2036,6 +2036,51 @@ def test_a_tunnel_of_full_height_keeps_its_room_where_it_takes_in_a_low_mouth(lo
     assert roof and max(roof) >= -6.5 + st.UNDERPASS_ROOM - 1e-6
 
 
+def _short_tunnel(length=40.0, spans=True):
+    """A bus road at 0 m that the ground (8 m) covers between x 15 and 25 only."""
+    w = _way(7, [70, 71], [[0, 0], [length, 0]], 0.0, half=3.5, bridge=False, tunnel="yes", layer=-1)
+    w.spans = spans
+    return w, lambda x, z: np.where((np.asarray(x, float) > 15.0) & (np.asarray(x, float) < 25.0), 8.0, 0.0)
+
+
+def _over(x, y, half=2.0, what="road 9"):
+    return st.Crossing(np.array([[x, -30.0], [x, 30.0]]), None if y is None else np.full(2, float(y)), half, what)
+
+
+def _reach(tubes):
+    return min(t.pts[:, 0].min() for t in tubes), max(t.pts[:, 0].max() for t in tubes)
+
+
+@pytest.mark.parametrize("over, start", [
+    (_over(8.0, 8.0), 0.0), (_over(8.0, 5.0, what=st.TRACK), 0.0), (_over(8.0, None), 0.0),  # to the mouth: it is near
+    (_over(8.0, 3.0), 15.0), (_over(8.0, 3.0, what=st.TRACK), 15.0),  # no room for a bus: it stays as it is
+    (_over(8.0, 0.2), 15.0)])  # a road at its own level does not cross over it
+def test_a_short_tunnel_of_a_bus_route_spans_what_crosses_its_cutting(over, start):
+    w, ground = _short_tunnel()
+    tubes, _, _ = st.build_tubes([w], ground, over=[over])
+    assert _reach(tubes)[0] == pytest.approx(start, abs=2.5)
+    assert _reach(tubes)[1] == pytest.approx(25.0, abs=2.5)
+    assert all(t.height >= st.MIN_ROOM[st.ROAD] - 1e-6 for t in tubes)
+
+
+def test_what_crosses_behind_a_road_too_low_to_pass_under_changes_nothing():
+    """The path at x 4 lies beyond the road at x 9 the roof would cut: no tube under either."""
+    w, ground = _short_tunnel()
+    said = []
+    tubes, _, _ = st.build_tubes([w], ground, over=[_over(9.0, 3.0), _over(4.0, None, 1.0)], say=said.append)
+    assert _reach(tubes)[0] >= 9.0
+    assert any("stays open under road 9" in m for m in said)
+
+
+def test_long_tunnels_and_roads_without_a_bus_route_stay_as_they_are():
+    for w, ground in (_short_tunnel(60.0), _short_tunnel(spans=False)):
+        before = st.build_tubes([w], ground)
+        after = st.build_tubes([w], ground, over=[_over(8.0, 8.0), _over(32.0, None)])
+        assert _reach(before[0]) == _reach(after[0])
+        assert [t.cover for t in after[0]] == [st.FILL_COVER] * len(after[0])
+        assert all(np.array_equal(a, b) for a, b in zip(before[1], after[1]))
+
+
 def test_the_road_cap_in_the_mouth_of_a_thin_tube_is_no_ground():
     """A cap around the node in the mouth (x 0): what reaches into the tube belongs to the tunnel, the road over it not."""
     tube = st.Tube(1, st.BOX, st.ROAD, 0, np.array([[0.0, 0.0], [30.0, 0.0]]), np.zeros(2), 7.5, 3.75, True, True, st.SPAN_COVER)

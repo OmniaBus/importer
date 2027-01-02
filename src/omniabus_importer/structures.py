@@ -777,6 +777,9 @@ class Tube:
     cover: float = FILL_COVER  # ground over its clear space, at least
 
 
+TRACK = "track"  # Crossing.what of a railway or tram track
+
+
 @dataclass
 class Crossing:
     """A way at the ground that may cross over a short tunnel: points, surface height (None: it lies on whatever
@@ -784,6 +787,7 @@ class Crossing:
     pts: np.ndarray
     y: np.ndarray | None
     half: float
+    what: str = "way"  # for the messages
 
 
 @dataclass
@@ -1944,7 +1948,7 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
           say: Callable[[str], None], spacing: float) -> tuple[int, int]:
     """First and last station of the tube of the chain `c` (covered from `i0` to `i1`) taken on under everything
     that crosses it in front of that, with the lowest clear height a bus fits through (MIN_ROOM). Never under a
-    road whose surface its roof would cut: it ends before that. `room` (clear height the ground covers) is set to
+    road or track its roof would cut: it ends before that. A path goes over the roof with the ground. `room` (clear height the ground covers) is set to
     what the tube has there."""
     p, s, floor = c["p"], c["s"], c["floor"]
     line = LineString(p)
@@ -1955,7 +1959,7 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
         at = shapely.line_locate_point(line, shapely.points(cut))
         return (float(at.min()), float(at.max())) if len(at) else None
     lead = 1.5 * spacing + SPAN_LEAD  # the cover rises over this length behind the mouth (see fill)
-    hits = []  # (from, to) along the tunnel with the ground beside it, (from, to) of its surface, clear height under it
+    hits = []  # (from, to) along the tunnel with the ground beside it, (from, to) of its surface, clear height under it, name
     for o in over:
         ln = LineString(o.pts)
         ground = along(ln, o.half + (0.0 if o.y is None else ROAD_SHOULDER))
@@ -1968,30 +1972,36 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
             at = np.arange(surface[0], surface[1] + 0.5, 0.5)
             t = shapely.line_locate_point(ln, shapely.line_interpolate_point(line, at))
             clear = float(np.min(np.interp(t, arclength(o.pts), o.y) - np.interp(at, s, floor))) - TUBE_SHELL
-        if clear < 1.0:  # at the tunnel's own level: the road that leads into it
+        if clear < (1.0 if o.what != TRACK else -2.0):  # at the tunnel's own level: the road that leads into it
             continue
-        hits.append((ground, surface or ground, clear))
+        hits.append((ground, surface or ground, clear, o.what))
     least = min(MIN_ROOM[ROAD], c["height"])
     ends = [float(s[i0]), float(s[i1])]
     for e, sign, outer in ((0, -1.0, 0.0), (1, 1.0, float(s[-1]))):
         if not portals[e]:
             continue
-        want = ends[e]
-        for ground, surface, clear in sorted(hits, key=lambda h: sign * h[0][e]):
+        want, cut = ends[e], False
+        for ground, surface, clear, what in sorted(hits, key=lambda h: sign * h[0][e]):
             if sign * (ground[e] - ends[e]) <= 0.0:
                 continue
             if clear < least and sign * (surface[e] - ends[e]) > 0.0:
-                say(f"warning: tunnel {c['osm_id']} stays open under a road that leaves only {clear:.1f} m")
+                say(f"warning: tunnel {c['osm_id']} stays open under {what}: {clear:.1f} m clear of {least:.1f} m")
+                cut = True
                 want = sign * min(sign * want, sign * surface[1 - e])
                 break
             want = sign * max(sign * want, sign * ground[e])
-        if want != ends[e] and abs(outer - want) < HOLE_OUTWARD:  # no cutting of a few metres before the portal
+        if want != ends[e] and not cut and abs(outer - want) < HOLE_OUTWARD:  # no cutting of a few metres before the portal
             want = outer
         ends[e] = want
     a = min(max(int(np.searchsorted(s, ends[0] + 1e-6, "right")) - 1, 0), i0)
     b = max(min(int(np.searchsorted(s, ends[1] - 1e-6)), len(s) - 1), i1)
     if (a, b) != (i0, i1):
         say(f"tunnel {c['osm_id']} spans what crosses it: {s[a]:.0f}-{s[b]:.0f} m instead of {s[i0]:.0f}-{s[i1]:.0f} m of {s[-1]:.0f} m")
+        for _, (u, v), clear, what in hits:
+            if u < s[b] and v > s[a] and not (u >= s[i0] and v <= s[i1]):
+                lift = float(np.max(least - room[max(int(np.searchsorted(s, u)) - 1, 0):int(np.searchsorted(s, v)) + 1]))
+                say(f"  tunnel {c['osm_id']} at {u:.0f}-{v:.0f} m under {what}: " +
+                    (f"{clear:.1f} m clear" if np.isfinite(clear) else f"ground up to {max(lift, 0.0):.1f} m higher"))
     room[a:i0] = np.maximum(room[a:i0], least)
     room[i1 + 1:b + 1] = np.maximum(room[i1 + 1:b + 1], least)
     return a, b

@@ -1801,11 +1801,12 @@ def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarr
                            (prof.sidewalk_left, prof.sidewalk_right), spans=bus)
 
 
-def _crossings(profiles, ground_paths) -> list[structures.Crossing]:
-    """The roads and paths at the ground, for the short tunnels they cross."""
-    return [structures.Crossing(np.asarray(pts, float), np.asarray(ys, float), nw.half_width)
+def _crossings(profiles, ground_paths, rail_plan: rail.RailPlan) -> list[structures.Crossing]:
+    """The roads, tracks (their formation) and paths at the ground, for the short tunnels they cross."""
+    return [structures.Crossing(np.asarray(pts, float), np.asarray(ys, float), nw.half_width, f"road {nw.way_id}")
             for nw, _, pts, ys in profiles if not _structural(nw)] + \
-        [structures.Crossing(np.asarray(xz, float), None, pw / 2) for xz, pw in ground_paths]
+        [structures.Crossing(p, y, half, structures.TRACK) for p, y, half in rail_plan.carve_lines() if len(p) > 1] + \
+        [structures.Crossing(np.asarray(xz, float), None, pw / 2, "path") for xz, pw in ground_paths]
 
 
 def _deck_in(t: _Tile, d: structures.Deck):
@@ -2244,13 +2245,6 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,
                                    _road_surfaces(lines, layout))
-    spacing = max((t.spacing for t in tiles), default=1.6)
-    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing,
-                                                    _crossings(profiles, ground_paths), say)
-    holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
-                                                 if not _structural(nw)], spacing)
-    say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
-        f"{len(holes)} portal holes")
     stacked = structures.stacking_conflicts(decks)
     if stacked:
         say(f"warning: {len(stacked)} crossing decks leave less than the clear height under them (grade limits): " +
@@ -2301,14 +2295,21 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 sidewalks.add(_strip(c, -sw.half, sw.half))
                 elevated["sidewalks"].update(range(n, len(sidewalks.parts)))
 
-    for name, bucket in (("roads", carriageway), ("sidewalks", sidewalks), ("kerbs", kerbs)):
-        _tube_faces_apart(bucket, elevated[name], tubes)
-
     say("rail: tracks")
     rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
                                   _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other),
                                   structures.deck_surface(decks))
     rail_lines = rail_plan.carve_lines()
+    # The tubes after the tracks: a short tunnel passes under those, too, and never through them.
+    spacing = max((t.spacing for t in tiles), default=1.6)
+    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing,
+                                                    _crossings(profiles, ground_paths, rail_plan), say)
+    holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
+                                                 if not _structural(nw)], spacing)
+    say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
+        f"{len(holes)} portal holes")
+    for name, bucket in (("roads", carriageway), ("sidewalks", sidewalks), ("kerbs", kerbs)):
+        _tube_faces_apart(bucket, elevated[name], tubes)
     # Footways near the tracks keep their ground (they are draped on it, not carved).
     rail_zone = rail_plan.footprint(margin=8.0)
     rail_keep = [(xz, pw / 2) for xz, pw in ground_paths
