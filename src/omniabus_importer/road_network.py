@@ -119,7 +119,12 @@ class RoadNetwork:
         climb over it to the level of the tracks. Where a road crosses below such a bridge and the
         terrain at the crossing is nearer to the tracks than a road can be, its points there are
         buried: under the bridge and as far beside it as the embankment's slope reaches. Each
-        crossing counts for itself (a road may go on beside the viaduct, on good terrain)."""
+        crossing counts for itself (a road may go on beside the viaduct, on good terrain).
+
+        The level of the tracks is the terrain at the bridge's end nodes. Where those are mapped
+        inside the opening it reads too low, and an open underpass is taken for a buried one: the
+        road then runs level through it instead of dipping (a few decimetres; Aigengutstraße and
+        Treppelweg in Linz)."""
         out: set[int] = set()
         if not rail_bridges:
             return out
