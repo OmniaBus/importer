@@ -31,6 +31,7 @@ MIN_RAMP_RAISE = 0.3  # m, smaller shortfalls are left to the deck's vertical cu
 TUNNEL_KEY = -(10 ** 6)  # layer key of tunnel points: they join any component they touch
 BURIED_ROOM = 3.0  # m: terrain less than this below the tracks of a railway bridge is no road under it
 BURIED_MARGIN = 6.0  # m beside the track bed that the slope of such an embankment reaches
+BURIED_SKEW = 2.0  # times that from the crossing along the road: a crossing at 30 degrees
 OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
 
 
@@ -67,7 +68,7 @@ class RoadNetwork:
     two connections to ground roads (underground garages) are listed in `dropped` (way ids).
     `junctions`: junction specs with `JunctionArm.way` indexing `ways`; each gets a plane
     (`self.planes`, by junction node). `rail_bridges`: (points, half width, layer) of the
-    railway bridges, see `_buried`."""
+    railway bridges, each from abutment to abutment, see `_buried`."""
 
     def __init__(self, ways: list[NetWay], terrain, lift: float, clearance: st.Clearance | None = None,
                  junctions: list[JunctionSpec] = (), rail_bridges: list[tuple[np.ndarray, float, int]] = ()):
@@ -115,8 +116,9 @@ class RoadNetwork:
         """Support points of ground roads where the terrain model has no opening under a railway
         bridge: it shows the embankment running through, metres above the road, and the road would
         climb over it to the level of the tracks. Where a road crosses below such a bridge and the
-        terrain at the crossing is nearer to the tracks than a road can be, its points under the
-        bridge and as far beside it as the embankment's slope reaches are buried."""
+        terrain at the crossing is nearer to the tracks than a road can be, its points there are
+        buried: under the bridge and as far beside it as the embankment's slope reaches. Each
+        crossing counts for itself (a road may go on beside the viaduct, on good terrain)."""
         out: set[int] = set()
         if not rail_bridges:
             return out
@@ -127,21 +129,20 @@ class RoadNetwork:
             if w.bridge or w.tube:
                 continue
             road = LineString(w.sxz)
-            zones = []
+            points = shapely.points(w.sxz)
             for k in sorted(tree.query(road, predicate="intersects")):
                 line, (_, half, layer) = lines[k], rail_bridges[k]
                 if layer <= w.layer:
                     continue
+                reach = half + BURIED_MARGIN
                 for c in shapely.get_parts(road.intersection(line)):
                     c = c.centroid
                     at = line.project(c, normalized=True)
                     level = float(ends[k][0] + (ends[k][1] - ends[k][0]) * at)
-                    if level - float(self.terrain.sample(c.x, c.y)) < BURIED_ROOM:
-                        zones.append(line.buffer(half + BURIED_MARGIN, cap_style="flat"))
-                        break
-            if zones:
-                inside = shapely.intersects_xy(shapely.union_all(zones), w.sxz[:, 0], w.sxz[:, 1])
-                out.update(s for s, i in zip(w.sid, inside) if i)
+                    if level - float(self.terrain.sample(c.x, c.y)) >= BURIED_ROOM:
+                        continue
+                    inside = (shapely.distance(points, line) <= reach) & (shapely.distance(points, c) <= BURIED_SKEW * reach)
+                    out.update(s for s, i in zip(w.sid, inside) if i)
         return out
 
     def _solve(self) -> dict[int, float]:

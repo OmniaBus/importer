@@ -2562,6 +2562,16 @@ def _raw_chains(ways: list[RawWay]) -> list[list[tuple[RawWay, bool]]]:
     return [[(back[id(p)], r) for p, r in ch] for ch in _chains(proxy)]
 
 
+def rail_bridges(rails: list[RawWay]) -> list[tuple[np.ndarray, float, int]]:
+    """(points, half width, layer) of every railway bridge from abutment to abutment (bridge ways
+    end to end as one: an inner end lies over the opening, not on the embankment)."""
+    out = []
+    for ch in _raw_chains([w for w in rails if w.bridge]):
+        pts = [w.xz[::-1] if rev else w.xz for w, rev in ch]
+        out.append((np.vstack([pts[0], *(p[1:] for p in pts[1:])]), max(w.half for w, _ in ch), max(w.layer for w, _ in ch)))
+    return out
+
+
 def _chain_nodes(ch) -> tuple[int, int]:
     (wa, ra), (wb, rb) = ch[0], ch[-1]
     return (wa.nodes[-1] if ra else wa.nodes[0]), (wb.nodes[0] if rb else wb.nodes[-1])

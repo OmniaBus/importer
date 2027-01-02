@@ -220,3 +220,47 @@ def test_an_open_underpass_keeps_its_terrain():
     road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
     net = RoadNetwork([road], t, 0.1, rail_bridges=[(np.array([[0.0, -24.0], [0.0, 24.0]]), 2.0, 1)])
     assert not net.buried and net.profile(road)[1].min() < -2.5
+
+
+def _viaduct_terrain(h):
+    return Terrain(np.asarray(h, np.float32), 2.0, -160.0, -160.0)
+
+
+def test_a_road_beside_a_viaduct_keeps_its_terrain_away_from_the_solid_crossing():
+    # Tracks along z at x = 0, 20 m wide: solid at the crossing (z = 0). The road crosses there, then
+    # follows the tracks at x = 9 through a hollow of 4 m at z = 80 .. 120.
+    g = np.arange(-160.0, 161.0, 2.0)
+    x, z = np.meshgrid(g, g)
+    h = np.where(np.abs(z) < 30, np.interp(np.abs(x), [25.0, 31.0], [6.0, 0.0]), 0.0)
+    h -= 4.0 * np.clip(np.minimum(z - 60.0, 150.0 - z) / 20.0, 0.0, 1.0)
+    road = NetWay(1, [1, 2, 3, 4], np.array([[-150.0, 0.0], [9.0, 0.0], [9.0, 20.0], [9.0, 155.0]]), 4.0, False, rank=6)
+    tracks = [(np.array([[x0, -150.0], [x0, 150.0]]), 2.0, 1) for x0 in np.arange(-22.5, 23.0, 5.0)]
+    t = _viaduct_terrain(h)
+    t.h[0], t.h[-1] = 6.0, 6.0  # the abutments
+    t.h[:6], t.h[-6:] = 6.0, 6.0
+    net = RoadNetwork([road], t, 0.1, rail_bridges=tracks)
+    buried = np.array([p for s, p in zip(road.sid, road.sxz) if s in net.buried])
+    assert len(buried) and buried[:, 1].max() < 20.0, "only around the crossing"
+    xz, ys = net.profile(road)
+    assert ys[np.argmin(np.hypot(xz[:, 0] - 9, xz[:, 1] - 105))] < -3.0, "down in the hollow"
+
+
+def test_a_road_buried_from_end_to_end_keeps_its_terrain():
+    g = np.arange(-160.0, 161.0, 2.0)
+    t = _viaduct_terrain(np.tile(np.where(np.abs(g) < 30, 6.0, 50.0), (len(g), 1)))
+    short = NetWay(1, [1, 2], np.array([[-6.0, 0.0], [6.0, 0.0]]), 2.0, False, rank=1)
+    other = NetWay(2, [3, 4], np.array([[-150.0, 100.0], [-60.0, 100.0]]), 4.0, False, rank=6)
+    net = RoadNetwork([short, other], t, 0.1, rail_bridges=[(np.array([[0.0, -12.0], [0.0, 12.0]]), 2.0, 1)])
+    assert set(short.sid) <= net.buried
+    assert np.abs(net.profile(short)[1] - 6.1).max() < 0.5, "not the height of some other road"
+
+
+def test_a_railway_bridge_of_several_ways_counts_from_abutment_to_abutment():
+    from omniabus_importer import structures as st
+    def rail(i, nodes, xz, bridge=True):
+        return st.RawWay(i, nodes, np.array(xz, float), {}, st.RAIL, 2.0, 1, bridge, None)
+    got = st.rail_bridges([rail(1, [1, 2], [[0, -24], [0, 0]]), rail(2, [3, 2], [[0, 24], [0, 0]]),
+                           rail(3, [3, 4], [[0, 24], [0, 90]], bridge=False)])
+    assert len(got) == 1
+    pts, half, layer = got[0]
+    assert sorted(pts[[0, -1], 1]) == [-24, 24] and len(pts) == 3 and (half, layer) == (2.0, 1)
