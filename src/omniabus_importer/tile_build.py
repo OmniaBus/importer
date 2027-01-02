@@ -35,6 +35,7 @@ profile). Terrain carving order per tile: roads, then water, then rail, then str
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -757,6 +758,15 @@ def _passage(w, to_w, region_box, bus: bool):
 
 
 PASSAGE_FLOOR_MARGIN = 1.5  # m around the footprint over which the ground counts for a passage floor
+
+
+def _road_surfaces(lines: list[RoadLine], layout) -> structures.RoadSurfaces:
+    """The carriageways as built: the ribbons between the junctions, and the junctions."""
+    one = functools.cache(lambda j: Surfaces([layout.junctions[j]]))  # triangulated only where a deck asks
+    return structures.RoadSurfaces(
+        [(p.pts, p.ys, min(ln.prof.width / 2, MAX_HALF_WIDTH)) for li, ln in enumerate(lines)
+         for p in split_line(ln, layout.cuts.get(li, []))],
+        [j.polygon for j in layout.junctions], lambda j, xz: one(j).height_on(0, xz))
 
 
 def _passage_floor(p, poly: Polygon, surf: Surface) -> float:
@@ -2013,7 +2023,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           if w.carries == structures.RAIL else None, daylight)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
-    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers)
+    decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,
+                                   _road_surfaces(lines, layout))
     spacing = max((t.spacing for t in tiles), default=1.6)
     tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing)
     holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles

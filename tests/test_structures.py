@@ -3,6 +3,7 @@ import struct
 import numpy as np
 import osmium
 import pytest
+import shapely
 from shapely.geometry import LineString, Point, Polygon
 
 from omniabus_importer import structures as st
@@ -908,6 +909,135 @@ def test_outline_decks_alongside_for_a_short_stretch_lose_the_parapet_only_there
     assert all(d.parapet_left != st.P_NONE for d in mains)
 
 
+def _junction(ring, y):
+    """RoadSurfaces of one level junction."""
+    poly = Polygon(ring)
+    return st.RoadSurfaces([], [poly], lambda _, q: np.where(shapely.intersects_xy(poly, q[:, 0], q[:, 1]), y, np.nan))
+
+
+def test_a_junction_at_the_bridge_end_has_no_parapet_across_its_mouths():
+    # Dießenleitenbachbrücke (line 33): the two-lane bridge ends at a three-lane road where a side
+    # street joins; the junction reaches 10 m onto the bridge and lies 0.2 m below its profile.
+    ring = [(20, -3.5), (24, -3.7), (26, -14), (32, -14), (34, -5), (34, 5), (20, 3.5)]  # the side street at -z (left)
+    way = _way(1, [1, 2], [[0, 0], [30, 0]], 10.0)
+    decks = st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 9.8))
+    edge = lambda d, side, w: d.pts + st.left_normals(d.pts) * (side * w)[:, None]
+    mouth = Polygon(ring).buffer(-st.EDGE_INSIDE)
+    for d in decks:
+        for side, w, kind in ((1, d.w_left, d.parapet_left), (-1, d.w_right, d.parapet_right)):
+            assert kind == st.P_NONE or not LineString(edge(d, side, w)).intersects(mouth)
+    assert [d.parapet_left != st.P_NONE for d in decks] == [True, False], "it stands up to the side street"
+    assert all(d.parapet_right != st.P_NONE for d in decks), "the other side only spreads out a little"
+    assert decks[-1].w_right[-1] > decks[0].w_right[0] + 0.3, "... and its parapet follows the carriageway"
+    for d in decks:
+        on = d.pts[:, 0] > 20.5
+        assert np.all(d.y[on] <= 9.8 + 1e-9) and np.all(d.y[d.pts[:, 0] < 19.5] == 10.0), "the deck stays under the road"
+
+
+def test_a_junction_below_a_bridge_leaves_its_parapets():
+    way = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0)
+    ring = [(20, -15), (40, -15), (40, 15), (20, 15)]
+    (d,) = st.build_decks([way], [], st.Clearance(), _flat(4.0), None, _junction(ring, 4.5))
+    assert st.P_NONE not in _side_parapets(d) and np.all(d.y == 10.0)
+
+
+def test_a_junction_corner_on_a_deck_point_is_no_error():
+    # The cross line at that point may miss the polygon by rounding: an empty intersection.
+    rng = np.random.default_rng(1)
+    for a in rng.uniform(0, 2 * np.pi, 200):
+        u = np.array([np.cos(a), np.sin(a)])
+        way = _way(1, [1, 2], [[0, 0], 30 * u], 10.0)
+        c = way.pts[len(way.pts) // 2]
+        ring = [c, c + 9 * u + 4 * u[::-1] * [-1, 1], c + 9 * u - 4 * u[::-1] * [-1, 1]]
+        assert st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 10.0))
+
+
+def test_a_taper_without_a_side_road_keeps_its_parapets_at_the_wider_edge():
+    # Two lanes grow to four over the bridge end: 2.5 m more on both sides, no road beside it.
+    ring = [(20, -4), (26, -6.5), (40, -6.5), (40, 6.5), (26, 6.5), (20, 4)]
+    way = _way(1, [1, 2], [[0, 0], [40, 0]], 10.0)
+    decks = st.build_decks([way], [], st.Clearance(), _flat(6.0), None, _junction(ring, 10.0))
+    assert all(st.P_NONE not in _side_parapets(d) for d in decks)
+    assert decks[-1].w_left[-2] == pytest.approx(6.5 + st.PARAPET_MARGIN)
+
+
+def test_paths_riding_on_a_deck_come_down_with_it():
+    road = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0)
+    path = _way(2, [3, 4], [[0, 6], [60, 6]], 9.0, carries=st.PATH, half=1.0)
+    outline = st.Outline(9, Polygon([(0, -5), (60, -5), (60, 8), (0, 8)]), {"man_made": "bridge"})
+    decks = st.build_decks([road, path], [outline], st.Clearance(), _flat(4.0), None,
+                           _junction([(40, -4), (60, -4), (60, 4), (40, 4)], 9.5))
+    x = path.pts[:, 0]
+    assert np.allclose(path.y[x > 41], 9.5) and np.allclose(path.y[x < 39], 10.0)
+    assert min(float(d.y.min()) for d in decks) == pytest.approx(9.5)
+
+
+def test_overlapping_junctions_count_at_their_own_heights():
+    polys = [Polygon([(20, -6), (40, -6), (40, 6), (20, 6)]), Polygon([(22, -5), (38, -5), (38, 5), (22, 5)])]
+    for ys in ((10.0, 4.0), (4.0, 10.0)):
+        roads = st.RoadSurfaces([], polys, lambda j, q: np.where(
+            shapely.intersects_xy(polys[j], q[:, 0], q[:, 1]), ys[j], np.nan))
+        at = np.array([[30.0, 0.0]])
+        assert roads.on(at, np.array([10.0]), st.TOUCH_DY)[0] and roads.on(at, np.array([4.0]), st.TOUCH_DY)[0]
+        assert not roads.on(at, np.array([7.0]), st.TOUCH_DY)[0]
+        (d, *_) = st.build_decks([_way(1, [1, 2], [[0, 0], [60, 0]], 10.0)], [], st.Clearance(), _flat(0.0), None, roads)
+        upper = polys[ys.index(10.0)].bounds[3]
+        assert d.y.min() == 10.0 and max(d.w_left.max(), d.w_right.max()) == pytest.approx(upper + st.PARAPET_MARGIN)
+
+
+def test_overlapping_junctions_do_not_widen_a_deck_twice():
+    wide = [Polygon([(20, -h), (40, -h), (40, h), (20, h)]) for h in (6.5, 9.5)]
+    for polys in (wide, wide[::-1]):
+        roads = st.RoadSurfaces([], polys, lambda j, q: np.where(
+            shapely.intersects_xy(polys[j], q[:, 0], q[:, 1]), 10.0, np.nan))
+        decks = st.build_decks([_way(1, [1, 2], [[0, 0], [60, 0]], 10.0)], [], st.Clearance(), _flat(4.0), None, roads)
+        assert max(float(d.w_left.max()) for d in decks) == pytest.approx(6.5 + st.PARAPET_MARGIN)
+
+
+def test_a_track_with_a_path_follows_no_road_junction():
+    rail = _way(1, [1, 2], [[0, 0], [60, 0]], 10.0, carries=st.RAIL, half=2.5)
+    path = _way(2, [3, 4], [[0, 4], [60, 4]], 9.9, carries=st.PATH, half=1.0)
+    outline = st.Outline(9, Polygon([(0, -4), (60, -4), (60, 6), (0, 6)]), {"man_made": "bridge"})
+    ring = [(40, -5), (60, -5), (60, 7), (40, 7)]
+    (a,), (b,) = (st.build_decks([rail, path], [outline], st.Clearance(), _flat(4.0), None, r)
+                  for r in (None, _junction(ring, 9.3)))
+    assert a.carries == st.MIXED and np.array_equal(a.y, b.y) and np.array_equal(a.w_left, b.w_left)
+
+
+def test_a_very_short_bridge_opens_to_a_side_street_too():
+    way = _way(1, [1, 2], [[0, 0], [1.9, 0]], 10.0)
+    ring = [(-5, -4), (-3, -20), (5, -20), (7, -4), (7, 4), (-5, 4)]  # the side street at -z (left)
+    (d,) = st.build_decks([way], [], st.Clearance(), _flat(8.0), None, _junction(ring, 10.0))
+    assert len(d.pts) == 2 and d.parapet_left == st.P_NONE and d.parapet_right != st.P_NONE
+
+
+def test_a_narrow_side_street_between_two_deck_points_is_seen():
+    way = _way(1, [1, 2], [[0, 0], [40, 0]], 10.0)
+    i = len(way.pts) // 2
+    (a, _), (b, _) = way.pts[i], way.pts[i + 1]
+    m, h = (a + b) / 2, 0.35 * (b - a) + st.EDGE_INSIDE
+    assert m - h + st.EDGE_INSIDE > a  # no deck point's edge is well inside it
+    roads = st.RoadSurfaces([(np.array([[m, -30.0], [m, 0.0]]), np.array([10.0, 10.0]), h)])
+    decks = st.build_decks([way], [], st.Clearance(), _flat(4.0), None, roads)
+    d = next(d for d in decks if d.pts[0, 0] <= m <= d.pts[-1, 0])
+    assert d.parapet_left == st.P_NONE and d.parapet_right != st.P_NONE
+    assert len(decks) > 1 and decks[0].parapet_left != st.P_NONE
+
+
+def test_parallel_decks_without_a_shared_node_have_no_parapet_in_each_others_lane():
+    # A7: an exit deck and the main deck (no outline, no common node) overlap where they part.
+    main = _way(1, [1, 2], [[0, 0], [80, 0]], 10.0)
+    ramp = _way(2, [3, 4], [[0, 5], [30, 5.5], [80, 25]], 10.0, half=2.5)
+    roads = st.RoadSurfaces([(w.pts, w.y, w.half) for w in (main, ramp)])
+    decks = st.build_decks([main, ramp], [], st.Clearance(), _flat(4.0), None, roads)
+    for d in decks:
+        for side, w, kind in ((1, d.w_left, d.parapet_left), (-1, d.w_right, d.parapet_right)):
+            e = d.pts + st.left_normals(d.pts) * (side * w)[:, None]
+            assert kind == st.P_NONE or not roads.on(e[1:-1], d.y[1:-1], st.TOUCH_DY).any()
+    last = max((d for d in decks if d.osm_id == 1), key=lambda d: d.pts[-1, 0])
+    assert st.P_NONE not in _side_parapets(last), "apart from each other both keep them"
+
+
 def test_stacking_conflicts_report_crossing_decks_without_clear_height():
     low = _way(1, [1, 2], [[-50, 0], [50, 0]], 6.0)
     high = _way(2, [3, 4], [[1, -50], [1, 50]], 9.0)  # 3 m above: bodies nearly touch
@@ -1030,7 +1160,7 @@ def test_cut_deck_pieces_keep_the_supports_of_the_whole_deck(monkeypatch):
         return [d for d in st.build_decks([main, link], [], st.Clearance(), _flat(0.0)) if d.osm_id == 1]
 
     pieces = build()
-    monkeypatch.setattr(st, "_touch_runs", lambda decks: {})
+    monkeypatch.setattr(st, "_touch_runs", lambda decks, roads=None: {})
     (whole,) = build()
     assert len(pieces) >= 2
     got = sorted((u.kind, round(u.x, 1)) for d in pieces for u in d.supports)
@@ -1921,3 +2051,21 @@ def test_a_tunnel_branch_of_a_covered_box_stays_in_a_tube():
     assert not cuts
     for z in (-60.0, -30.0, -10.0):
         assert _inside(tubes, 150.0, z, 0.5), z
+
+
+@pytest.mark.parametrize("backwards", (False, True))
+def test_a_few_metres_open_on_one_side_do_not_open_that_side_of_a_deck_open_on_the_other(backwards):
+    # A slip road beside its main deck from 3.7 m on (left); at its start another carriageway lies under its
+    # right edge for 2 m (Linz, way 9679048: 95 m of outer parapet went with them).
+    p = np.column_stack([np.arange(0.0, 91.0, 1.8), np.zeros(51)])
+    way = _way(1, [1, 2], p[::-1] if backwards else p, 8.0, half=2.0)
+    left = (np.array([[3.7, 3.0], [95.0, 3.0]]), np.array([8.0, 8.0]), 2.5)
+    right = (np.array([[0.5, -6.0], [0.5, 0.0]]), np.array([8.0, 8.0]), 1.8)
+    for side in (1, -1):
+        roads = st.RoadSurfaces([(q * [1, side], y, h) for q, y, h in (left, right)])
+        decks = st.build_decks([way], [], st.Clearance(), _flat(0.0), None, roads)
+        outer = [d for d in decks for par in [d.parapet_left if (side > 0) != backwards else d.parapet_right] if par]
+        assert sum(np.hypot(*np.diff(d.pts, axis=0).T).sum() for d in outer) > 82.0
+        assert all(np.abs(d.pts[:, 0]).min() > 2.0 for d in outer)  # none over the carriageway at the start
+        inner = [d.parapet_right if (side > 0) != backwards else d.parapet_left for d in decks]
+        assert not any(inner)

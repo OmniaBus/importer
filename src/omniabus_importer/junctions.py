@@ -758,23 +758,27 @@ class Surfaces:
         ip, ij = self.tree.query(shapely.points(xz[:, 0], xz[:, 1]), predicate="intersects")
         for k in np.unique(ij):
             sel = ip[ij == k]
-            v, f = self.meshes[k]
-            a, b, c = v[f[:, 0]][:, [0, 2]], v[f[:, 1]][:, [0, 2]], v[f[:, 2]][:, [0, 2]]
-            q = xz[sel][:, None, :]  # (m, 1, 2) against (t, 2) triangles
-            v0, v1, v2 = b - a, c - a, q - a
-            den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
-            den = np.where(np.abs(den) < 1e-12, np.nan, den)
-            wb = (v2[..., 0] * v1[:, 1] - v2[..., 1] * v1[:, 0]) / den
-            wc = (v0[:, 0] * v2[..., 1] - v0[:, 1] * v2[..., 0]) / den
-            wa = 1.0 - wb - wc
-            inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
-            hit = inside.any(axis=1)
-            t = np.argmax(inside, axis=1)
-            r = np.arange(len(sel))
-            ya, yb, yc = v[f[t, 0], 1], v[f[t, 1], 1], v[f[t, 2], 1]
-            h = wa[r, t] * ya + wb[r, t] * yb + wc[r, t] * yc
-            out[sel[hit]] = h[hit]
+            y = self.height_on(k, xz[sel])
+            hit = ~np.isnan(y)
+            out[sel[hit]] = y[hit]
         return out
+
+    def height_on(self, k: int, xz: np.ndarray) -> np.ndarray:
+        """Height of junction `k`'s surface at points (n, 2); NaN outside it."""
+        v, f = self.meshes[k]
+        a, b, c = v[f[:, 0]][:, [0, 2]], v[f[:, 1]][:, [0, 2]], v[f[:, 2]][:, [0, 2]]
+        q = np.asarray(xz, float)[:, None, :]  # (m, 1, 2) against (t, 2) triangles
+        v0, v1, v2 = b - a, c - a, q - a
+        den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
+        den = np.where(np.abs(den) < 1e-12, np.nan, den)
+        wb = (v2[..., 0] * v1[:, 1] - v2[..., 1] * v1[:, 0]) / den
+        wc = (v0[:, 0] * v2[..., 1] - v0[:, 1] * v2[..., 0]) / den
+        wa = 1.0 - wb - wc
+        inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
+        t = np.argmax(inside, axis=1)
+        r = np.arange(len(q))
+        h = wa[r, t] * v[f[t, 0], 1] + wb[r, t] * v[f[t, 1], 1] + wc[r, t] * v[f[t, 2], 1]
+        return np.where(inside.any(axis=1), h, np.nan)
 
     def drape(self, verts: np.ndarray, dy: float, reach: float = 1.0) -> np.ndarray | None:
         """`verts` (n, 3) with every vertex inside a junction set `dy` above its surface, or None
