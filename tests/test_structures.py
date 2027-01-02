@@ -1856,6 +1856,26 @@ def test_a_tube_starts_where_the_ground_covers_its_roof_and_the_ramp_before_it_i
     assert len(holes) == 2  # the new portal at x0 and the buried far end
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_an_underpass_begins_with_a_lower_ceiling_where_its_full_height_is_not_covered_yet(turned):
+    """Wiener Strasse under the Westbahn: the road dips from 6.0 m to 7.5 m below the tracks over the first
+    12 m. That stretch was left an open cutting, which nothing digs through the track bed over it."""
+    s = np.arange(0.0, 61.0, 2.0)
+    floor = -np.interp(s, [0.0, 12.0, 60.0], [5.0, 6.5, 6.5])
+    pts = [[0, 0], [60, 0]]
+    if turned:
+        pts, floor = pts[::-1], floor[::-1]
+    w = _way(7, [1, 2], pts, floor, half=6.5, bridge=False, tunnel="yes", layer=-1)
+    tubes, holes, cuts = st.build_tubes([w], _flat(0.0))
+    assert not cuts and len(holes) == 2
+    ends = [tb for tb in tubes if np.abs(tb.pts[:, 0]).min() < 0.1]
+    assert len(ends) == 1 and ends[0].portal_end == turned and ends[0].portal_start == (not turned)
+    for tb in tubes:
+        assert tb.height >= st.MIN_ROOM[st.ROAD] - 1e-6
+        assert np.max(tb.y + tb.height) + st.TUBE_SHELL <= st.BURIED_TOLERANCE + st.ROOF_SLACK + 1e-6
+    assert max(tb.height for tb in tubes) == pytest.approx(5.5, abs=0.31), "further in the full height"
+
+
 def test_a_tunnel_the_ground_covers_nowhere_is_no_tube():
     """An underground car park helix mapped at street level (tunnel=yes, ground everywhere above
     the roof): an open cutting, no box standing on the street."""
