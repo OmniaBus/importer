@@ -1509,6 +1509,9 @@ def test_a_short_underpass_keeps_under_the_embankment_over_it():
     # A 2 m embankment covers no tube of MIN_ROOM: an open cutting, no box standing out of it.
     low = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 2.0, 0.0))
     assert not low[0] and len(low[2]) == 1
+    # Donaulaende: 4 m above the road, and the road cannot get lower: room for a bus, not an earth wall.
+    short = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 4.0, 0.0))
+    assert short[0][0].height == pytest.approx(st.MIN_ROOM[st.ROAD]) and st.MIN_ROOM[st.ROAD] >= 3.2
     deep = st.build_tubes([w], _flat(40.0))[0][0]
     assert deep.height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
     covered = _road_tube(2, [3, 4], [[0, 0], [30, 0]], kind="covered", layer=0)
@@ -1913,7 +1916,7 @@ def test_no_roof_of_a_low_mouth_stands_out_of_the_ground(low, carriageways):
     _check_mouth(tubes, ground)
 
 
-@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.2, -1.2)])  # the second: MIN_ROOM for the host
+@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-4.5, -1.2)])  # the second: MIN_ROOM for the host
 def test_a_tube_that_takes_in_a_low_mouth_stays_under_the_ground_there(host_floor, ceiling):
     """The embankment reaches the mouth of the wider carriageway, not that of the one beside it."""
     def ground(x, z):
@@ -1967,7 +1970,7 @@ def test_a_low_mouth_has_one_ceiling_as_high_as_the_ground_allows_all_along_it()
     _check_mouth(tubes, ground)
 
 
-@pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.0)])  # too long; no room for a bus
+@pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.6)])  # too long; no room for a bus
 def test_where_no_low_mouth_fits_the_ramp_stays_an_open_cutting(low, ground_low):
     tubes, _, cuts = st.build_tubes([_mouth_road()], _steps((low, ground_low), 0.0))
     assert len(cuts) == 1 and cuts[0][0][:, 0].max() == pytest.approx(low, abs=2.0)

@@ -35,24 +35,31 @@ AT_ABUTMENT = 1.0  # m: a road this close to the end of a bridge crosses the tra
 BURIED_SKEW = 2.0  # times (half the track bed + BURIED_MARGIN) along the road from the crossing: one at 30 degrees
 DIP_CORE = 0.5  # m: under ground this close to the highest over a tunnel the road has its full clear height
 DIP_EARTH = 1.0  # m above the road: less ground over a tunnel is no embankment (only a bridge the model leaves out)
-DIP_RADIUS = 150.0  # m, tightest vertical curve of a dip (a long bus must not ground at its overhangs)
+DIP_RADIUS = 100.0  # m, tightest vertical curve of a dip (a long bus must not ground at its overhangs)
 DIP_SLACK = 0.05  # m of clear height that may be missing before a road goes lower
 OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
 
 
-def _dip_weight(d: np.ndarray, reach: float) -> np.ndarray:
-    """Share of a dip's depth `d` metres beside its bottom: 1 there, 0 from `reach` on, level at both ends."""
-    t = np.clip(d / max(reach, 1e-9), 0.0, 1.0)
-    return 1.0 - t * t * (3.0 - 2.0 * t)
+def _dip_side(d: np.ndarray, drop: float, reach: float) -> np.ndarray:
+    """How much lower a road is `d` metres beside the bottom of a dip `drop` metres deep: back at its old
+    height from `reach` on, over a straight ramp rounded with DIP_RADIUS at both ends."""
+    grade = (reach - np.sqrt(max(reach * reach - 4.0 * drop * DIP_RADIUS, 0.0))) / (2.0 * DIP_RADIUS)
+    up = np.minimum(d, reach / 2)  # the foot of the ramp; its top is the same, turned round
+    down = np.clip(reach - np.maximum(d, reach / 2), 0.0, None)
+    bend = grade * DIP_RADIUS  # m, length of a rounding
+
+    def rise(x):
+        return np.where(x < bend, x * x / (2.0 * DIP_RADIUS), grade * (x - bend / 2.0))
+    return np.where(d <= reach / 2, drop - rise(up), rise(down))
 
 
 def _dip_reach(d: np.ndarray, y: np.ndarray, drop: float) -> float | None:
     """Shortest length over which a road with the heights `y` at `d` metres gets back up from `drop` metres
-    lower: no steeper than TUNNEL_GRADE (or than it is anyway), no tighter than DIP_RADIUS. None: no room."""
-    for reach in np.arange(max(np.sqrt(6.0 * drop * DIP_RADIUS), SUPPORT_SPACING), d[-1] + 1e-6, 1.0):
-        x = np.maximum(np.diff(d), 1e-6)
-        old, new = np.diff(y) / x, np.diff(y - drop * _dip_weight(d, reach)) / x
-        if (np.abs(new) <= np.maximum(np.abs(old), st.TUNNEL_GRADE[st.ROAD]) + 1e-6).all():
+    lower: no steeper than TUNNEL_GRADE, or than it is anyway. None: no room."""
+    x = np.maximum(np.diff(d), 1e-6)
+    steepest = np.maximum(np.abs(np.diff(y)) / x, st.TUNNEL_GRADE[st.ROAD]) + 1e-6
+    for reach in np.arange(max(2.0 * np.sqrt(drop * DIP_RADIUS), SUPPORT_SPACING), d[-1] + 1e-6, 0.5):
+        if (np.abs(np.diff(y - _dip_side(d, drop, reach))) / x <= steepest).all():
             return float(reach)
     return None
 
@@ -353,7 +360,7 @@ class RoadNetwork:
         lowered = dict(zip(chain, line - np.where(core, drop, 0.0)))
         lowered.update({chain[k]: line[k] - drop for k in range(a, b + 1)})
         for (sids, d, y), r in zip(sides, reach):
-            lowered.update(zip(sids, y - drop * _dip_weight(d, r)))
+            lowered.update(zip(sids, y - _dip_side(d, drop, r)))
         new = np.array([lowered[s] for s in chain])
         if drop < wanted:  # not as low as wanted: no higher anywhere than without the dip
             new = np.minimum(new, ys)

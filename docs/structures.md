@@ -177,7 +177,8 @@ between pieces of different widths: the contract has no end faces for OPEN ends)
 
 Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
 (a short one under an embankment) keeps under the highest ground over its tunnel system less
-0.8 m, never below `MIN_ROOM` (road 4 m, path 2.5 m, rail 4.5 m). From a portal the tube begins
+0.8 m, never below `MIN_ROOM` (road 3.3 m: a bus fits, or the signed `maxheight` + 0.1 m where that is
+lower; path 2.5 m, rail 4.5 m). Under less there is no tube at all, and the embankment stays in the lane. From a portal the tube begins
 where the ground covers its roof; the ramp in front is an open cutting. At an underpass the road
 still goes down under the outer track, and the ground covers the full height only some metres in:
 there the tube begins at its portal (within `HOLE_OUTWARD`, 4 m) with a lower ceiling, as high as
@@ -191,12 +192,12 @@ terrain model shows neither it nor the underside of the bridge), and at 7 % a sh
 down between them. Where less than the clear height + 0.5 m roof is left under the highest ground over it,
 the road goes lower as a whole, as short and as little as that takes: level with its old line under the
 ground within 0.5 m of the highest, and back up through the mouths and out on the approaches, no steeper
-than 7 % (or than it is anyway) and no tighter than a radius of 150 m (buses must not ground). It ends before the
+than 7 % (or than it is anyway) and no tighter than a radius of 100 m (buses must not ground). It ends before the
 next junction surface or structure; where that is too near, the road goes only as low as it can
 (`RoadNetwork.dips`: metres lower and metres still missing per OSM way). Ground less than 1 m above the road is
 no embankment (the terrain model left out the bridge): nothing changes there. Only for `tunnel=yes` roads with a bus
-route or from `tertiary` up; the clear height is `underpass_room`: `MIN_ROOM` (4 m), or the signed `maxheight`
-(+ 0.1 m) where it is lower. No tube is made higher than that either, so a low underpass stays low.
+route or from `tertiary` up; the clear height is `underpass_room`: 4 m, or the signed `maxheight`
+(+ 0.1 m) where it is lower, so a low underpass stays low.
 What passes over and beside the road keeps its height.
 
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their

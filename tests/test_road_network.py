@@ -374,7 +374,7 @@ def test_no_dip_where_there_is_room():
 
 
 def test_a_short_approach_gives_a_smaller_dip_and_says_so():
-    net, ways = _dam(4.0, half=22.0, top=3.0)
+    net, ways = _dam(4.0, half=14.0, top=3.0)
     lower, missing = net.dips[2]
     assert 0.3 < lower and missing > 0.3
     full, _ = _dam(4.0, top=3.0)
