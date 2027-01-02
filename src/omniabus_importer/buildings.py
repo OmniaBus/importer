@@ -170,6 +170,7 @@ class Passage:
     half_width: float  # m, the opening is this wide to either side of the line
     clearance: float  # m above `floor`
     floor: float  # absolute y of the passage floor (the highest ground along it)
+    beside: Polygon | None = None  # the opening takes this in too (the carriageway lies further out)
 
 
 def passage_clearance(tags, kind: str) -> float:
@@ -223,6 +224,8 @@ def building_opening(poly: Polygon, passage: Passage):
 
     axis = LineString(beyond(0, 1) + pts + beyond(-1, -2))
     corridor = axis.buffer(passage.half_width, cap_style="flat", join_style="mitre")
+    if passage.beside is not None:
+        corridor = unary_union([corridor, passage.beside])
     region = corridor.intersection(poly)
     # (the walls against the corridor: the corners of `region` are rounded off an oblique wall)
     if region.is_empty or region.area < 1.0 or poly.boundary.intersection(corridor).length < 0.5:

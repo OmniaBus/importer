@@ -795,9 +795,11 @@ def _fits_shelter(poly: Polygon) -> bool:
     return long_ <= STOP_SHELTER_SIZE[0] and short <= STOP_SHELTER_SIZE[1]
 
 
+STRIP = 0.05  # m: narrower is rounding
 WALL_GAP = 0.3  # m between a bus road's carriageway and a wall
 MAX_CLIPPED = 0.5  # of a footprint: one that lies further in the carriageway is left as mapped
 MIN_ROAD_WIDTH = 2.0  # m: a narrower point of a road surface is nothing to drive on
+ROAD_BESIDE_WAY = 2.0  # m: so far beside the mapped way its carriageway may reach
 MIN_WALL = 1.0  # m: a narrower leftover beside a cut is no part of a building
 MIN_LEFTOVER = 4.0  # m2, likewise
 
@@ -815,11 +817,14 @@ def _drivable(surfaces: list[Polygon]):
 
 
 def _leftovers(poly: Polygon, hole) -> list[Polygon]:
-    """What a cut of `hole` would leave standing of `poly` as slivers beside it."""
+    """What a cut of `hole` would leave standing of `poly` as slivers beside it (what is as thin
+    without the cut, like a garden wall, is none)."""
+    mapped = _polygon_parts(poly.difference(_opened(poly, MIN_WALL, 5.0)))
     out = []
     for part in _polygon_parts(poly.difference(hole)):
-        thin = [g for g in _polygon_parts(part.difference(_opened(part, MIN_WALL, 5.0)))
-                if g.area > 0.05 and g.distance(hole) < 0.01]
+        thin = part.difference(shapely.union_all([_opened(part, MIN_WALL, 5.0), *mapped]))
+        # (Opened: a film along the edge of the cut, from rounding, would take the part off the building.)
+        thin = [g for g in _polygon_parts(_opened(thin, STRIP, 5.0)) if g.area > 0.05]
         rest = _polygon_parts(part.difference(shapely.union_all(thin))) if thin else [part]
         out += thin + [g for g in rest if g.area < MIN_LEFTOVER]
     return out
@@ -828,11 +833,26 @@ def _leftovers(poly: Polygon, hole) -> list[Polygon]:
 def _clip_to_road(poly: Polygon, road) -> Polygon:
     """The footprint without what lies on `road` and without the slivers that leaves (the largest
     part of the rest)."""
-    if poly.intersection(road).area < 1e-6:
+    on_road = poly.intersection(road).area
+    if on_road < 1e-6 or on_road > MAX_CLIPPED * poly.area:
         return poly
     left = max(_polygon_parts(poly.difference(shapely.union_all([road, *_leftovers(poly, road)]))),
                key=lambda p: p.area, default=None)
-    return poly if left is None or left.area < (1.0 - MAX_CLIPPED) * poly.area else left
+    return poly if left is None or left.area < MIN_LEFTOVER else left
+
+
+def _bus_surface(lines: list[RoadLine], layout, bus_lines) -> list[Polygon]:
+    """The carriageways of the lines `bus_lines`: ribbons, junctions, and the outside of the bend where
+    two of them join without a junction."""
+    half = {li: min(lines[li].prof.width / 2, MAX_HALF_WIDTH) for li in sorted(bus_lines)}
+    out = [LineString(lines[li].pts).buffer(h, cap_style="flat") for li, h in half.items()]
+    ends: dict[int, list[tuple[float, np.ndarray]]] = {}
+    for li, h in half.items():
+        for e in (0, -1):
+            ends.setdefault(lines[li].nodes[e], []).append((h, lines[li].pts[e]))
+    out += [shapely.Point(at[0][1]).buffer(min(h for h, _ in at))
+            for n, at in sorted(ends.items()) if n in layout.joins and len(at) > 1]
+    return out + [j.polygon for j in layout.junctions if any(a.line in bus_lines for a in j.arms)]
 
 
 def _joined(ways: list[Passage]) -> list[Passage]:
@@ -844,6 +864,16 @@ def _joined(ways: list[Passage]) -> list[Passage]:
         own = [p for p, own_line in zip(ways, lines) if own_line.intersection(line).length > 1e-6]
         out.append(Passage(own[0].way_id, line, max(p.half_width for p in own), max(p.clearance for p in own), 0.0))
     return out
+
+
+def _as_wide_as_the_road(roads: list[Passage], surfaces: list[Polygon]) -> list[Passage]:
+    """The bus roads through a building with an opening that takes in their carriageway: it may lie a
+    little beside the mapped way, and a strip of it beside the cut would take the building apart."""
+    if not roads or not surfaces:
+        return roads
+    free = _drivable(surfaces)
+    return [replace(p, beside=shapely.union_all(_polygon_parts(free.intersection(
+        p.line.buffer(p.half_width + ROAD_BESIDE_WAY, cap_style="flat", join_style="mitre"))))) for p in roads]
 
 
 def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Polygon]) -> BuildingSpec | None:
@@ -863,7 +893,9 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
         road = free.buffer(WALL_GAP, join_style="mitre")
         if cuts:  # the gap beside the cut itself is no wall to move, but the road goes on at its ends
             beyond = _opened(road.difference(hole.buffer(WALL_GAP, join_style="mitre")), 2 * WALL_GAP)
-            road = shapely.union_all([free.difference(hole), beyond])
+            # (Without strips of no width: where the carriageway is as wide as the cut, rounding leaves them along
+            # its edges, and they would take the house apart.)
+            road = shapely.union_all([_opened(free.difference(hole), STRIP), beyond])
         clipped = _clip_to_road(poly, road)
         if clipped is not poly and spec.gabled and clipped.minimum_rotated_rectangle.intersection(road).area > 0.05:
             spec = replace(spec, gabled=False)  # the pitched roof stands on that rectangle
@@ -873,8 +905,9 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
 
 def _lifted(spec: BuildingSpec, base: float, roads: list[Passage], surfaces: list[Polygon]) -> BuildingSpec:
     """A raised building high enough above the bus roads (`roads`: with their floor) under it. One
-    that is too low and only reaches onto a carriageway (`surfaces`) is moved back instead."""
-    need = max((p.floor + min(p.clearance, BRIDGE_CLEARANCE) for p in roads), default=-np.inf) - base
+    that is too low and only reaches onto a carriageway (`surfaces`) is moved back instead, also where
+    that is all there is (the corner of a junction)."""
+    need = max((p.floor + min(p.clearance, BRIDGE_CLEARANCE) for p in roads), default=base + BRIDGE_CLEARANCE) - base
     if need <= spec.min_height:
         return spec
     if not any(p.line.intersects(spec.footprint) for p in roads):
@@ -962,9 +995,10 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                     yield ("r", rid), rid, tags, part
 
     def footprints(cut_only: bool = False):
-        """(key, osm id, tags, x, z, polygon, owner, spec, base, passages through it) of every
-        building that is built; `cut_only`: only those a passage runs through."""
-        for key, oid, tags, poly in outlines():
+        """(key, osm id, tags, outline as mapped, x, z, polygon, owner, spec, base, passages through
+        it) of every building that is built; `cut_only`: only those a passage runs through."""
+        for key, oid, tags, mapped in outlines():
+            poly = mapped
             if not region_box.contains(poly.centroid):
                 continue
             through = [passages[i] for i in sorted(passage_tree.query(poly, predicate="intersects"))] \
@@ -981,9 +1015,10 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             if owner < 0 or spec is None:
                 continue
             roads = _joined([p for p in through if p.way_id in bus_ground])
-            through = [p for p in through if p.way_id not in bus_ground] + roads
             beside = [bus_surface[i] for i in sorted(surface_tree.query(poly, predicate="dwithin", distance=WALL_GAP))] \
                 if surface_tree is not None else []
+            roads = _as_wide_as_the_road(roads, beside)
+            through = [p for p in through if p.way_id not in bus_ground] + roads
             if (roads or beside) and not raised:
                 spec = _out_of_the_way(spec, roads, beside)
                 if spec is None:
@@ -1002,17 +1037,17 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
                         if building_opening(poly, p) is not None), default=0.0)
             if need > spec.height:  # a low building: the passage would end up too low for a bus
                 spec = replace(spec, height=need)
-            yield key, oid, tags, x, z, poly, owner, spec, base, through
+            yield key, oid, tags, mapped, x, z, poly, owner, spec, base, through
 
     # Passage zones first (a pass of their own): a neighbour the passage runs along needs its wall
     # split at the zone and kept blind there, whichever building comes first in the file.
     zones: list[tuple[tuple[str, int], PassageZone]] = []  # (building key, zone)
     if passages:
-        for key, _, _, _, _, poly, _, spec, base, through in footprints(cut_only=True):
+        for key, _, _, _, _, _, poly, _, spec, base, through in footprints(cut_only=True):
             zones += [(key, zone) for zone in passage_zones(poly, through, base + spec.height)]
     zone_tree = shapely.STRtree([zone.area for _, zone in zones]) if zones else None
 
-    for key, oid, tags, x, z, poly, owner, spec, base, through in footprints():
+    for key, oid, tags, mapped, x, z, poly, owner, spec, base, through in footprints():
         raised = spec.min_height > 0
         c = np.array([poly.centroid.x, poly.centroid.y])
         near = [zones[i][1] for i in sorted(zone_tree.query(poly, predicate="intersects"))
@@ -1027,7 +1062,7 @@ def _buildings(cfg: RegionConfig, surf: Surface, to_w, region_box, owners: _Owne
             roof.unmerge_vertices()
         wall_rgb, roof_rgb = colours(oid, spec.gabled)
         has_shop = not raised and (tags.get("building") in SHOP_BUILDING_TYPES or is_shop_poi(tags) or (
-            shop_tree is not None and len(shop_tree.query(poly, predicate="intersects")) > 0))
+            shop_tree is not None and len(shop_tree.query(mapped, predicate="intersects")) > 0))
         parts = []
         for part in ([walls] if roof is None else [walls, roof]):
             # Per-vertex colour (flat roofs: top faces in roof colour). Alpha 0 marks shop-front
@@ -2340,12 +2375,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     road_edge = NearestEdge(road_union) if road_union is not None and not road_union.is_empty else road_union
     bus_ways = frozenset(w for r in [*routes, *transit] for w in r.way_ids)
     bus_lines = {li for li, (nw, *_) in enumerate(profiles) if nw.way_id in bus_ways and not _structural(nw)}
-    bus_surface = [LineString(lines[li].pts).buffer(min(lines[li].prof.width / 2, MAX_HALF_WIDTH), cap_style="flat")
-                   for li in sorted(bus_lines)] + [j.polygon for j in layout.junctions
-                                                   if any(a.line in bus_lines for a in j.arms)]
     buildings, building_polys, n_shopfronts = _buildings(
         cfg, surf, to_w, region_box, owners, road_edge, bus_ways,
-        frozenset(profiles[li][0].way_id for li in bus_lines), bus_surface)
+        frozenset(profiles[li][0].way_id for li in bus_lines), _bus_surface(lines, layout, bus_lines))
 
     say("rail: overhead lines")
     rail.place_overhead(rail_plan, road_refs, building_polys, surf.sample)
