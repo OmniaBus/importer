@@ -94,6 +94,8 @@ ROOM_TOLERANCE = ROOF_SLACK + FLOOR_SLACK  # m the room (ceiling - floor) may va
 MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
+WIDEST_VAULT = 20.0  # m: a wider vault would hang low over its outer lanes: the tunnel system is a box ...
+WIDE_STRETCH = 50.0  # m ... if its tubes are that wide over this length (not only where a ramp branches off)
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
 MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
@@ -2080,6 +2082,13 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                                               portal_hole_in(spacing)))
             tp = densify_with(pts, floor, TUNNEL_STEP, TUBE_TOLERANCE)
             tubes.append(replace(tb, pts=tp[0], y=tp[1]))
+    # No vault spans several carriageways: it would be so flat that a bus beside the wall touches it.
+    wide: dict[int, float] = {}
+    for t in tubes:
+        if t.shape == ARCHED and t.width > WIDEST_VAULT:
+            wide[root(t.osm_id)] = wide.get(root(t.osm_id), 0.0) + float(arclength(t.pts)[-1])
+    tubes = [replace(t, shape=BOX) if t.shape == ARCHED and wide.get(root(t.osm_id), 0.0) > WIDE_STRETCH else t
+             for t in tubes]
     # A portal taken into a wider tube (a ramp starting beside a carriageway) whose opening no
     # hole covers yet: the wider tube's pieces are open there, so it gets its own.
     covered_by = [Polygon(h) for h in holes]

@@ -78,6 +78,7 @@ from .path_clip import clip_path, drivable_surface, overlap_area
 from .profile_solve import apply_planes, fade_along, junction_specs, planar_cap
 from .road_network import FLAT_MARGIN, GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve
 from .road_profile import KERB_HEIGHT, MARKING_WIDTH, SIDEWALK_WIDTH, RoadProfile, path_width, road_profile
+from .route_lanes import RoadEnds, in_lane, offsets_at
 from .roadside import Carriageways, LineIndex, keep_off_carriageways
 from .signals import place_signals
 from .signs import place_signs
@@ -104,7 +105,6 @@ TRANSIT_MARGIN = 0.02  # degrees around the region in which transit relations ar
 # at least one), in the frame of its z(z-FRAME_CELL_LEVELS) cell; see decision_plan.
 DECISION_MARGIN = 1000.0  # m
 PROFILE_SNAP = 0.5  # m, a route split point this close to a way's decided centre line takes its height
-STRAIGHT_ON = math.cos(math.radians(45.0))  # a route that bends less at a node stays on its road there
 RAIL_SNAP = 3.0  # m, the same for a track of a rail way (parallel tracks lie beside the OSM line)
 FRAME_CELL_LEVELS = 3  # z14 tiles -> z11 cells (8 x 8 tiles, ~13 km at Linz)
 MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
@@ -460,37 +460,6 @@ def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket, elev
         if elevated is not None and in_tube.get(nid, False):
             elevated.add(len(carriageway.parts))
         carriageway.parts.append(trimesh.Trimesh(v, f, process=False))
-
-
-def lane_offset(prof: RoadProfile | None) -> float:
-    """Centre of the rightmost lane, metres right of the OSM centre line.
-    One lane (one-way or narrow two-way road): the centre line itself."""
-    if prof is None or prof.lanes <= 1:
-        return 0.0
-    return prof.width / 2 - prof.width / prof.lanes / 2
-
-
-def route_lane_offsets(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int]) -> list[float]:
-    """`lane_offset` at every point of a route. Where the road goes straight on as a tunnel or bridge
-    with fewer lanes, the bus is in that one's lane at the node already: it ran into the end wall
-    of a two-lane tunnel behind a three-lane street. On the ground or on one structure (an exit, a
-    fork, a lane that ends) no wall stands there and the bus keeps the lane it comes from up to the
-    node. So it does between a two-way and a one-way road (their lines lie differently)."""
-    profs = [profile_by_way.get(wid) for wid in route.point_ways]
-    offsets = [lane_offset(p) for p in profs]
-    for chain in route.chains():
-        for i in range(chain.start + 1, chain.stop - 1):
-            a, b = profs[i], profs[i + 1]  # a point belongs to the way that leads to it
-            begins = route.point_ways[i + 1] in struct_ways and route.point_ways[i] not in struct_ways
-            if not begins or a is None or b is None:
-                continue
-            if a.oneway != b.oneway or lane_offset(b) >= offsets[i]:
-                continue
-            p = np.array(route.points[i - 1:i + 2], float)
-            d = np.diff(p, axis=0) * [math.cos(math.radians(p[1, 1])), 1.0]
-            if d[0] @ d[1] > STRAIGHT_ON * np.linalg.norm(d[0]) * np.linalg.norm(d[1]):
-                offsets[i] = lane_offset(b)
-    return offsets
 
 
 def _add_road(prof: RoadProfile, c: Centreline, pieces: list[Centreline], mark_gaps, edge_gaps,
@@ -1359,8 +1328,8 @@ def _route_travel(routes: list[Route], to_w, stop_w) -> dict[int, np.ndarray]:
 
 
 def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals: set[int], road_meta, stop_w,
-                    keys: list[str], routes: list[Route], carriageways: Carriageways, building_xz: np.ndarray
-                    ) -> tuple[list[objects.Placed], list[objects.Controller]]:
+                    keys: list[str], routes: list[Route], carriageways: Carriageways, bus_roads: Carriageways,
+                    building_xz: np.ndarray) -> tuple[list[objects.Placed], list[objects.Controller]]:
     """Traffic lights + controllers, signs, stops and street furniture (working frame, ADR 0014).
     `building_xz`: building centres (they tell a town sign from its end sign)."""
     osm = collect_furniture(cfg.pbf, to_w, region_box)
@@ -1372,7 +1341,7 @@ def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals:
     route_stops = {sid: (name, p[[0, 2]], travel.get(sid)) for sid, (name, p, o) in stop_w.items() if o >= 0}
     furniture = place_furniture(lines, osm, route_stops, lambda tags: pole_class(keys, tags), index)
     # Poles placed beside one road can land on another (junction corners, parallel carriageways).
-    placed = keep_off_carriageways(lights + signs + furniture, carriageways)
+    placed = keep_off_carriageways(lights + signs + furniture, carriageways, bus_roads=bus_roads)
     for o in placed:  # the pole of a tile.json stop belongs to that stop's tile (contract objects)
         sid = o.params.get("stop")
         if sid is not None:
@@ -1540,8 +1509,11 @@ def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre
     for m, i in enumerate(src):
         if i < len(point_ways) and point_ways[i] in struct_ways:
             q = pw[m]
-            sp = centre_profiles[point_ways[i]][0]
-            y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
+            line = centre_profiles[point_ways[i]][:1]
+            y = _profile_height(q[[0, 2]], [0], {0: line})  # a point put in lies between two samples
+            if y is None:
+                sp = line[0]
+                y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
             p[m] = apply(t.from_w, np.array([[q[0], y, q[2]]]))[0]
         elif i < len(point_ways) and point_ways[i] in rail_ways:
             y = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
@@ -2472,15 +2444,21 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if _structural(nw) else GROUND_BELOW_ROAD),
                                          PROFILE_SNAP)] for nw, _, pts, ys in profiles})
     struct_ways = {nw.way_id for nw, _, _, _ in profiles if _structural(nw)}
-    pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
+    pieces_of: dict[int, list[tuple[int, np.ndarray, list[float], int]]] = {}  # relation -> (tile, points w, lane offsets, seq)
     platforms: dict[str, list[tuple[int, tuple[float, float]]]] = {}  # name -> (key, (lat, lon))
     for key, name, at in sorted({(st.key, st.name, (st.lat, st.lon)) for r in transit for st in r.stops
                                  if st.role == "platform" and st.name}):
         platforms.setdefault(name, []).append((key, at))
+    ends = RoadEnds()
+    for nw, prof in drivable:
+        ends.add(nw.way_id, nw.nodes, nw.xz, prof)
+    in_lanes = [in_lane(r, profile_by_way, struct_ways, ends) for r in transit]
+    transit = [r for r, _ in in_lanes]
+    lane_offsets = {r.relation_id: offsets for r, offsets in in_lanes}
     for r in transit:
         seqs: dict[int, int] = {}
         placed = pieces_of.setdefault(r.relation_id, [])
-        offsets = route_lane_offsets(r, profile_by_way, struct_ways)
+        offsets = lane_offsets[r.relation_id]
         stops_at = route_pieces_mod.place_stops(r, platforms)
         for chain in r.chains():
             split = route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z)
@@ -2493,11 +2471,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                    surf, h_ref)
                 seq = seqs.get(o, 0)
                 seqs[o] = seq + 1
+                lane = offsets_at(piece.lonlat, src, r, offsets)
                 route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "seq": seq,
                                         "points": _r(np.round(pt, 3).tolist(), 3),
-                                        "lane_offsets": [round(offsets[i], 2) for i in src],
+                                        "lane_offsets": [round(v, 2) for v in lane],
                                         **({"stops": served} if served else {})})
-                placed.append((o, apply(tiles[o].to_w, pt), src, seq))
+                placed.append((o, apply(tiles[o].to_w, pt), lane, seq))
     lines_meta = []
     spawn = None
     for r in routes:
@@ -2522,14 +2501,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # Run (pieces that continue each other) of every point: the heading stays inside one run.
         run = np.concatenate([np.full(len(pw_k) - (0 if new else 1), r_)
                               for r_, ((_, pw_k, _, _), new) in zip(np.cumsum(joined), zip(placed, joined))])
-        allsrc = [s for (_, _, src, _), j in zip(placed, joined) for s in (src if j else src[1:])]
+        all_lanes = [v for (_, _, lane, _), j in zip(placed, joined) for v in (lane if j else lane[1:])]
         start = stop_w[owned_stops[0].key][1]
         i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
         d = _run_direction(allpts, run, i)
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
-        pos = allpts[i] + right * route_lane_offsets(r, profile_by_way, struct_ways)[allsrc[i]] + np.array([0, 0.3, 0])
+        pos = allpts[i] + right * all_lanes[i] + np.array([0, 0.3, 0])
         o = int(owners(pos[None])[0])
         if o >= 0 and (write is None or tiles[o].id in write):
             m = tiles[o].from_w
@@ -2545,7 +2524,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         region_keys(*((west + east) / 2, (south + north) / 2) if cell is None else cell.centre())
     building_xz = np.array([[c.x, c.y] for c in (p.centroid for p in building_polys)], float).reshape(-1, 2)
     placed, controllers = _placed_objects(cfg, to_w, region_box, lines, layout, signals, road_meta, stop_w, keys,
-                                          [*routes, *transit], carriageways, building_xz)
+                                          [*routes, *transit], carriageways,
+                                          Carriageways(lines, layout.junctions, bus_lines), building_xz)
     obj_pos, obj_owner, ctrl_pos, ctrl_owner = _ground_objects(placed, controllers, tiles, owners, h_ref)
     say(f"placed objects: {int((obj_owner >= 0).sum())} objects, {int((ctrl_owner >= 0).sum())} signal controllers")
 
