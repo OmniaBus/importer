@@ -195,8 +195,9 @@ lower; path 2.5 m, rail 4.5 m). Under less there is no tube at all, and the emba
 where the ground covers its roof; the ramp in front is an open cutting. At an underpass the road
 still goes down under the outer track, and the ground covers the full height only some metres in:
 there the tube begins at its portal (within `HOLE_OUTWARD`, 4 m) with a lower ceiling, as high as
-the ground allows but at least `MIN_ROOM` (a road tunnel that has its full 5.5 m further in: at least
-`UNDERPASS_ROOM`, 4 m, so that a lorry gets through; else the cutting stays), for at most `LOW_MOUTH` (15 m), and rises from there by
+the ground allows but at least `mouth_room` (a road tunnel with its full 5.5 m further in: `UNDERPASS_ROOM`, 4 m, so
+that a lorry gets through; a lower one: `MOUTH_LOWER`, 1.5 m, less than further in, never below `MIN_ROOM`; roads
+side by side take the strictest; else the cutting stays), for at most `LOW_MOUTH` (15 m), and rises from there by
 `MOUTH_RISE` (0.15 m) every 2 m. Carriageways that share a tube share the low mouth. A cutting there would
 stop at the track bed, which nothing digs through, and leave the embankment in the lane. Tube points follow the road
 profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
