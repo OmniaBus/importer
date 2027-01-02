@@ -1940,6 +1940,17 @@ def test_a_low_mouth_does_not_lower_the_tube_further_in(carries, floor, half, ce
     assert len(roof) == 1 and roof[0] == pytest.approx(ceiling, abs=0.01)
 
 
+def test_a_low_mouth_keeps_room_for_a_higher_carriageway_it_takes_in():
+    """The embankment ends over the mouth of the lower road; the one 1.9 m higher beside it is covered."""
+    def ground(x, z):
+        return np.where((np.asarray(x, float) < 9.0) & (np.asarray(z, float) < 4.0), -1.7, 3.0)
+    higher = _way(8, [3, 4], [[0, 8.5], [60, 8.5]], -4.6, half=3.5, bridge=False, tunnel="yes", layer=-1)
+    tubes, _, _ = st.build_tubes([_mouth_road(half=4.0), higher], ground)
+    roof = [float(np.interp(4.0, tb.pts[:, 0], tb.y)) + tb.height for tb in tubes
+            if tb.pts[:, 0].min() <= 4.0 <= tb.pts[:, 0].max()]
+    assert len(roof) == 1 and roof[0] >= -4.6 + st.MIN_ROOM[st.ROAD] - 1e-6
+
+
 def test_a_short_tunnel_may_have_a_low_mouth_at_both_ends():
     ground = _steps((5.0, -1.7), (19.0, 0.0), -1.5)
     tubes, holes, cuts = st.build_tubes([_mouth_road(length=24.0)], ground)
