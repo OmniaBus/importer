@@ -445,6 +445,22 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
     return np.minimum(lo + np.arange(n) * spacing, hi)
 
 
+def _tube_faces_apart(bucket: _MeshBucket, elevated: set[int], tubes: list[structures.Tube]) -> None:
+    """What reaches into a tube under thin ground becomes a part of its own among the `elevated` ones (not ground)."""
+    tubes = [t for t in tubes if t.cover < structures.FILL_COVER]
+    if not tubes:
+        return
+    for k, part in enumerate(list(bucket.parts)):
+        if k in elevated:
+            continue
+        v, f = np.asarray(part.vertices, float), np.asarray(part.faces, np.int64)
+        inside = structures.faces_in_thin_tubes(tubes, v, f)
+        if inside.any():
+            bucket.parts[k] = trimesh.Trimesh(v, f[~inside], process=False)
+            elevated.add(len(bucket.parts))
+            bucket.parts.append(trimesh.Trimesh(v, f[inside], process=False))
+
+
 def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket, elevated: set | None = None) -> None:
     """A plane disc where ways simply continue into each other (closes the wedge gaps). Not on
     bridges; where all the ways are in a tube (tunnel, covered road) the disc is not ground: its
@@ -1779,12 +1795,23 @@ def _structural(nw: NetWay) -> bool:
     return nw.bridge or nw.tunnel or nw.covered
 
 
-def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarray, tags: dict) -> structures.StructureWay:
+def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarray, tags: dict,
+                    bus: bool = False) -> structures.StructureWay:
     """A drivable bridge/tunnel way with the network's profile, for the structures module."""
     return structures.StructureWay(nw.way_id, structures.ROAD, list(nw.nodes), np.asarray(pts, float), np.asarray(ys, float),
                            nw.half_width, nw.layer, tags, nw.bridge,
                            "covered" if nw.covered else "tunnel" if nw.tunnel else None,
-                           (prof.sidewalk_left, prof.sidewalk_right))
+                           (prof.sidewalk_left, prof.sidewalk_right), spans=bus)
+
+
+def _crossings(profiles, ground_paths, rail_plan: rail.RailPlan, decks: list[structures.Deck]) -> list[structures.Crossing]:
+    """The roads, tracks (their formation) and paths at the ground and the bridges, for the short tunnels they cross."""
+    return [structures.Crossing(np.asarray(pts, float), np.asarray(ys, float), nw.half_width, f"road {nw.way_id}")
+            for nw, _, pts, ys in profiles if not _structural(nw)] + \
+        [structures.Crossing(p, y, half, structures.TRACK) for p, y, half in rail_plan.carve_lines() if len(p) > 1] + \
+        [structures.Crossing(np.asarray(xz, float), None, pw / 2, "path") for xz, pw in ground_paths] + \
+        [structures.Crossing(d.pts, d.y - np.maximum(d.carve_below(), d.depth), float(max(d.w_left.max(), d.w_right.max())),
+                             structures.BRIDGE) for d in decks]
 
 
 def _deck_in(t: _Tile, d: structures.Deck):
@@ -2219,16 +2246,10 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
                           end_level, daylight,
                           {n for w in extras.rails if not (w.bridge or w.tunnel) for n in (w.nodes[0], w.nodes[-1])})
-    struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
+    struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id], nw.way_id in bus_ways)
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,
                                    _road_surfaces(lines, layout))
-    spacing = max((t.spacing for t in tiles), default=1.6)
-    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing)
-    holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
-                                                 if not _structural(nw)], spacing)
-    say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
-        f"{len(holes)} portal holes")
     stacked = structures.stacking_conflicts(decks)
     if stacked:
         say(f"warning: {len(stacked)} crossing decks leave less than the clear height under them (grade limits): " +
@@ -2284,6 +2305,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                   _bucket_arrays(carriageway), ground_paths, structures.structure_profiles(other),
                                   structures.deck_surface(decks))
     rail_lines = rail_plan.carve_lines()
+    # The tubes after the tracks: a short tunnel passes under those, too, and never through them.
+    spacing = max((t.spacing for t in tiles), default=1.6)
+    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing,
+                                                    _crossings(profiles, ground_paths, rail_plan, decks), say)
+    holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
+                                                 if not _structural(nw)], spacing)
+    say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
+        f"{len(holes)} portal holes")
+    for name, bucket in (("roads", carriageway), ("sidewalks", sidewalks), ("kerbs", kerbs)):
+        _tube_faces_apart(bucket, elevated[name], tubes)
     # Footways near the tracks keep their ground (they are draped on it, not carved).
     rail_zone = rail_plan.footprint(margin=8.0)
     rail_keep = [(xz, pw / 2) for xz, pw in ground_paths
@@ -2303,8 +2334,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if tb.carries != structures.WATER:
             p = structures.densify(tb.pts, structures.DECK_STEP)
             fill_tubes.append((p, np.interp(structures.arclength(p), structures.arclength(tb.pts), tb.y),
-                               tb.width / 2, tb.height, tb.portal_start, tb.portal_end))
-    fill_lines = [(p, y, half + structures.TUBE_SHELL + 4.0) for p, y, half, *_ in fill_tubes]
+                               tb.width / 2, tb.height, tb.portal_start, tb.portal_end, tb.cover))
+    fill_lines = [(p, y, half + structures.TUBE_SHELL + 4.0 + structures.SPAN_REACH) for p, y, half, *_ in fill_tubes]
     fill_box = _lines_bbox(fill_lines)
     deck_lines = [(d.pts, d.y, float(max(d.w_left.max(), d.w_right.max()))) for d in decks]
     deck_box = _lines_bbox(deck_lines)
@@ -2379,14 +2410,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # floor, the cover fill over tubes, then ground poking into a bridge deck cut below its
         # underside.
         protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail (with slopes)
-        _carve_cuttings(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), protect,
+        open_cuttings = moved([cuttings[k] for k in near(cutting_box)])
+        _carve_cuttings(t.terrain, open_cuttings, protect,
                         moved([carve_lines[k] for k in near(carve_box)] + [rail_lines[k] for k in near(rail_box)]),
                         water_bed)
         # The cover fill: the ground over a tube buries its roof (no terrain inside it).
         near_tubes = near(fill_box)
+        lanes = _near_lines(t.terrain, open_cuttings, t.terrain.spacing)  # no fill beside a tube on them
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
                                     for k, (q, y, _) in zip(near_tubes, moved([fill_lines[k] for k in near_tubes]))],
-                        protect, water_bed)
+                        protect, water_bed, lanes)
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()

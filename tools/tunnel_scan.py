@@ -239,8 +239,8 @@ def cmd_scan(a) -> int:
             super().__init__(work, *args, **kw)
             seen["frame"] = work
 
-    def build_tubes(ways, ground, spacing=1.6):
-        res = orig_tubes(ways, ground, spacing)
+    def build_tubes(ways, ground, spacing=1.6, *more):
+        res = orig_tubes(ways, ground, spacing, *more)
         seen["result"] = scan_tubes(ways, res[0], ground, seen["frame"])
         seen["holes"] = len(res[1])
         seen["cuttings"] = len(res[2])
@@ -248,7 +248,7 @@ def cmd_scan(a) -> int:
             import pickle
             tunnels = [w for w in ways if w.tunnel]
             with open(a.dump, "wb") as f:
-                pickle.dump(dict(cell=a.cell, tile=tile, frame=seen["frame"], spacing=spacing, ways=tunnels,
+                pickle.dump(dict(cell=a.cell, tile=tile, frame=seen["frame"], spacing=spacing, ways=tunnels, over=more[0] if more else (),
                                  chunks=_ground_chunks(tunnels, ground)), f)
         raise _Done
 
@@ -278,7 +278,7 @@ def cmd_replay(a) -> int:
         d = pickle.load(f)
     ground = ChunkGround(d["chunks"])
     t0 = time.time()
-    tubes, holes, cuttings = structures.build_tubes(d["ways"], ground, d["spacing"])
+    tubes, holes, cuttings = structures.build_tubes(d["ways"], ground, d["spacing"], d.get("over", ()), print)
     result = scan_tubes(d["ways"], tubes, ground, d["frame"])
     z, x, y = (int(v) for v in d["cell"].split("/"))
     _write(a, TileId(z, x, y), d["tile"], d["frame"], result, len(holes), len(cuttings), t0)
