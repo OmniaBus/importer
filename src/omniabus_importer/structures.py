@@ -2182,8 +2182,12 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             g = np.maximum(g, floor + tb.height + tb.cover)  # the cover fill buries the roof
             for k, inward, portal in ((0, 1, tb.portal_start), (len(pts) - 1, -1, tb.portal_end)):
                 if portal:
-                    holes.append(_portal_hole(pts, s, floor, g, k, inward, half + HOLE_MARGIN, tb.height, HOLE_OUTWARD,
-                                              portal_hole_in(spacing)))
+                    # (beside a tube under thin ground the hole ends within its walls: no gap next to the bare roof)
+                    thin = tb.cover < FILL_COVER
+                    holes.append(_portal_hole(pts, s, floor, g, k, inward,
+                                              half + (TUBE_SHELL - 0.05 if thin else HOLE_MARGIN), tb.height,
+                                              HOLE_OUTWARD, portal_hole_in(spacing),
+                                              tb.cover if thin else PORTAL_COVER))
             tp = densify_with(pts, floor, TUNNEL_STEP, TUBE_TOLERANCE)
             tubes.append(replace(tb, pts=tp[0], y=tp[1]))
     # No vault spans several carriageways: it would be so flat that a bus beside the wall touches it.
@@ -2282,11 +2286,12 @@ def portal_hole_in(spacing: float) -> float:
     return max(PORTAL_HOLE_IN, 2.5 * spacing + 1.0)
 
 
-def _portal_hole(p, s, floor, g, k, inward, half, height, outward, hole_in=PORTAL_HOLE_IN) -> np.ndarray:
+def _portal_hole(p, s, floor, g, k, inward, half, height, outward, hole_in=PORTAL_HOLE_IN,
+                 cover=PORTAL_COVER) -> np.ndarray:
     """Terrain hole at the portal at index k: from `outward` metres outside the portal to where
-    the ground is PORTAL_COVER above the crown (at least a few metres), across the tube + margin."""
+    the ground is `cover` above the crown (at least a few metres), across the tube + margin."""
     s0 = s[k]
-    crown = floor + height + PORTAL_COVER
+    crown = floor + height + cover - 1e-6
     deep = s0 + inward * hole_in
     idx = range(k, len(s)) if inward > 0 else range(k, -1, -1)
     for i in idx:
