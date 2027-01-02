@@ -95,6 +95,7 @@ MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds 
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
+MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
 COVERED_MIN_LENGTH = 50.0  # m: shorter covered=yes systems without tunnel:name / tunnel=covered get no box
 PATH_HIGHWAYS = ("footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor", "platform",
@@ -1811,17 +1812,17 @@ def _merge_overlaps(bores: list[_Bore]) -> None:
 
 
 def _mouth_ceiling(room: np.ndarray, height: float, a: int, b: int) -> np.ndarray:
-    """Clear height at every station of a tube with a low mouth before station `a` and / or behind
-    station `b` (between them the ground covers the full `height`): one ceiling along each mouth,
-    what the ground covers all along it, up to the first covered station; from there it rises by
-    ROOF_SLACK per station (a bigger step would lower the floor beside the road)."""
+    """Highest clear height at every station of a tube with a low mouth before station `a` and / or
+    behind station `b` (between them the ground covers the full `height`): one ceiling along each
+    mouth, what the ground covers all along it, up to the first covered station. From there it
+    rises by MOUTH_RISE per station up to `height`; no limit further in (inf)."""
     i = np.arange(len(room))
-    out = np.full(len(room), float(height))
+    out = np.full(len(room), np.inf)
     if a > 0:
-        out = np.minimum(out, float(room[:a].min()) + ROOF_SLACK * np.maximum(i - a, 0))
+        out = np.minimum(out, float(room[:a].min()) + MOUTH_RISE * np.maximum(i - a, 0))
     if b < len(room) - 1:
-        out = np.minimum(out, float(room[b + 1:].min()) + ROOF_SLACK * np.maximum(b - i, 0))
-    return out
+        out = np.minimum(out, float(room[b + 1:].min()) + MOUTH_RISE * np.maximum(b - i, 0))
+    return np.where(out < height, out, np.inf)
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
