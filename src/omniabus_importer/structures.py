@@ -2562,13 +2562,36 @@ def _raw_chains(ways: list[RawWay]) -> list[list[tuple[RawWay, bool]]]:
     return [[(back[id(p)], r) for p, r in ch] for ch in _chains(proxy)]
 
 
-def rail_bridges(rails: list[RawWay]) -> list[tuple[np.ndarray, float, int]]:
-    """(points, half width, layer) of every railway bridge from abutment to abutment (bridge ways
-    end to end as one: an inner end lies over the opening, not on the embankment)."""
+def rail_bridges(rails: list[RawWay]) -> list[tuple[np.ndarray, float, int, np.ndarray]]:
+    """(points, half width, layer, abutments (n, 2)) of every railway bridge, bridge ways end to end
+    as one. The abutments are those of all bridges joined to it (at switches): an end where another
+    bridge way goes on lies over the opening, not on the embankment."""
+    bridges = [w for w in rails if w.bridge]
+    touch: dict[int, int] = {}
+    for w in bridges:
+        for n in set(w.nodes):
+            touch[n] = touch.get(n, 0) + 1
+    group = {n: n for n in touch}
+
+    def root(n):
+        while group[n] != n:
+            group[n] = group[group[n]]
+            n = group[n]
+        return n
+    free: dict[int, np.ndarray] = {}
+    for w in bridges:
+        for n in w.nodes[1:]:
+            group[root(n)] = root(w.nodes[0])
+        free.update({w.nodes[e]: w.xz[e] for e in (0, -1) if touch[w.nodes[e]] == 1})
+    abutments: dict[int, list[np.ndarray]] = {}
+    for n in sorted(free):
+        abutments.setdefault(root(n), []).append(free[n])
     out = []
-    for ch in _raw_chains([w for w in rails if w.bridge]):
-        pts = [w.xz[::-1] if rev else w.xz for w, rev in ch]
-        out.append((np.vstack([pts[0], *(p[1:] for p in pts[1:])]), max(w.half for w, _ in ch), max(w.layer for w, _ in ch)))
+    for ch in _raw_chains(bridges):
+        parts = [w.xz[::-1] if rev else w.xz for w, rev in ch]
+        pts = np.vstack([parts[0], *(p[1:] for p in parts[1:])])
+        ends = abutments.get(root(ch[0][0].nodes[0]), [pts[0], pts[-1]])
+        out.append((pts, max(w.half for w, _ in ch), max(w.layer for w, _ in ch), np.array(ends, float)))
     return out
 
 

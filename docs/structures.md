@@ -58,9 +58,9 @@ truss, suspension and cable-stayed bridges).
   two such bridges crossing each other's lower part (a scissor) are only cleared in one order.
 - **Roads under a railway bridge**: some terrain models carry the embankment through under a
   railway bridge. Where the terrain at the crossing is less than 3 m below the tracks
-  (`BURIED_ROOM`; track level: straight between the terrain at the abutments, bridge ways end to
-  end as one), it does not count as the road's ground around that crossing, under the bridge and
-  6 m beside the track bed (`BURIED_MARGIN`): the road runs through smoothly instead of climbing
+  (`BURIED_ROOM`; track level: between the terrain at the abutments of all bridge ways joined
+  to each other, the nearer the more), it does not count as the road's ground around that crossing, under the bridge and
+  12 m beside the track bed (`BURIED_MARGIN`): the road runs through smoothly instead of climbing
   to the tracks. A road with no other terrain at all keeps what it has.
 - **Merging decks** (a ramp joining or leaving a deck at a node, the two leaving it within
   30° of each other): the solve holds the lower-class deck level with the other where their

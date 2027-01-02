@@ -191,21 +191,48 @@ def test_a_steep_road_stays_layer_0_ground_all_the_way(town, tmp_path):
     assert len(view.triangles("roads_elevated_")) == 0
 
 
-def _underpass(road_layer=0, bridge=True):
+def _track(xz):
+    xz = np.array(xz, float)
+    return xz, 2.0, 1, xz[[0, -1]]
+
+
+def _underpass(road_layer=0, bridge=True, others=()):
     """A road (z = 0) under ten tracks on an embankment 6 m high that the terrain model shows as solid
     (a narrow one is taken for a wall and smoothed away)."""
     x = np.arange(-120.0, 121.0, 2.0)
     h = np.interp(np.abs(x), [25.0, 31.0], [6.0, 0.0])
     t = Terrain(np.tile(h, (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
     road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, layer=road_layer, rank=6)
-    tracks = [(np.array([[x0, -12.0], [x0, 12.0]]), 2.0, 1) for x0 in np.arange(-22.5, 23.0, 5.0)]
-    return RoadNetwork([road], t, 0.1, rail_bridges=tracks if bridge else []).profile(road)[1]
+    tracks = [_track([[x0, -12.0], [x0, 12.0]]) for x0 in np.arange(-22.5, 23.0, 5.0)]
+    return RoadNetwork([road, *others], t, 0.1, rail_bridges=tracks if bridge else []).profile(road)[1]
 
 
 def test_a_road_runs_through_under_a_railway_bridge_the_terrain_model_shows_as_solid():
     # Friedhofstraße and Dinghoferstraße at Linz Hbf: the road climbed the embankment to the tracks.
     assert _underpass(bridge=False).max() > 4.0, "without the bridge it follows the terrain"
     assert np.abs(_underpass() - 0.1).max() < 0.3, "level through the underpass"
+
+
+def test_it_stays_level_when_a_road_bridge_makes_the_network_solve_twice():
+    g = [NetWay(2, [5, 6], np.array([[-110.0, 60.0], [-90.0, 60.0]]), 4.0, False, rank=6),
+         NetWay(3, [6, 7], np.array([[-90.0, 60.0], [-70.0, 60.0]]), 4.0, True, layer=1, rank=6),
+         NetWay(4, [7, 8], np.array([[-70.0, 60.0], [-50.0, 60.0]]), 4.0, False, rank=6)]
+    assert np.abs(_underpass(others=g) - 0.1).max() < 0.3
+
+
+def test_a_single_track_on_a_gentle_slope_leaves_no_hump():
+    x = np.arange(-120.0, 121.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [3.0, 12.0], [6.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
+    net = RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, -12.0], [0.0, 12.0]])])
+    assert np.abs(net.profile(road)[1] - 0.1).max() < 0.1
+
+
+def test_a_level_crossing_at_the_end_of_a_railway_bridge_is_not_buried():
+    x = np.arange(-120.0, 121.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [5.0, 60.0], [2.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
+    assert not RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, 0.0], [0.0, 24.0]])]).buried
 
 
 def test_a_road_on_the_level_of_the_railway_bridge_keeps_its_terrain():
@@ -218,7 +245,7 @@ def test_an_open_underpass_keeps_its_terrain():
     t = Terrain(np.tile(np.interp(np.abs(x), [10.0, 50.0], [-3.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
     t.h[:50], t.h[71:] = 2.0, 2.0  # the embankment beside the road, where the bridge ends stand
     road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
-    net = RoadNetwork([road], t, 0.1, rail_bridges=[(np.array([[0.0, -24.0], [0.0, 24.0]]), 2.0, 1)])
+    net = RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, -24.0], [0.0, 24.0]])])
     assert not net.buried and net.profile(road)[1].min() < -2.5
 
 
@@ -234,13 +261,13 @@ def test_a_road_beside_a_viaduct_keeps_its_terrain_away_from_the_solid_crossing(
     h = np.where(np.abs(z) < 30, np.interp(np.abs(x), [25.0, 31.0], [6.0, 0.0]), 0.0)
     h -= 4.0 * np.clip(np.minimum(z - 60.0, 150.0 - z) / 20.0, 0.0, 1.0)
     road = NetWay(1, [1, 2, 3, 4], np.array([[-150.0, 0.0], [9.0, 0.0], [9.0, 20.0], [9.0, 155.0]]), 4.0, False, rank=6)
-    tracks = [(np.array([[x0, -150.0], [x0, 150.0]]), 2.0, 1) for x0 in np.arange(-22.5, 23.0, 5.0)]
+    tracks = [_track([[x0, -150.0], [x0, 150.0]]) for x0 in np.arange(-22.5, 23.0, 5.0)]
     t = _viaduct_terrain(h)
     t.h[0], t.h[-1] = 6.0, 6.0  # the abutments
     t.h[:6], t.h[-6:] = 6.0, 6.0
     net = RoadNetwork([road], t, 0.1, rail_bridges=tracks)
     buried = np.array([p for s, p in zip(road.sid, road.sxz) if s in net.buried])
-    assert len(buried) and buried[:, 1].max() < 20.0, "only around the crossing"
+    assert len(buried) and buried[:, 1].max() < 30.0, "only around the crossing"
     xz, ys = net.profile(road)
     assert ys[np.argmin(np.hypot(xz[:, 0] - 9, xz[:, 1] - 105))] < -3.0, "down in the hollow"
 
@@ -250,7 +277,7 @@ def test_a_road_buried_from_end_to_end_keeps_its_terrain():
     t = _viaduct_terrain(np.tile(np.where(np.abs(g) < 30, 6.0, 50.0), (len(g), 1)))
     short = NetWay(1, [1, 2], np.array([[-6.0, 0.0], [6.0, 0.0]]), 2.0, False, rank=1)
     other = NetWay(2, [3, 4], np.array([[-150.0, 100.0], [-60.0, 100.0]]), 4.0, False, rank=6)
-    net = RoadNetwork([short, other], t, 0.1, rail_bridges=[(np.array([[0.0, -12.0], [0.0, 12.0]]), 2.0, 1)])
+    net = RoadNetwork([short, other], t, 0.1, rail_bridges=[_track([[0.0, -12.0], [0.0, 12.0]])])
     assert set(short.sid) <= net.buried
     assert np.abs(net.profile(short)[1] - 6.1).max() < 0.5, "not the height of some other road"
 
@@ -262,5 +289,12 @@ def test_a_railway_bridge_of_several_ways_counts_from_abutment_to_abutment():
     got = st.rail_bridges([rail(1, [1, 2], [[0, -24], [0, 0]]), rail(2, [3, 2], [[0, 24], [0, 0]]),
                            rail(3, [3, 4], [[0, 24], [0, 90]], bridge=False)])
     assert len(got) == 1
-    pts, half, layer = got[0]
+    pts, half, layer, ends = got[0]
     assert sorted(pts[[0, -1], 1]) == [-24, 24] and len(pts) == 3 and (half, layer) == (2.0, 1)
+    assert sorted(ends[:, 1]) == [-24, 24]
+    # A switch on the bridge: three ways meet at (0, 0), none of them ends on the embankment there.
+    got = st.rail_bridges([rail(1, [1, 2], [[0, -24], [0, 0]]), rail(2, [2, 3], [[0, 0], [0, 24]]),
+                           rail(3, [2, 4], [[0, 0], [5, 24]])])
+    assert len(got) == 3
+    for b in got:
+        assert sorted(map(tuple, b[3])) == [(0, -24), (0, 24), (5, 24)]
