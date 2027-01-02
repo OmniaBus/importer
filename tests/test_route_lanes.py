@@ -3,7 +3,7 @@ import pytest
 
 from omniabus_importer.osm_routes import Route
 from omniabus_importer.road_profile import road_profile
-from omniabus_importer.route_lanes import TAPER, RoadEnds, in_lane, lane_offset, offsets_at
+from omniabus_importer.route_lanes import CORNER, TAPER, RoadEnds, in_lane, lane_offset, offsets_at
 
 M = np.degrees(1 / 6_371_000)  # latitude per metre
 ONE_WAY = {"highway": "secondary", "oneway": "yes"}
@@ -85,7 +85,14 @@ def test_an_exit_keeps_the_lane_up_to_the_node():
     w = _off(motorway)
     kept = [(0.0, w), (100.0, w), (200.0, 0.0)]
     assert _lanes([motorway, link], others=[(11, -5, 50, motorway)]) == kept
-    assert _lanes([motorway, link], others=[(11, -5, 50, motorway)], struct=(1, 2)) == kept  # on a bridge
+
+
+def test_an_exit_on_a_bridge_has_its_lane_at_the_node():
+    """Talübergang Auhof, 17 routes: the parapet of the slip road's deck follows its line from the node on."""
+    motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
+    got = _lanes([motorway, link], others=[(11, -5, 50, motorway)], struct=(1, 2))
+    w = _off(motorway)
+    assert got == [(0.0, w), (round(100 - w * TAPER, 1), w), (100.0, 0.0), (200.0, 0.0)]
 
 
 def test_a_side_road_or_a_driveway_is_no_exit():
@@ -105,15 +112,30 @@ def test_a_narrower_tunnel_has_its_lane_at_the_mouth_whatever_goes_on_beside_it(
     wide, narrow = {"highway": "tertiary", "lanes": "3"}, {"highway": "tertiary", "lanes": "2"}
     beside = [(11, 10, 50, wide)]
     assert _lanes([wide, narrow], struct=(2,), others=beside)[-2] == (100.0, _off(narrow))
-    assert _lanes([wide, narrow], struct=(1, 2), others=beside)[-2] == (100.0, _off(wide))  # inside: an exit
+    assert _lanes([wide, narrow], struct=(1, 2), others=beside)[-2] == (100.0, _off(narrow))  # a fork inside
+    assert _lanes([wide, narrow], struct=(1,), others=beside)[-2] == (100.0, _off(wide))  # an exit behind it
 
 
-@pytest.mark.parametrize("bend", [60, 90])
-def test_a_turn_keeps_the_lane_the_bus_comes_from(bend):
+@pytest.mark.parametrize("bend", [-90, -60, 60, 90])
+def test_a_turn_keeps_the_lane_up_to_the_node_and_is_in_the_new_one_soon(bend):
+    """Wiener Straße / Hamerlingstraße, 11 routes: from five lanes round the corner into two. The bus came
+    over to its lane only at the next point, 22 m on, and hit the traffic light beside the road."""
     wide, narrow = {"highway": "tertiary", "lanes": "4"}, {"highway": "tertiary", "lanes": "2"}
     a = np.radians(bend)
     pts = [(14.3, 48.25), (14.3, 48.251), (14.3 + .001 * np.sin(a) / np.cos(np.radians(48.25)), 48.251 + .001 * np.cos(a))]
-    assert [o for _, o in _lanes([wide, narrow], points=pts)] == [_off(wide), _off(wide), _off(narrow)]
+    assert [o for _, o in _lanes([wide, narrow], points=pts)] == [_off(wide), _off(wide), _off(narrow), _off(narrow)]
+    wider = _lanes([narrow, wide], points=pts)
+    assert [o for _, o in wider] == [_off(narrow), _off(narrow), _off(wide)]
+
+
+def test_the_point_behind_a_turn():
+    wide, narrow = {"highway": "tertiary", "lanes": "4"}, {"highway": "tertiary", "lanes": "2"}
+    east = lambda m: 14.3 + m * M / np.cos(np.radians(48.251))  # noqa: E731
+    profs = {1: road_profile(wide), 2: road_profile(narrow)}
+    out, _ = in_lane(_route([wide, narrow], points=[(14.3, 48.25), (14.3, 48.251), (east(80), 48.251)]), profs, set(), RoadEnds())
+    assert out.points[2] == pytest.approx((east(CORNER), 48.251)) and out.point_ways[2] == 2 and out.point_nodes[2] == 0
+    short, _ = in_lane(_route([wide, narrow], points=[(14.3, 48.25), (14.3, 48.251), (east(8.5), 48.251)]), profs, set(), RoadEnds())
+    assert len(short.points) == 3  # the next point is as near
 
 
 def test_the_change_of_lane_does_not_reach_back_around_a_corner():

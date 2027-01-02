@@ -16,6 +16,7 @@ from .road_profile import RoadProfile
 
 STRAIGHT_ON = math.cos(math.radians(45.0))  # a route that bends less at a node stays on its road there
 TAPER = 10.0  # m along the road per metre a bus moves sideways out of a lane that ends
+CORNER = 8.0  # m behind a turn into a narrower road where the bus is in its lane there
 MIN_PIECE = 1.0  # m: no point is put in closer to a node than this
 
 
@@ -64,9 +65,12 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
     Where the road goes straight on with a smaller offset, its outer lane ends: kerb, wall, house or
     parapet stand in its line. The bus has the smaller offset at that node already and moves over
     before it, `TAPER` metres per metre. Not at an exit or fork, where another road goes on beside it
-    (the lane leads there), unless a tunnel or bridge begins: then walls stand in the way whatever lies
-    beside. Not between a two-way and a one-way road either: their lines lie differently in the
-    carriageway."""
+    (the lane leads there), unless the way ahead is a tunnel or bridge: its walls and parapets follow its
+    own line from the node on, whatever lies beside. Not between a two-way and a one-way road either:
+    their lines lie differently in the carriageway.
+
+    Where the route turns into a road with a smaller offset the bus keeps its lane up to the node, and
+    has the smaller offset `CORNER` behind it, not only at the next point of the line."""
     pts, ways, nodes = [list(route.points), list(route.point_ways), list(route.point_nodes)]
     nodes += [0] * (len(pts) - len(nodes))
     offsets = [lane_offset(profile_by_way.get(w)) for w in ways]
@@ -87,10 +91,14 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
             return False
         if not straight(i):
             return False
-        if ways[i + 1] in struct_ways and ways[i] not in struct_ways:
+        if ways[i + 1] in struct_ways:
             return True
         d = step(i)
         return not ends.goes_on(nodes[i], d / np.hypot(*d), {ways[i], ways[i + 1]})
+
+    def turns_into_narrower(i: int) -> bool:
+        b = profile_by_way.get(ways[i + 1])
+        return ways[i] != ways[i + 1] and b is not None and lane_offset(b) < offsets[i] and not straight(i)
 
     for chain in reversed(route.chains()):
         i = chain.stop - 2
@@ -98,8 +106,20 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
             if lane_ends(i):
                 i += _move_over(chain.start, i, lane_offset(profile_by_way[ways[i + 1]]), pts, ways, nodes, offsets, breaks,
                                 step, straight)
+            elif turns_into_narrower(i) and (d := float(np.hypot(*step(i + 1)))) > CORNER + MIN_PIECE:
+                _put_in(i + 1, CORNER / d, offsets[i + 1], pts, ways, nodes, offsets, breaks)
             i -= 1
     return replace(route, points=pts, point_ways=ways, point_nodes=nodes, breaks=breaks), offsets
+
+
+def _put_in(k: int, f: float, offset: float, pts, ways, nodes, offsets, breaks) -> None:
+    """A new point before point k, at the fraction `f` of the segment that leads there."""
+    pts.insert(k, tuple(b + (a - b) * f for a, b in zip(pts[k], pts[k - 1])))
+    offsets.insert(k, offset)
+    ways.insert(k, ways[k])
+    nodes.insert(k, 0)
+    for b in range(bisect_left(breaks, k), len(breaks)):
+        breaks[b] += 1
 
 
 def _move_over(start: int, i: int, to: float, pts, ways, nodes, offsets, breaks, step, straight) -> int:
@@ -112,12 +132,7 @@ def _move_over(start: int, i: int, to: float, pts, ways, nodes, offsets, breaks,
         if s + d > reach:  # the change begins on this segment
             if reach - s > MIN_PIECE and s + d - reach > MIN_PIECE:
                 f = (reach - s) / d
-                pts.insert(k, tuple(b + (a - b) * f for a, b in zip(pts[k - 1], pts[k])))
-                offsets.insert(k, was + (offsets[k - 1] - was) * f)
-                ways.insert(k, ways[k])
-                nodes.insert(k, 0)
-                for b in range(bisect_left(breaks, k), len(breaks)):
-                    breaks[b] += 1
+                _put_in(k, 1.0 - f, was + (offsets[k - 1] - was) * f, pts, ways, nodes, offsets, breaks)
                 return 1
             return 0
         s, k = s + d, k - 1
