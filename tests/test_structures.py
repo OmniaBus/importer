@@ -2064,11 +2064,12 @@ def test_a_short_tunnel_of_a_bus_route_spans_what_crosses_its_cutting(over, star
 
 
 def test_what_crosses_behind_a_road_too_low_to_pass_under_changes_nothing():
-    """The path at x 4 lies beyond the road at x 9 the roof would cut: no tube under either."""
+    """A bus is stuck at the road at x 9 the roof would cut: no tube under the paths beyond it and at the other end either."""
     w, ground = _short_tunnel()
     said = []
-    tubes, _, _ = st.build_tubes([w], ground, over=[_over(9.0, 3.0), _over(4.0, None, 1.0)], say=said.append)
-    assert _reach(tubes)[0] >= 9.0
+    tubes, _, _ = st.build_tubes([w], ground, over=[_over(9.0, 3.0), _over(4.0, None, 1.0), _over(32.0, None, 1.0)], say=said.append)
+    assert _reach(tubes) == _reach(st.build_tubes([w], ground)[0])
+    assert [t.cover for t in tubes] == [st.FILL_COVER] * len(tubes)
     assert any("stays open under road 9" in m for m in said)
 
 

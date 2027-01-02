@@ -1947,9 +1947,9 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
 def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool], over: Sequence[Crossing],
           say: Callable[[str], None], spacing: float) -> tuple[int, int]:
     """First and last station of the tube of the chain `c` (covered from `i0` to `i1`) taken on under everything
-    that crosses it in front of that, with the lowest clear height a bus fits through (MIN_ROOM). Never under a
-    road or track its roof would cut: it ends before that. A path goes over the roof with the ground. `room` (clear height the ground covers) is set to
-    what the tube has there."""
+    that crosses it in front of that, with the lowest clear height a bus fits through (MIN_ROOM). Where its roof
+    would cut a road or a track there, the tunnel stays as it is. A path goes over the roof with the ground. `room`
+    (clear height the ground covers) is set to what the tube has there."""
     p, s, floor = c["p"], c["s"], c["floor"]
     line = LineString(p)
     lane = line.buffer(c["width"] / 2 + TUBE_SHELL, cap_style="flat")
@@ -1976,21 +1976,18 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
             continue
         hits.append((ground, surface or ground, clear, o.what))
     least = min(MIN_ROOM[ROAD], c["height"])
+    low = [(clear, what) for _, surface, clear, what in hits
+           if clear < least and ((portals[0] and surface[0] < s[i0]) or (portals[1] and surface[1] > s[i1]))]
+    if low:  # the bus would not get through the rest of the cutting either
+        for clear, what in low:
+            say(f"warning: tunnel {c['osm_id']} stays open under {what}: {clear:.1f} m clear of {least:.1f} m")
+        return i0, i1
     ends = [float(s[i0]), float(s[i1])]
     for e, sign, outer in ((0, -1.0, 0.0), (1, 1.0, float(s[-1]))):
         if not portals[e]:
             continue
-        want, cut = ends[e], False
-        for ground, surface, clear, what in sorted(hits, key=lambda h: sign * h[0][e]):
-            if sign * (ground[e] - ends[e]) <= 0.0:
-                continue
-            if clear < least and sign * (surface[e] - ends[e]) > 0.0:
-                say(f"warning: tunnel {c['osm_id']} stays open under {what}: {clear:.1f} m clear of {least:.1f} m")
-                cut = True
-                want = sign * min(sign * want, sign * surface[1 - e])
-                break
-            want = sign * max(sign * want, sign * ground[e])
-        if want != ends[e] and not cut and abs(outer - want) < HOLE_OUTWARD:  # no cutting of a few metres before the portal
+        want = sign * max([sign * ends[e]] + [sign * ground[e] for ground, *_ in hits])
+        if want != ends[e] and abs(outer - want) < HOLE_OUTWARD:  # no cutting of a few metres before the portal
             want = outer
         ends[e] = want
     a = min(max(int(np.searchsorted(s, ends[0] + 1e-6, "right")) - 1, 0), i0)
