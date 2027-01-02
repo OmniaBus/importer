@@ -116,7 +116,9 @@ the roadside, plus the kerb (0.12 m) on an attached sidewalk.
   object keeps its centre 0.5 m outside all road surfaces, and shelters, benches, bins and bicycle
   stands their whole outline 0.3 m. An object that is too close moves to the nearest free spot,
   keeping its heading. Without one (a shelter etc.: within 12 m) it is dropped; the pole of a route
-  stop always stays, on the nearest free spot there is.
+  stop always stays, on the nearest free spot there is. A bollard stays where it is mapped, also on a
+  road, but not on a road of a bus route: there it moves out like the rest. If that is more than 1.5 m, it
+  is left out where it stands on the road (a bus gate), and stays where it stands beside it (a narrow island).
 
 ## Region keys
 
