@@ -39,7 +39,7 @@ import scipy.sparse as sp
 import shapely
 from scipy.sparse.linalg import spsolve
 from shapely.geometry import LineString, Polygon
-from shapely.ops import nearest_points
+from shapely.ops import nearest_points, substring
 
 PART_VERSION = 1
 ENCODING = "omniabus-structures-v1"
@@ -1958,11 +1958,12 @@ class _Over:
 
 
 def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool], over: _Over, spacing: float,
-          ) -> tuple[int, int, np.ndarray, list[str]]:
+          ) -> tuple[int, int, np.ndarray, float, list[str]]:
     """First and last station of the tube of the chain `c` (covered from `i0` to `i1`) taken on under everything
     that crosses it in front of that, with the lowest clear height a bus fits through (MIN_ROOM); the clear height
-    the tube may have at each station (`room`: what the ground covers); what to tell about it. Where its roof would
-    cut a road or a track there, the tunnel stays as it is. A path goes over the roof with the ground."""
+    the tube may have at each station (`room`: what the ground covers) and the one it must have: that of a mouth
+    (mouth_room), less where its roof would cut what crosses it; what to tell about it. Where even the lowest roof
+    would cut a road or a track there, the tunnel stays as it is. A path goes over the roof with the ground."""
     p, s, floor = c["p"], c["s"], c["floor"]
     line = LineString(p)
     lane = line.buffer(c["width"] / 2 + TUBE_SHELL, cap_style="flat")
@@ -1992,8 +1993,10 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
             continue
         hits.append(((max(ground[0] - lead, 0.0), min(ground[1] + lead, float(s[-1]))), surface or ground, clear, o.what))
     least = min(MIN_ROOM[ROAD], c["height"])
-    low = [f"under {what}: {clear:.1f} m clear of {least:.1f} m" for _, surface, clear, what in hits
-           if clear < least and ((portals[0] and surface[0] < s[i0]) or (portals[1] and surface[1] > s[i1]))]
+    outside = [(clear, what) for _, surface, clear, what in hits
+               if (portals[0] and surface[0] < s[i0]) or (portals[1] and surface[1] > s[i1])]
+    enough = least + ROOF_SLACK  # (the roof of a piece may stand that much above its ceiling)
+    low = [f"under {what}: {clear:.1f} m clear of {enough:.1f} m" for clear, what in outside if clear < enough]
     ends = [float(s[i0]), float(s[i1])]
     for e, sign, outer in ((0, -1.0, 0.0), (1, 1.0, float(s[-1]))):
         if not portals[e]:
@@ -2006,7 +2009,8 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
     b = max(min(int(np.searchsorted(s, ends[1] - 1e-6)), len(s) - 1), i1)
     low += [f"at {what}, which joins it there" for (u, v), what in level if (u < s[i0] and v > s[a]) or (v > s[i1] and u < s[b])]
     if low or (a, b) == (i0, i1):  # a bus would not get through the rest of the cutting either
-        return i0, i1, room, [f"warning: tunnel {c['osm_id']} stays open {m}" for m in low]
+        return i0, i1, room, np.inf, [f"warning: tunnel {c['osm_id']} stays open {m}" for m in low]
+    need = min([mouth_room(c["carries"], c["height"])] + [clear - ROOF_SLACK for clear, _ in outside])
     told = [f"tunnel {c['osm_id']} spans what crosses it: {s[a]:.0f}-{s[b]:.0f} m instead of {s[i0]:.0f}-{s[i1]:.0f} m of {s[-1]:.0f} m"]
     for _, (u, v), clear, what in hits:
         if u < s[b] and v > s[a] and not (u >= s[i0] and v <= s[i1]):
@@ -2016,7 +2020,36 @@ def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool
     room = room.copy()
     room[a:i0] = np.maximum(room[a:i0], least)
     room[i1 + 1:b + 1] = np.maximum(room[i1 + 1:b + 1], least)
-    return a, b, room, told
+    return a, b, room, need, told
+
+
+def _beside_cuttings(bored: list[dict], trims: dict, opened: set[int], spacing: float) -> dict[int, int]:
+    """Tunnels that span what crosses them (see _span) so close beside the open cutting of another one that the
+    ground over their tube would rise onto its lane (`fill` raises it up to a sample outside the wall): the other
+    one of each. One that goes on from their end is none: no ground is raised in front of a mouth."""
+    def open_parts(k):
+        p = bored[k]["p"]
+        i0, i1 = (len(p) - 1, len(p) - 1) if k in opened else trims[k][:2]
+        return [p[a:b + 1] for a, b in ((0, i0), (i1, len(p) - 1)) if b > a]
+    out: dict[int, int] = {}
+    spanned = [k for k, c in enumerate(bored) if k not in opened and c.get("spanned")]
+    if not spanned:
+        return out
+    parts = [(o, LineString(q).buffer(bored[o]["width"] / 2, cap_style="flat")) for o in range(len(bored))
+             if o in opened or o in trims for q in open_parts(o)]
+    tree = shapely.STRtree([a for _, a in parts])
+    for k in spanned:
+        c = bored[k]
+        i0, i1 = trims[k][:2]
+        inset = THIN_INSET * spacing  # where `fill` begins
+        filled = substring(LineString(c["p"][i0:i1 + 1]), inset, c["s"][i1] - c["s"][i0] - inset)
+        area = filled.buffer(c["width"] / 2 + TUBE_SHELL + spacing, cap_style="flat")
+        for j in sorted(tree.query(area, predicate="intersects")):
+            o = parts[j][0]
+            if o != k and not set(c["ends"]) & set(bored[o]["ends"]):
+                out[k] = o
+                break
+    return out
 
 
 def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
@@ -2141,6 +2174,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     mouth = [mouth_room(c["carries"], c["height"]) for c in bored]
     rooms, told = dict(room_at), {}  # with the stretches of the short tunnels that span what crosses them
     crossing = None
+    held: set[int] = set()  # short tunnels that stay as they are for another one beside them
     changed = True
     while changed:
         changed = False
@@ -2165,9 +2199,9 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                     i0 = full[0]
                 if s[i1] - s[full[1]] > LOW_MOUTH or s[-1] - s[i1] > HOLE_OUTWARD:
                     i1 = full[1]
-            if c["spans"] and s[-1] <= SPAN_LENGTH and buried.any() and i1 > i0:
+            if c["spans"] and k not in held and s[-1] <= SPAN_LENGTH and buried.any() and i1 > i0:
                 crossing = crossing or _Over(over)
-                a, b, rooms[k], told[k] = _span(c, room_at[k], i0, i1, portals, crossing, spacing)
+                a, b, rooms[k], c["need"], told[k] = _span(c, room_at[k], i0, i1, portals, crossing, spacing)
                 c["spanned"] = (a, b) != (i0, i1)
                 i0, i1 = a, b
             trimmed = i0 > 0 or i1 < len(p) - 1
@@ -2181,6 +2215,12 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 changed = True
                 continue
             trims[k] = (i0, i1, portals, full)
+        if not changed:
+            beside = _beside_cuttings(bored, trims, opened, spacing)
+            held |= beside.keys()
+            changed = bool(beside)
+            for k, o in beside.items():
+                say(f"warning: tunnel {bored[k]['osm_id']} stays open beside the cutting of tunnel {bored[o]['osm_id']}")
     for m in (m for k in sorted(told) if k not in opened for m in told[k]):
         say(m)
     for k, c in enumerate(bored):
@@ -2196,6 +2236,8 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                            c["width"] / 2, c["height"], portals[0], portals[1]))
         bores[-1].top[:] = bores[-1].floor + _mouth_ceiling(rooms[k][i0:i1 + 1], c["height"], full[0] - i0, full[1] - i0) \
             if full != (i0, i1) else np.inf
+        if c["spanned"]:  # its roof stays under what crosses it
+            bores[-1].need = np.minimum(bores[-1].need, bores[-1].floor + c["need"])
         bores[-1].cover = SPAN_COVER if c["spanned"] else FILL_COVER
     _merge_overlaps(bores)
     for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
@@ -2245,19 +2287,24 @@ def faces_in_thin_tubes(tubes: list[Tube], verts: np.ndarray, faces: np.ndarray)
     crosses it)? Such a face (the cap at the node in the mouth) is the tunnel's road, not ground: the ground there
     is the cover over the tube, which begins right behind the mouth (THIN_INSET)."""
     out = np.zeros(len(faces), bool)
+    if not len(faces):
+        return out
+    lo, hi = verts[:, [0, 2]].min(axis=0), verts[:, [0, 2]].max(axis=0)
     for t in tubes:
-        if t.cover >= FILL_COVER or not len(faces):
+        reach = t.width / 2 + TUBE_SHELL
+        a, b = t.pts.min(axis=0) - reach, t.pts.max(axis=0) + reach
+        if t.cover >= FILL_COVER or (hi < a).any() or (lo > b).any():
             continue
-        line, s = LineString(t.pts), arclength(t.pts)
-        near = np.nonzero((np.abs(verts[:, [0, 2]] - t.pts.mean(axis=0)) <= s[-1] + t.width).all(axis=1))[0]
+        near = np.nonzero(((verts[:, [0, 2]] >= a) & (verts[:, [0, 2]] <= b)).all(axis=1))[0]
         if not len(near):
             continue
+        line, s = LineString(t.pts), arclength(t.pts)
         q = shapely.points(verts[near][:, [0, 2]])
         u = shapely.line_locate_point(line, q)
         floor = np.interp(u, s, t.y)
         y = verts[near, 1]
         deep = (u > 0.5 * t.portal_start) & (u < s[-1] - 0.5 * t.portal_end) & \
-            (shapely.distance(q, line) <= t.width / 2 + TUBE_SHELL) & (y > floor - 1.0) & (y < floor + t.height)
+            (shapely.distance(q, line) <= reach) & (y > floor - 1.0) & (y < floor + t.height)
         inside = np.zeros(len(verts), bool)
         inside[near[deep]] = True
         out |= inside[faces].any(axis=1)

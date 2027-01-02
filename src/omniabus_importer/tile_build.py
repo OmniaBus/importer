@@ -447,6 +447,9 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
 
 def _tube_faces_apart(bucket: _MeshBucket, elevated: set[int], tubes: list[structures.Tube]) -> None:
     """What reaches into a tube under thin ground becomes a part of its own among the `elevated` ones (not ground)."""
+    tubes = [t for t in tubes if t.cover < structures.FILL_COVER]
+    if not tubes:
+        return
     for k, part in enumerate(list(bucket.parts)):
         if k in elevated:
             continue

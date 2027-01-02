@@ -2081,6 +2081,55 @@ def test_a_short_tunnel_of_a_bus_route_spans_what_crosses_its_cutting(over, star
     assert all(t.height >= st.MIN_ROOM[st.ROAD] - 1e-6 for t in tubes)
 
 
+@pytest.mark.parametrize("x", [8.0, 32.0])
+@pytest.mark.parametrize("what", ["road 9", st.TRACK])
+@pytest.mark.parametrize("clear", [3.6, 3.7, 3.9, 4.1, 5.0])
+def test_the_roof_of_a_spanning_tube_stays_under_the_road_or_track_it_spans(x, what, clear):
+    """The ground (8 m) gives the tunnel its full height further in; in front of that the roof is as low as needed."""
+    w, _ = _short_tunnel()
+
+    def ground(x, z):  # long enough for the roof to rise inside
+        return np.where((np.asarray(x, float) > 11.0) & (np.asarray(x, float) < 29.0), 8.0, 0.0)
+    y = clear + st.TUBE_SHELL + 1e-6
+    tubes, _, _ = st.build_tubes([w], ground, over=[_over(x, y, what=what)])
+    assert _reach(tubes)[0 if x < 20.0 else 1] == pytest.approx(0.0 if x < 20.0 else 40.0, abs=2.5)
+    at = np.arange(x - 2.0, x + 2.1, 0.5)
+    under = [t for t in tubes if t.pts[:, 0].min() <= x <= t.pts[:, 0].max()]
+    roof = np.max([np.interp(at, t.pts[:, 0], t.y) + t.height for t in under], axis=0)
+    assert np.all(roof + st.TUBE_SHELL <= y + 1e-6) and np.all(roof >= st.MIN_ROOM[st.ROAD] - 1e-6)
+    assert np.min(roof) >= min(clear - st.ROOF_SLACK, st.UNDERPASS_ROOM) - 1e-6  # no lower than that needs
+
+
+@pytest.mark.parametrize("x", [8.0, 32.0])
+def test_a_road_too_low_or_joining_at_either_end_leaves_the_tunnel_as_it_is(x):
+    w, ground = _short_tunnel()
+    beyond = 4.0 if x < 20.0 else 36.0
+    for over in ([_over(x, 3.0)], [_over(x, 4.0, what=st.TRACK)], [_over(x, 0.2), _over(beyond, 8.0, what="road 10")]):
+        assert _reach(st.build_tubes([w], ground, over=over)[0]) == _reach(st.build_tubes([w], ground)[0])
+
+
+@pytest.mark.parametrize("apart, beside_spans, spans", [
+    (8.0, False, False), (9.0, False, False), (10.5, False, True), (9.0, True, True)])
+def test_a_tube_does_not_raise_the_ground_onto_the_open_lane_close_beside_it(apart, beside_spans, spans):
+    """Two carriageways in tunnels of their own, a path over both; only the first has a bus route, or both."""
+    w, ground = _short_tunnel()
+    beside = _way(8, [80, 81], [[0, apart], [40, apart]], 0.0, half=3.5, bridge=False, tunnel="yes", layer=-1)
+    beside.spans = beside_spans
+    said = []
+    tubes, _, _ = st.build_tubes([w, beside], ground, over=[_over(8.0, None, 1.0)], say=said.append)
+    assert (min(t.pts[:, 0].min() for t in tubes if t.osm_id == 7) < 6.0) == spans
+    assert ("warning: tunnel 7 stays open beside the cutting of tunnel 8" in said) == (not spans)
+    assert spans or not any("tunnel 7 spans" in m for m in said)
+
+
+def test_a_tunnel_that_goes_on_from_the_mouth_is_no_cutting_beside_it():
+    w, ground = _short_tunnel()
+    fork = [_way(8 + k, [70, 81 + k], [[0, 0], [-8, z]], 0.0, half=3.5, bridge=False, tunnel="yes", layer=-1)
+            for k, z in enumerate((-8, 8))]
+    tubes, _, _ = st.build_tubes([w, *fork], ground, over=[_over(6.0, None, 1.0)])
+    assert _reach(tubes)[0] < 2.5
+
+
 def test_what_crosses_behind_a_road_too_low_to_pass_under_changes_nothing():
     """A bus is stuck at the road at x 9 the roof would cut: no tube under the paths beyond it and at the other end either."""
     w, ground = _short_tunnel()

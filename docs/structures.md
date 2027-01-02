@@ -204,10 +204,12 @@ profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the ro
 
 **Short tunnels span what crosses them** (`_span`): a road tunnel of a bus route up to `SPAN_LENGTH` (45 m) long often
 carries its road, tracks or path not on the covered part but beside it, over the open cutting, and their ground would stand
-in the lane. Its tube goes on under all of them, with at least `MIN_ROOM` of clear height (to the portal if less than
-`HOLE_OUTWARD` is left). Where the roof would cut a road or a track (less than that room under its surface or formation),
-the tunnel stays as it is and the build names it ("stays open under ..."); so it does where a road joins it in the stretch
-the tube would take in. A path goes over the roof with the ground, which falls off beside the tube at `SPAN_SLOPE` (15 %),
+in the lane. Its tube goes on under all of them (to the portal if less than `HOLE_OUTWARD` is left), there as high as a low
+mouth (`mouth_room`), lower under a low road or track, down to `MIN_ROOM`. Where even that roof would cut a road or a track
+(less than `MIN_ROOM` + `ROOF_SLACK` under its surface or formation), the tunnel stays as it is and the build names it ("stays
+open under ..."); so it does where a road joins it in the stretch the tube would take in, and where the open cutting of
+another tunnel lies so close beside it (within a terrain sample of its wall) that the ground over the tube would rise onto
+that lane. A path goes over the roof with the ground, which falls off beside the tube at `SPAN_SLOPE` (15 %),
 but not onto roads, tracks, water or the open cutting of another tunnel. Such a tube has thin ground (`SPAN_COVER`, 0.1 m
 over the roof slab) that begins `THIN_INSET` (half a sample) behind the mouth; its portal hole is no wider than its walls
 and ends where that ground lies, so no gap shows beside the roof or under a way high above it. Road faces that reach into
