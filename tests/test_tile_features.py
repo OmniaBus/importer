@@ -577,6 +577,9 @@ def test_no_building_stands_in_the_way_of_a_bus(osm, tmp_path, flat_dem):
         b.way(141, _box_ring(b, 205, -110, -15, -95, 15), building="yes", **{"building:min_level": "1", "building:levels": "2"})
         b.way(142, _box_ring(b, 210, 60, 2.5, 75, 14), building="yes")  # the outline reaches onto the carriageway
         b.way(143, _box_ring(b, 215, -8, -110, 8, -95), building="yes")  # across the side road
+        b.way(144, _box_ring(b, 220, 225, -15, 240, 15), building="roof", height="2.5", min_height="0")  # too low to cut
+        b.way(145, _box_ring(b, 225, -205, 2.5, -190, 14), building="yes")  # like 142, with a footway through it
+        b.way(146, [b.node(230, -197, -1), b.node(231, -197, 20)], highway="footway", tunnel="building_passage")
 
     _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
     walls = _building_mesh_in_town_frame(view)
@@ -591,3 +594,104 @@ def test_no_building_stands_in_the_way_of_a_bus(osm, tmp_path, flat_dem):
     house = house[(house[:, 0] > 59) & (house[:, 0] < 76)]
     assert -14.1 < house[:, 2].min() < -13.9 and -4.5 < house[:, 2].max() < -3.3, "only its front is moved back"
     assert len(_hits(walls, [0, view.height(0, 80) + 1.5, 80], [0, 0, 1])) == 2, "off the bus roads as mapped"
+
+
+def test_a_building_under_a_bus_bridge_or_over_the_sidewalk_stays_as_mapped(osm, tmp_path, flat_dem):
+    from osmium.osm.mutable import Way
+
+    def extra(b):
+        b.ways = [Way(id=101, nodes=w.nodes, tags={**dict(w.tags), "bridge": "yes", "layer": "1"}) if w.id == 101
+                  else w for w in b.ways]  # x 0 .. 300
+        b.way(105, [5, b.node(6, 450, 0)], highway="secondary")
+        b.way(140, _box_ring(b, 200, 140, -15, 155, 15), building="yes", height="3")
+        b.way(141, _box_ring(b, 205, -110, 4.6, -95, 15), building="yes", height="6", min_height="3")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    v = np.asarray(_building_mesh_in_town_frame(view).vertices)
+    hut = v[(v[:, 0] > 139) & (v[:, 0] < 156)]
+    assert np.ptp(hut[:, 2]) > 29.9 and np.any(np.abs(hut[:, 1] - hut[:, 1].max()) < 0.1)
+    assert hut[:, 1].max() < view.height(147, 14) + 3.5
+    raised = v[(v[:, 0] > -111) & (v[:, 0] < -94)]
+    assert raised[:, 1].min() < view.height(-102, -10) + 3.3, "no carriageway under it"
+
+
+def _bus(way_id, *xz):
+    from shapely.geometry import LineString
+    from omniabus_importer.buildings import Passage
+    return Passage(way_id, LineString(xz), 4.0, 4.0, 0.0)
+
+
+def _house(poly, gabled=False):
+    from omniabus_importer.buildings import BuildingSpec
+    return BuildingSpec(1, poly, 9.0, gabled, 3)
+
+
+def test_bus_road_split_or_bending_inside_a_building_is_cut_through_as_one():
+    from shapely.geometry import LineString, box
+    from omniabus_importer.buildings import building_mesh
+    from omniabus_importer.tile_build import _joined
+    ways = [_bus(1, (-30, 0), (-5, 0)), _bus(2, (5, 5), (-5, 0)), _bus(3, (5, 5), (30, 5))]
+    joined = _joined(ways)
+    assert len(joined) == 1 and abs(joined[0].line.length - (50 + np.hypot(10, 5))) < 1e-3
+    walls, _ = building_mesh(_house(box(-15, -20, 15, 20)), 0.0, joined)
+    low = walls.triangles[walls.triangles[:, :, 1].min(1) < 3.9].reshape(-1, 3, 3)
+    road = LineString([(-30, 0), (-5, 0), (5, 5), (30, 5)]).buffer(3.5)
+    import shapely
+    edges = shapely.linestrings(low[:, [0, 1, 2, 0]][:, :, [0, 2]])
+    assert not shapely.intersects(edges, road).any(), "nothing of a wall is left in the road"
+    assert [p.way_id for p in _joined([_bus(1, (0, 0), (9, 0)), _bus(2, (0, 5), (9, 5))])] == [1, 2]
+
+
+def test_a_clip_leaves_no_slivers_and_ignores_points_of_the_road():
+    from shapely.geometry import Polygon, box
+    from omniabus_importer.tile_build import _out_of_the_way
+    house = Polygon([(3, -10), (20, -10), (20, 10), (3, 10), (3, 6.6), (1, 6.6), (1, 0), (3, 0)])
+    # The carriageway x < 2.5 ends at z = 6 (no bus beyond); a point of its junction reaches far into the house.
+    road = [box(-5, -30, 2.5, 6), Polygon([(2.4, 1), (9, 2), (2.4, 2.5)])]
+    out = _out_of_the_way(_house(house), [], road).footprint
+    assert out.bounds[0] > 2.79, "the bay is gone as a whole, with the strip beyond the carriageway's end"
+    assert box(3, -10, 20, 10).difference(out).area < 0.1, "the house is whole"
+    # Two parts: the largest stays. More than half in the road: as mapped.
+    assert _out_of_the_way(_house(box(-20, -2, 9, 2)), [], [box(-5, -30, 2.5, 30)]).footprint.bounds == (-20, -2, -5.3, 2)
+    assert _out_of_the_way(_house(box(-4, -2, 4, 2)), [], [box(-5, -30, 2.5, 30)]).footprint.equals(box(-4, -2, 4, 2))
+
+
+def test_a_clipped_house_keeps_no_pitched_roof_over_the_road():
+    from shapely.geometry import Polygon, box
+    from omniabus_importer.tile_build import _out_of_the_way
+    assert _out_of_the_way(_house(box(2, 0, 12, 20), True), [], [box(-5, -30, 2.5, 30)]).gabled, "straight front"
+    slanting = Polygon([(-5, -30), (1, -30), (5, 30), (-5, 30)])
+    assert not _out_of_the_way(_house(box(2, 0, 12, 20), True), [], [slanting]).gabled
+
+
+def test_a_building_standing_in_a_bus_road_is_left_out():
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _out_of_the_way
+    road = [_bus(1, (-30, 0), (30, 0))]
+    assert _out_of_the_way(_house(box(-2, -2, 2, 2)), road, []) is None
+    assert _out_of_the_way(_house(box(-2, -4.5, 2, 2)), road, []) is None, "a strip 0.5 m wide is no house"
+    assert _out_of_the_way(_house(box(-2, -20, 2, 4.4)), road, []).footprint.bounds == (-2, -20, 2, 4)
+
+
+def test_bus_roads_in_a_build_are_joined_and_their_junctions_kept_free(osm, tmp_path, flat_dem):
+    from osmium.osm.mutable import Way, Relation
+    from test_buildings import _hits
+
+    def extra(b):
+        west, east = b.node(6, 146, 0), b.node(7, 154, 0)  # way 101 as three, the middle one inside a building
+        tags = next(dict(w.tags) for w in b.ways if w.id == 101)
+        b.ways = [Way(id=101, nodes=[3, west], tags=tags) if w.id == 101 else w for w in b.ways]
+        b.way(106, [west, 4, east], **tags)
+        b.way(107, [east, 5], **tags)
+        b.relations = [Relation(id=r.id, members=[*r.members, ("w", 106, ""), ("w", 107, "")], tags=r.tags)
+                       for r in b.relations]
+        b.way(140, _box_ring(b, 200, 140, -15, 160, 15), building="yes")
+        b.way(141, _box_ring(b, 205, 4.0, -15, 18, -4.0), building="yes")  # in the corner to the side road
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walls = _building_mesh_in_town_frame(view)
+    assert len(_hits(walls, [100, view.height(147, 0) + 2.0, 0], [1, 0, 0])) == 0
+    assert len(_hits(walls, [100, view.height(147, 0) + 5.0, 0], [1, 0, 0])) == 2, "one passage, the house goes on above it"
+    v = np.asarray(walls.vertices)
+    corner = v[(v[:, 0] > 3) & (v[:, 0] < 19) & (v[:, 2] > 3)]
+    assert len(corner) and np.hypot(corner[:, 0], corner[:, 2]).min() > 6.2, "the kerb corner is free"

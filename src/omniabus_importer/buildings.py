@@ -206,7 +206,7 @@ def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool =
     return Passage(way_id, LineString(xz), max(half, PASSAGE_MIN_HALF_WIDTH), passage_clearance(tags, kind), floor)
 
 
-def _opening(poly: Polygon, passage: Passage):
+def building_opening(poly: Polygon, passage: Passage):
     """(part of the building the passage runs through, the whole corridor, its axis: the way
     extended past the walls); None unless the passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
     not with the part inside: a way node on a wall would leave a zero-width sliver of wall."""
@@ -240,7 +240,7 @@ def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float,
     clearance, e.g. a footway running beside a bus passage), so there is no step in it."""
     found = []
     for p in passages:
-        opening = _opening(poly, p)
+        opening = building_opening(poly, p)
         if opening is None:
             continue
         ceiling = min(p.floor + p.clearance, top - PASSAGE_LINTEL)
@@ -383,7 +383,7 @@ def passage_zones(poly: Polygon, passages, top: float) -> list[PassageZone]:
     for p in passages:  # one at a time, to keep each one's axis (crossing passages share a cut)
         if not _openings(poly, [p], top):
             continue  # not cut (e.g. too low)
-        region, corridor, axis = _opening(poly, p)
+        region, corridor, axis = building_opening(poly, p)
         area = corridor.intersection(reach)
         if not area.is_empty:
             out.append(PassageZone(area, region, axis, p.half_width))
