@@ -473,15 +473,16 @@ def lane_offset(prof: RoadProfile | None) -> float:
 def route_lane_offsets(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int]) -> list[float]:
     """`lane_offset` at every point of a route. Where the road goes straight on as a tunnel or bridge
     with fewer lanes, the bus is in that one's lane at the node already: it ran into the end wall
-    of a two-lane tunnel behind a three-lane street. On the ground (an exit, a fork, a lane that
-    ends) no wall stands there and the bus keeps the lane it comes from up to the node. So it does
-    between a two-way and a one-way road (their lines lie differently)."""
+    of a two-lane tunnel behind a three-lane street. On the ground or on one structure (an exit, a
+    fork, a lane that ends) no wall stands there and the bus keeps the lane it comes from up to the
+    node. So it does between a two-way and a one-way road (their lines lie differently)."""
     profs = [profile_by_way.get(wid) for wid in route.point_ways]
     offsets = [lane_offset(p) for p in profs]
     for chain in route.chains():
         for i in range(chain.start + 1, chain.stop - 1):
             a, b = profs[i], profs[i + 1]  # a point belongs to the way that leads to it
-            if route.point_ways[i + 1] not in struct_ways or a is None or b is None:
+            begins = route.point_ways[i + 1] in struct_ways and route.point_ways[i] not in struct_ways
+            if not begins or a is None or b is None:
                 continue
             if a.oneway != b.oneway or lane_offset(b) >= offsets[i]:
                 continue

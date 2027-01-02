@@ -81,10 +81,11 @@ def test_a_bus_is_in_the_lane_of_a_narrower_road_where_it_begins():
     assert _lanes_route(narrow, wide, struct=(1,)) == [n, n, w]  # leaving it: still in its lane at the mouth
 
 
-def test_an_exit_or_a_lane_that_ends_on_the_ground_keeps_the_lane_up_to_the_node():
+def test_an_exit_or_a_lane_that_ends_keeps_the_lane_up_to_the_node():
     motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
     w = lane_offset(road_profile(motorway))
     assert _lanes_route(motorway, link, struct=()) == [w, w, 0.0]
+    assert _lanes_route(motorway, link, struct=(1, 2)) == [w, w, 0.0]  # an exit on a bridge
 
 
 def test_a_turn_or_a_one_way_road_keeps_the_lane_the_bus_comes_from():
