@@ -27,7 +27,9 @@ tile:
   points lie at the way's decided level. A tram way that is no road takes its rail top (embedded in
   a street: the rail top less `GROUND_BELOW_ROAD`, i.e. where a bus there lies).
 - `lane_offsets` (one per point): the centre of the rightmost lane, metres right of the line,
-  for the segment starting at that point. The bus drives `points` shifted right by it.
+  of the way that leads to the point. Where the road goes straight on as a tunnel or bridge with
+  fewer lanes, the point there has that one's offset: the bus is in its lane before the walls begin.
+  The bus drives `points` shifted right by it.
 - `seq`: the relation's separate passes through this tile, numbered from 0 in the relation's way
   order. It is local to the tile. 0.8 had `piece`, a region-wide index; 0.9 drops it.
 - **Edges.** A piece that leaves the tile ends exactly on the tile edge: a meridian or parallel

@@ -104,6 +104,7 @@ TRANSIT_MARGIN = 0.02  # degrees around the region in which transit relations ar
 # at least one), in the frame of its z(z-FRAME_CELL_LEVELS) cell; see decision_plan.
 DECISION_MARGIN = 1000.0  # m
 PROFILE_SNAP = 0.5  # m, a route split point this close to a way's decided centre line takes its height
+STRAIGHT_ON = math.cos(math.radians(45.0))  # a route that bends less at a node stays on its road there
 RAIL_SNAP = 3.0  # m, the same for a track of a rail way (parallel tracks lie beside the OSM line)
 FRAME_CELL_LEVELS = 3  # z14 tiles -> z11 cells (8 x 8 tiles, ~13 km at Linz)
 MIN_ZOOM, MAX_ZOOM = 12, 17  # base tiles are z14 (ADR 0012); others for tests and experiments
@@ -467,6 +468,29 @@ def lane_offset(prof: RoadProfile | None) -> float:
     if prof is None or prof.lanes <= 1:
         return 0.0
     return prof.width / 2 - prof.width / prof.lanes / 2
+
+
+def route_lane_offsets(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int]) -> list[float]:
+    """`lane_offset` at every point of a route. Where the road goes straight on as a tunnel or bridge
+    with fewer lanes, the bus is in that one's lane at the node already: it ran into the end wall
+    of a two-lane tunnel behind a three-lane street. On the ground or on one structure (an exit, a
+    fork, a lane that ends) no wall stands there and the bus keeps the lane it comes from up to the
+    node. So it does between a two-way and a one-way road (their lines lie differently)."""
+    profs = [profile_by_way.get(wid) for wid in route.point_ways]
+    offsets = [lane_offset(p) for p in profs]
+    for chain in route.chains():
+        for i in range(chain.start + 1, chain.stop - 1):
+            a, b = profs[i], profs[i + 1]  # a point belongs to the way that leads to it
+            begins = route.point_ways[i + 1] in struct_ways and route.point_ways[i] not in struct_ways
+            if not begins or a is None or b is None:
+                continue
+            if a.oneway != b.oneway or lane_offset(b) >= offsets[i]:
+                continue
+            p = np.array(route.points[i - 1:i + 2], float)
+            d = np.diff(p, axis=0) * [math.cos(math.radians(p[1, 1])), 1.0]
+            if d[0] @ d[1] > STRAIGHT_ON * np.linalg.norm(d[0]) * np.linalg.norm(d[1]):
+                offsets[i] = lane_offset(b)
+    return offsets
 
 
 def _add_road(prof: RoadProfile, c: Centreline, pieces: list[Centreline], mark_gaps, edge_gaps,
@@ -2455,7 +2479,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     for r in transit:
         seqs: dict[int, int] = {}
         placed = pieces_of.setdefault(r.relation_id, [])
-        offsets = [lane_offset(profile_by_way.get(wid)) for wid in r.point_ways]
+        offsets = route_lane_offsets(r, profile_by_way, struct_ways)
         stops_at = route_pieces_mod.place_stops(r, platforms)
         for chain in r.chains():
             split = route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z)
@@ -2504,7 +2528,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
-        pos = allpts[i] + right * lane_offset(profile_by_way.get(r.point_ways[allsrc[i]])) + np.array([0, 0.3, 0])
+        pos = allpts[i] + right * route_lane_offsets(r, profile_by_way, struct_ways)[allsrc[i]] + np.array([0, 0.3, 0])
         o = int(owners(pos[None])[0])
         if o >= 0 and (write is None or tiles[o].id in write):
             m = tiles[o].from_w
