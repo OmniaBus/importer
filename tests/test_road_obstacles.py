@@ -327,11 +327,13 @@ def test_a_road_that_goes_deep_under_the_ground_is_bare_as_far_as_a_bus_is_high(
 
 
 def test_a_wall_of_ground_with_no_corner_at_bus_height_is_still_a_step():
-    # 2 m of road go down 10 m: the corners are 0.2, 5.1 and 10 m below the ground.
-    lane = ro.Lanes([{"points": [[0, -0.2, 6], [2, -10, 6]], "lane_offsets": [0, 0]}])
+    part = _part(0, WALL_TOP)
+    # A steep piece of road within one triangle of the sidewalk: corners 0.2 and 10 m below it, none between.
+    road = ro._soup(np.array([[[8.5, 0.9, 0.2], [9.5, 0.9, 0.2], [9.0, -8.9, 1.2]]]))
+    lane = ro.Lanes([{"points": [[9, 0.9, 0.2], [9, -8.9, 1.2]], "lane_offsets": [0, 0]}])
     for lanes in (None, lane):
         for step, height in ((0.15, 0.2), (0.3, 10.0)):
-            f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(-0.2, -10.0, 2.0)), lanes, step, GRID)
+            f, = ro.ground_findings(part, flat, road, lanes, step)
             assert f["height"] == pytest.approx(height) and f["lane"] == (lanes is not None)
 
 
