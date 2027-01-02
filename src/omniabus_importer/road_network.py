@@ -32,7 +32,7 @@ TUNNEL_KEY = -(10 ** 6)  # layer key of tunnel points: they join any component t
 BURIED_ROOM = 3.0  # m: terrain less than this below the tracks of a railway bridge is no road under it
 BURIED_MARGIN = 12.0  # m beside the track bed that the slope of such an embankment reaches
 AT_ABUTMENT = 1.0  # m: a road this close to the end of a bridge crosses the tracks, not under them
-BURIED_SKEW = 2.0  # times that from the crossing along the road: a crossing at 30 degrees
+BURIED_SKEW = 2.0  # times (half the track bed + BURIED_MARGIN) along the road from the crossing: one at 30 degrees
 OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
 
 

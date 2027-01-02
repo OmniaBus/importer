@@ -222,10 +222,41 @@ def test_it_stays_level_when_a_road_bridge_makes_the_network_solve_twice():
 
 def test_a_single_track_on_a_gentle_slope_leaves_no_hump():
     x = np.arange(-120.0, 121.0, 2.0)
-    t = Terrain(np.tile(np.interp(np.abs(x), [3.0, 12.0], [6.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [4.0, 13.0], [6.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
     road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
     net = RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, -12.0], [0.0, 12.0]])])
     assert np.abs(net.profile(road)[1] - 0.1).max() < 0.1
+
+
+def test_only_the_embankment_and_its_slopes_are_buried_at_a_square_crossing():
+    x = np.arange(-120.0, 121.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [4.0, 13.0], [6.0, 0.0]), (121, 1)).astype(np.float32), 2.0, -120.0, -120.0)
+    road = NetWay(1, [1, 2], np.array([[-100.0, 0.0], [100.0, 0.0]]), 4.0, False, rank=6)
+    net = RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, -12.0], [0.0, 12.0]])])
+    far = np.abs([p[0] for s, p in zip(road.sid, road.sxz) if s in net.buried]).max()
+    assert 9.0 < far <= 14.0 + 1e-6, "half the track bed (2 m) + the slope (12 m)"
+
+
+def test_a_road_crossing_the_tracks_at_30_degrees_is_level_to_the_foot_of_the_slope():
+    # The same slope is twice as long along the road.
+    g = np.arange(-160.0, 161.0, 2.0)
+    t = _viaduct_terrain(np.tile(np.interp(np.abs(g), [4.0, 13.0], [6.0, 0.0]), (len(g), 1)))
+    a = np.radians(30.0)
+    end = 130.0 * np.array([np.sin(a), np.cos(a)])
+    road = NetWay(1, [1, 2], np.array([-end, end]), 4.0, False, rank=6)
+    net = RoadNetwork([road], t, 0.1, rail_bridges=[_track([[0.0, -40.0], [0.0, 40.0]])])
+    assert np.abs(net.profile(road)[1] - 0.1).max() < 0.1
+
+
+@pytest.mark.parametrize("z, buried", [(-60.0, True), (60.0, False)])
+def test_the_level_of_the_tracks_over_a_crossing_is_that_of_the_nearer_abutment(z, buried):
+    # A bridge from an abutment at 1 m (z = -90) to one at 9 m (z = 90): about 2.3 m and 7.7 m over the roads.
+    g = np.arange(-160.0, 161.0, 2.0)
+    h = np.zeros((len(g), len(g)))
+    h[g <= -88.0], h[g >= 88.0] = 1.0, 9.0
+    road = NetWay(1, [1, 2], np.array([[-100.0, z], [100.0, z]]), 4.0, False, rank=6)
+    net = RoadNetwork([road], _viaduct_terrain(h), 0.1, rail_bridges=[_track([[0.0, -90.0], [0.0, 90.0]])])
+    assert bool(net.buried) == buried
 
 
 def test_a_level_crossing_at_the_end_of_a_railway_bridge_is_not_buried():
@@ -298,3 +329,8 @@ def test_a_railway_bridge_of_several_ways_counts_from_abutment_to_abutment():
     assert len(got) == 3
     for b in got:
         assert sorted(map(tuple, b[3])) == [(0, -24), (0, 24), (5, 24)]
+    # A switch right at the abutment: two bridge ways begin where the track on the ground ends.
+    got = st.rail_bridges([rail(1, [1, 2], [[0, -90], [0, 0]], bridge=False), rail(2, [2, 3], [[0, 0], [0, 24]]),
+                           rail(3, [2, 4], [[0, 0], [5, 24]])])
+    for b in got:
+        assert sorted(map(tuple, b[3])) == [(0, 0), (0, 24), (5, 24)]

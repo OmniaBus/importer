@@ -2565,8 +2565,10 @@ def _raw_chains(ways: list[RawWay]) -> list[list[tuple[RawWay, bool]]]:
 def rail_bridges(rails: list[RawWay]) -> list[tuple[np.ndarray, float, int, np.ndarray]]:
     """(points, half width, layer, abutments (n, 2)) of every railway bridge, bridge ways end to end
     as one. The abutments are those of all bridges joined to it (at switches): an end where another
-    bridge way goes on lies over the opening, not on the embankment."""
+    bridge way goes on lies over the opening, not on the embankment, unless track on the ground
+    begins there too (a switch right at the abutment)."""
     bridges = [w for w in rails if w.bridge]
+    land = {n for w in rails if not w.bridge for n in w.nodes}
     touch: dict[int, int] = {}
     for w in bridges:
         for n in set(w.nodes):
@@ -2582,7 +2584,8 @@ def rail_bridges(rails: list[RawWay]) -> list[tuple[np.ndarray, float, int, np.n
     for w in bridges:
         for n in w.nodes[1:]:
             group[root(n)] = root(w.nodes[0])
-        free.update({w.nodes[e]: w.xz[e] for e in (0, -1) if touch[w.nodes[e]] == 1})
+        free.update({w.nodes[e]: w.xz[e] for e in (0, -1)
+                     if touch[w.nodes[e]] == 1 or w.nodes[e] in land})
     abutments: dict[int, list[np.ndarray]] = {}
     for n in sorted(free):
         abutments.setdefault(root(n), []).append(free[n])
