@@ -320,6 +320,19 @@ def test_a_road_that_goes_deep_under_the_ground_is_bare_as_far_as_a_bus_is_high(
     f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(0.0, -8.0)), None, 0.15, GRID)
     # 40 cm per metre: at 3.2 m the road has gone 8 m; the patch ends with that cell of the ground.
     assert 2.5 < f["height"] < ro.BUS_HEIGHT and 8 * 4 <= f["size"] <= 10 * 4
+    # The same in the lane, which runs along it.
+    lane = ro.Lanes([{"points": [[0, 0, 6], [20, -8, 6]], "lane_offsets": [0, 0]}])
+    f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(0.0, -8.0)), lane, 0.15, GRID)
+    assert f["lane"] and 2.5 < f["height"] < ro.BUS_HEIGHT
+
+
+def test_a_wall_of_ground_with_no_corner_at_bus_height_is_still_a_step():
+    # 2 m of road go down 10 m: the corners are 0.2, 5.1 and 10 m below the ground.
+    lane = ro.Lanes([{"points": [[0, -0.2, 6], [2, -10, 6]], "lane_offsets": [0, 0]}])
+    for lanes in (None, lane):
+        for step, height in ((0.15, 0.2), (0.3, 10.0)):
+            f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(-0.2, -10.0, 2.0)), lanes, step, GRID)
+            assert f["height"] == pytest.approx(height) and f["lane"] == (lanes is not None)
 
 
 def test_a_decided_face_is_cut_where_the_grid_lines_cross_its_outline():

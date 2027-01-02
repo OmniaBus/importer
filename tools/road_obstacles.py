@@ -1,7 +1,7 @@
 """What stands in the carriageways of a built region: geometry above the road surface, away from the
 road's own edges, as JSON with height and collision told apart.
 
-    python tools/road_obstacles.py <region dir> [--json out.json] [--jobs 4] [--routes] [--worst 20]
+    python tools/road_obstacles.py <region dir> [--json out.json] [--jobs 4] [--routes] [--lanes] [--worst 20]
                                    [--step 0.15] [tile ...]
 
 Every finding says where it is: `route`: within ROUTE_REACH of a bus route's line (the middle of the
@@ -20,7 +20,8 @@ Kinds:
   game stands a wall across the lane. `height` = that wall's height, 0 = flush (invisible).
 - `bare`: a non-road ground face under a road triangle that is drawn as a `roads_elevated_*` mesh
   at the same level: the ground shows through the road; one finding per connected patch.
-  `height` = the ground's surface above the road, as the game meshes it. A `hole` face is not meshed: nothing there.
+  `height` = the ground's surface above the road, as the game meshes it: its highest corner below
+  BUS_HEIGHT, or the highest of all if no lower one is above `--step`. A `hole` face is not meshed: nothing there.
 - `building`, `support`, `parapet`: these inside the carriageway, between `--step` and BUS_HEIGHT
   above a road surface there. `height` = the highest such point.
 
