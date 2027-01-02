@@ -425,6 +425,26 @@ def test_tram_tunnel_follows_the_structures_profile(tmp_path):
     assert ends == pytest.approx([PORTAL, PORTAL], abs=1e-6)  # shared portal nodes: no step
 
 
+def test_tunnel_mouth_at_the_foot_of_a_wall(tmp_path):
+    """The terrain model shows the wall over a tunnel mouth as a slope: the OSM node lies 4 m up
+    that slope, yet the tunnel starts at the level of the cutting, not up there."""
+    def ground(x, z):  # a cutting at 300 m up to the mouth at x = -200, a street at 306 m behind it
+        return np.interp(np.asarray(x, float), [-201.5, -199.5], [300.0, 306.0])
+    plan = _plan(tmp_path, _tunnel_line, ground)
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    approach = next(t for t in plan.tracks if t.way.osm_id == 10)
+    assert t.y[0] == pytest.approx(PORTAL, abs=0.13)  # (2 m before the mouth, at a tram's 6 %)
+    assert approach.y[-1] == pytest.approx(t.y[0], abs=1e-6)
+    assert np.ptp(approach.y) < 0.2  # no hump before the mouth
+
+
+def test_tunnel_mouth_where_the_track_comes_uphill(tmp_path):
+    """A track climbing to its tunnel (3 %) keeps the ground's level at the mouth."""
+    plan = _plan(tmp_path, _tunnel_line, lambda x, z: 300.0 + 0.03 * np.asarray(x, float))
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(294.0 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
     """tracks=2 copies are tied to the neighbouring ways: their tunnel ramps from the portals."""
     plan = _plan(tmp_path, lambda b: _tunnel_line(b, tracks="2"))

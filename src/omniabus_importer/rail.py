@@ -32,6 +32,8 @@ import shapely
 from scipy import sparse
 from shapely.geometry import LineString
 
+from . import structures
+
 PART_VERSION = 1
 MAX_RAW_SIZE = 32 * 1024 * 1024  # bytes; the game skips bigger rail parts (contract rail)
 MAGIC = b"OBRL"
@@ -52,6 +54,7 @@ MAX_BLEND = 12.0  # m, longest slope of a carved bed (tile_build widens its sear
 SMOOTH_ITERATIONS = 100  # Laplacian steps over the track graph (~20 m smoothing at 2 m spacing)
 LIFT = {BALLAST: 0.35, GRASS: 0.05, PAVED: 0.05}  # m, rail top above the bare-earth model
 FORMATION_DEPTH = 0.65  # m, ballast formation below the rail top (contract)
+MOUTH_APPROACH = (2.0, 4.0, 6.0)  # m before a tunnel mouth where the ground tells how high the track arrives
 FLAT_BED_DEPTH = 0.05  # m, ground below the rail top on grass/paved beds
 TRACK_SPACING = {RAIL: 4.0, LIGHT_RAIL: 3.2, TRAM: 3.0, NARROW_GAUGE: 3.0, SUBWAY: 3.6, FUNICULAR: 3.0}
 EMBED_TOLERANCE = 1.0  # m beyond the carriageway edge that still counts as in the road (mapping offsets)
@@ -510,9 +513,10 @@ class BedIndex:
         geoms = [LineString(p).buffer(w / 2 + PATH_MARGIN) for p, w in paths if len(p) >= 2] + list(squares)
         self.paved = shapely.STRtree(geoms) if geoms else None
         # Ends of the ground (non-structure) ways: the tracks that approach a bridge or tunnel.
-        ground_ends = [(w.xz[i], w.tags) for w in ways if not (w.tags.bridge or w.tags.tunnel) for i in (0, -1)]
-        self.end_tags = [t for _, t in ground_ends]
-        self.end_tree = shapely.STRtree(shapely.points(np.array([p for p, _ in ground_ends]))) if ground_ends else None
+        ground_ends = [(line, w.tags) for w in ways if not (w.tags.bridge or w.tags.tunnel)
+                       for line in (w.xz, w.xz[::-1])]
+        self.ends = ground_ends  # (the way's points from that end on, its tags)
+        self.end_tree = shapely.STRtree(shapely.points(np.array([p[0] for p, _ in ground_ends]))) if ground_ends else None
 
     def classify(self, tt: TrackTags, pts: np.ndarray, terrain: np.ndarray):
         """(bed, road osm id or 0, road surface height or nan) per point."""
@@ -528,7 +532,11 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     way with `tags`: the road surface if the approach rides on a road, else the terrain plus the
     lift of its bed (the unsmoothed start of `build_tracks`, which then pins the structure end).
     The approach is judged with the tags of the ground ways ending there (several: the lowest
-    level); without one, with the structure way's own tags. None for ways that are not tracks."""
+    level); without one, with the structure way's own tags. None for ways that are not tracks.
+
+    A tunnel mouth is at the foot of a wall, and a terrain model shows the wall as a slope some
+    metres wide: the ground at the mouth may be metres above the track. The track arrives no
+    higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -536,14 +544,23 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     g = ground(q[:, 0], q[:, 1])
     candidates = []
     if beds.end_tree is not None:
-        candidates = [beds.end_tags[i] for i in sorted(beds.end_tree.query(shapely.points(q)[0], predicate="dwithin",
-                                                                            distance=0.01).tolist())]
+        near = beds.end_tree.query(shapely.points(q)[0], predicate="dwithin", distance=0.01)
+        candidates = [beds.ends[i] for i in sorted(near.tolist())]
     if not candidates:
-        candidates = [TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False})]
+        candidates = [(q, TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False}))]
     levels = []
-    for approach in candidates:
+    for line, approach in candidates:
         bed, road, ys = beds.classify(approach, q, g)
-        levels.append(float(ys[0]) if road[0] != 0 else float(g[0]) + LIFT[int(bed[0])])
+        if road[0] != 0:
+            levels.append(float(ys[0]))
+            continue
+        terrain = float(g[0])
+        if tt.tunnel and len(line) > 1:
+            d = np.array([m for m in MOUTH_APPROACH if m <= LineString(line).length])
+            at = shapely.get_coordinates(shapely.line_interpolate_point(LineString(line), d))
+            climb = ground(at[:, 0], at[:, 1]) + structures.tunnel_grade(tags, structures.RAIL) * d
+            terrain = min(terrain, float(np.min(climb, initial=np.inf)))
+        levels.append(terrain + LIFT[int(bed[0])])
     return min(levels)
 
 
