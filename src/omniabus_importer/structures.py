@@ -94,6 +94,8 @@ ROOM_TOLERANCE = ROOF_SLACK + FLOOR_SLACK  # m the room (ceiling - floor) may va
 MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
 MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
+LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
+MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
 COVERED_MIN_LENGTH = 50.0  # m: shorter covered=yes systems without tunnel:name / tunnel=covered get no box
 PATH_HIGHWAYS = ("footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor", "platform",
@@ -1732,6 +1734,8 @@ class _Bore:
     right: np.ndarray = None
     lo: np.ndarray = None  # lowest floor and highest ceiling of what this tube holds
     hi: np.ndarray = None
+    top: np.ndarray = None  # what its ceiling may reach at most (a low mouth; inf elsewhere) ...
+    need: np.ndarray = None  # ... and must reach at least
 
     def __post_init__(self):
         n = len(self.p)
@@ -1739,6 +1743,8 @@ class _Bore:
         self.keep = np.ones(n, bool)
         self.left, self.right = np.full(n, self.half), np.full(n, self.half)
         self.lo, self.hi = self.floor.copy(), self.floor + self.height
+        self.top = np.full(n, np.inf)
+        self.need = self.floor + min(MIN_ROOM.get(self.carries, MIN_ROOM[ROAD]), self.height)
 
 
 def _widen(h: _Bore, g: _Bore) -> None:
@@ -1779,6 +1785,8 @@ def _widen(h: _Bore, g: _Bore) -> None:
         h.right[jk] = max(h.right[jk], to_right[k] - off[k])
         h.lo[jk] = min(h.lo[jk], g.lo[k])
         h.hi[jk] = max(h.hi[jk], g.hi[k])
+        h.top[jk] = min(h.top[jk], g.top[k])
+        h.need[jk] = max(h.need[jk], g.need[k])
     g.keep &= ~over
 
 
@@ -1801,6 +1809,20 @@ def _merge_overlaps(bores: list[_Bore]) -> None:
         for hi in tree.query(lines[gi].buffer(g_ext + widest + SHARED_GAP)):
             if order[hi] > order[gi]:  # (a footway or a tram beside a road in one bore, too)
                 _widen(bores[hi], bores[gi])
+
+
+def _mouth_ceiling(room: np.ndarray, height: float, a: int, b: int) -> np.ndarray:
+    """Highest clear height at every station of a tube with a low mouth before station `a` and / or
+    behind station `b` (between them the ground covers the full `height`): one ceiling along each
+    mouth, what the ground covers all along it, up to the first covered station. From there it
+    rises by MOUTH_RISE per station up to `height`; no limit further in (inf)."""
+    i = np.arange(len(room))
+    out = np.full(len(room), np.inf)
+    if a > 0:
+        out = np.minimum(out, float(room[:a].min()) + MOUTH_RISE * np.maximum(i - a, 0))
+    if b < len(room) - 1:
+        out = np.minimum(out, float(room[b + 1:].min()) + MOUTH_RISE * np.maximum(b - i, 0))
+    return np.where(out < height, out, np.inf)
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -1840,6 +1862,9 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
         b.right = np.where(gaps, np.maximum(b.right, maximum_filter1d(np.where(widened, b.right, 0.0), k)), b.right)
         b.lo = np.where(gaps, np.minimum(b.lo, minimum_filter1d(np.where(widened, b.lo, np.inf), k)), b.lo)
         b.hi = np.where(gaps, np.maximum(b.hi, maximum_filter1d(np.where(widened, b.hi, -np.inf), k)), b.hi)
+        b.top = np.where(gaps, np.minimum(b.top, minimum_filter1d(np.where(widened, b.top, np.inf), k)), b.top)
+        b.need = np.where(gaps, np.maximum(b.need, maximum_filter1d(np.where(widened, b.need, -np.inf), k)), b.need)
+    b.hi = np.minimum(b.hi, np.maximum(b.top, b.need))  # a low mouth stays low, whatever the tube takes in
     room = b.hi - b.lo
     out = []
     for i, j in _runs(b.keep):
@@ -1893,7 +1918,9 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     another tunnel way continues, or one its profile keeps underground (`StructureWay.buried`), is
     no portal. From a portal the tube begins only where the ground covers its roof (within
     BURIED_TOLERANCE); the ramp in front of it is an open cutting (carved down to its floor by
-    the structures pass), and a tunnel whose roof the ground covers nowhere is all cutting."""
+    the structures pass). Where the ground covers at least a lower roof (MIN_ROOM) right from the
+    portal, the tube begins with that for up to LOW_MOUTH: what runs over the mouth (the outer track
+    on an embankment) cannot be cut open. A tunnel whose roof the ground covers nowhere is all cutting."""
     tubes, holes, cuttings = [], [], []
     # Footway / path tunnels (passages under a station, a subway under a street) are no tube:
     # they stay underground, with nothing at the surface (their path is drawn at its level).
@@ -1981,11 +2008,13 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             return True
         # An open chain ending there brings the surface to that end.
         return any(o in opened for o in at_end.get(n, []) if o != k)
-    trims: dict[int, tuple[int, int, tuple[bool, bool]]] = {}
+    # first and last station of the tube, its portals, first and last station with the full clear height
+    trims: dict[int, tuple[int, int, tuple[bool, bool], tuple[int, int]]] = {}
     # Cover judged on the centreline (a tunnel along a hillside is covered though the valley side
     # of its wall is not; the cover fill takes care of that side).
-    buried_at = {k: c["floor"] + c["height"] + TUBE_SHELL <= ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE
-                 for k, c in enumerate(bored) if not c["at_grade"]}
+    room_at = {k: ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE - TUBE_SHELL - c["floor"]
+               for k, c in enumerate(bored) if not c["at_grade"]}
+    buried_at = {k: bored[k]["height"] <= room for k, room in room_at.items()}
     changed = True
     while changed:
         changed = False
@@ -1997,28 +2026,42 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             buried = buried_at[k]
             i0 = int(np.argmax(buried)) if portals[0] else 0
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
+            full = (i0, i1)
+            if buried.any():  # a lower mouth where the ground covers that (an underpass begins right at the tracks)
+                low = room_at[k] >= min(MIN_ROOM.get(c["carries"], MIN_ROOM[ROAD]), c["height"])
+                while i0 > 0 and low[i0 - 1]:
+                    i0 -= 1
+                while i1 < len(p) - 1 and low[i1 + 1]:
+                    i1 += 1
+                # Only where that brings the tube (nearly) to its portal: a ramp down stays open.
+                if s[full[0]] - s[i0] > LOW_MOUTH or s[i0] > HOLE_OUTWARD:
+                    i0 = full[0]
+                if s[i1] - s[full[1]] > LOW_MOUTH or s[-1] - s[i1] > HOLE_OUTWARD:
+                    i1 = full[1]
             trimmed = i0 > 0 or i1 < len(p) - 1
             if not buried.any() or i1 <= i0 or (trimmed and s[i1] - s[i0] < MIN_TUBE_LENGTH):
                 if any(bored[o]["at_grade"] for e in (0, 1) for o in at_end.get(c["ends"][e], []) if o != k):
                     # A branch of a covered box (a ramp joining it at ground level) stays in a tube:
                     # the box has no portal there to open onto.
-                    trims[k] = (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]))
+                    trims[k] = (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]), (0, len(p) - 1))
                     continue
                 opened.add(k)
                 changed = True
                 continue
-            trims[k] = (i0, i1, portals)
+            trims[k] = (i0, i1, portals, full)
     for k, c in enumerate(bored):
         p, floor = c["p"], c["floor"]
         if k in opened:
             cuttings.append((p, floor, c["half"]))
             continue
-        i0, i1, portals = trims.get(k, (0, len(p) - 1, (not c["inner"][0], not c["inner"][1])))
+        i0, i1, portals, full = trims.get(k, (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]), (0, len(p) - 1)))
         for a, b in ((0, i0), (i1, len(p) - 1)):
             if b > a:
                 cuttings.append((p[a:b + 1], floor[a:b + 1], c["half"]))
         bores.append(_Bore(c["osm_id"], c["shape"], c["carries"], c["flags"], p[i0:i1 + 1], floor[i0:i1 + 1],
                            c["width"] / 2, c["height"], portals[0], portals[1]))
+        bores[-1].top[:] = bores[-1].floor + _mouth_ceiling(room_at[k][i0:i1 + 1], c["height"], full[0] - i0, full[1] - i0) \
+            if full != (i0, i1) else np.inf
     _merge_overlaps(bores)
     for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
         for i, j in _runs(b.keep):

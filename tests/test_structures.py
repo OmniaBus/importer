@@ -1856,6 +1856,124 @@ def test_a_tube_starts_where_the_ground_covers_its_roof_and_the_ramp_before_it_i
     assert len(holes) == 2  # the new portal at x0 and the buried far end
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_an_underpass_begins_with_a_lower_ceiling_where_its_full_height_is_not_covered_yet(turned):
+    """Wiener Strasse under the Westbahn: the road dips from 6.0 m to 7.5 m below the tracks over the first
+    12 m. That stretch was left an open cutting, which nothing digs through the track bed over it."""
+    s = np.arange(0.0, 61.0, 2.0)
+    floor = -np.interp(s, [0.0, 12.0, 60.0], [5.0, 6.5, 6.5])
+    pts = [[0, 0], [60, 0]]
+    if turned:
+        pts, floor = pts[::-1], floor[::-1]
+    w = _way(7, [1, 2], pts, floor, half=6.5, bridge=False, tunnel="yes", layer=-1)
+    tubes, holes, cuts = st.build_tubes([w], _flat(0.0))
+    assert not cuts and len(holes) == 2
+    ends = [tb for tb in tubes if np.abs(tb.pts[:, 0]).min() < 0.1]
+    assert len(ends) == 1 and ends[0].portal_end == turned and ends[0].portal_start == (not turned)
+    for tb in tubes:
+        assert tb.height >= st.MIN_ROOM[st.ROAD] - 1e-6
+        assert np.max(tb.y + tb.height) + st.TUBE_SHELL <= st.BURIED_TOLERANCE + st.ROOF_SLACK + 1e-6
+    assert max(tb.height for tb in tubes) == pytest.approx(5.5, abs=0.31), "further in the full height"
+
+
+def _steps(*at):
+    """Ground that steps along x: ((x up to, height), ..., height behind)."""
+    def ground(x, z):
+        x = np.asarray(x, float)
+        h = np.full(x.shape, float(at[-1]))
+        for end, y in reversed(at[:-1]):
+            h = np.where(x < end, y, h)
+        return h
+    return ground
+
+
+def _mouth_road(osm_id=7, z=0.0, half=3.5, length=60.0):
+    return _way(osm_id, [osm_id * 10, osm_id * 10 + 1], [[0, z], [length, z]], -6.5, half=half, bridge=False,
+                tunnel="yes", layer=-1)
+
+
+def _check_mouth(tubes, ground, floor=-6.5):
+    """No roof out of the ground, room for a bus, no pit beside the road."""
+    for tb in tubes:
+        crown = tb.y + tb.height + st.TUBE_SHELL
+        assert np.max(crown - ground(tb.pts[:, 0], tb.pts[:, 1])) <= st.BURIED_TOLERANCE + st.ROOF_SLACK + 1e-6
+        assert tb.height >= st.MIN_ROOM[st.ROAD] - 1e-6
+        assert np.min(tb.y) >= floor - st.FLOOR_SLACK - 1e-6
+
+
+@pytest.mark.parametrize("low", [1.0, 3.0, 9.0])  # m: one station, two, five
+@pytest.mark.parametrize("carriageways", [1, 2])
+def test_no_roof_of_a_low_mouth_stands_out_of_the_ground(low, carriageways):
+    ground = _steps((low, -1.7), 0.0)
+    ways = [_mouth_road(7 + k, 8.5 * k) for k in range(carriageways)]
+    tubes, holes, cuts = st.build_tubes(ways, ground)
+    assert not cuts and min(tb.pts[:, 0].min() for tb in tubes) < 0.1
+    assert max(tb.width for tb in tubes) > 15.0 or carriageways == 1, "both carriageways in one tube"
+    assert max(tb.height for tb in tubes) == pytest.approx(5.5, abs=0.31)
+    _check_mouth(tubes, ground)
+
+
+@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.2, -1.2)])  # the second: MIN_ROOM for the host
+def test_a_tube_that_takes_in_a_low_mouth_stays_under_the_ground_there(host_floor, ceiling):
+    """The embankment reaches the mouth of the wider carriageway, not that of the one beside it."""
+    def ground(x, z):
+        return np.where((np.asarray(x, float) < 9.0) & (np.asarray(z, float) > 4.0), -1.7, 1.0)
+    wide = _way(7, [1, 2], [[0, 0], [60, 0]], host_floor, half=4.0, bridge=False, tunnel="yes", layer=-1)
+    tubes, _, cuts = st.build_tubes([wide, _mouth_road(8, 8.5)], ground)
+    assert not cuts and max(tb.width for tb in tubes) > 15.0
+    roof = [float(np.interp(4.0, tb.pts[:, 0], tb.y)) + tb.height for tb in tubes
+            if tb.pts[:, 0].min() <= 4.0 <= tb.pts[:, 0].max()]
+    assert roof and ceiling - 1e-6 <= max(roof) <= ceiling + st.ROOF_SLACK + 1e-6
+    assert all(tb.height >= 4.0 - 1e-6 for tb in tubes)
+
+
+@pytest.mark.parametrize("carries, floor, half, ceiling", [(st.ROAD, -5.1, 3.5, 0.4), (st.RAIL, -6.5, 2.0, 0.0)])
+def test_a_low_mouth_does_not_lower_the_tube_further_in(carries, floor, half, ceiling):
+    """A carriageway that climbs, or a railway, beside the road in one tube: its full height again."""
+    ground = _steps((9.0, -1.7), 3.0)
+    s = np.arange(0.0, 121.0, 2.0)
+    y = np.interp(s, [0.0, 20.0, 40.0], [-6.5, -6.5, floor]) + (st.TRACK_HEIGHT if carries == st.RAIL else 0.0)
+    beside = _way(8, [3, 4], [[0, 8.0], [120, 8.0]], y, carries=carries, half=half, bridge=False, tunnel="yes", layer=-1)
+    tubes, _, _ = st.build_tubes([_mouth_road(length=120.0, half=4.0), beside], ground)
+    roof = [float(np.interp(60.0, tb.pts[:, 0], tb.y)) + tb.height for tb in tubes
+            if tb.pts[:, 0].min() <= 60.0 <= tb.pts[:, 0].max()]
+    assert len(roof) == 1 and roof[0] == pytest.approx(ceiling, abs=0.01)
+
+
+def test_a_low_mouth_keeps_room_for_a_higher_carriageway_it_takes_in():
+    """The embankment ends over the mouth of the lower road; the one 1.9 m higher beside it is covered."""
+    def ground(x, z):
+        return np.where((np.asarray(x, float) < 9.0) & (np.asarray(z, float) < 4.0), -1.7, 3.0)
+    higher = _way(8, [3, 4], [[0, 8.5], [60, 8.5]], -4.6, half=3.5, bridge=False, tunnel="yes", layer=-1)
+    tubes, _, _ = st.build_tubes([_mouth_road(half=4.0), higher], ground)
+    roof = [float(np.interp(4.0, tb.pts[:, 0], tb.y)) + tb.height for tb in tubes
+            if tb.pts[:, 0].min() <= 4.0 <= tb.pts[:, 0].max()]
+    assert len(roof) == 1 and roof[0] >= -4.6 + st.MIN_ROOM[st.ROAD] - 1e-6
+
+
+def test_a_short_tunnel_may_have_a_low_mouth_at_both_ends():
+    ground = _steps((5.0, -1.7), (19.0, 0.0), -1.5)
+    tubes, holes, cuts = st.build_tubes([_mouth_road(length=24.0)], ground)
+    assert not cuts and len(holes) == 2
+    _check_mouth(tubes, ground)
+
+
+def test_a_low_mouth_has_one_ceiling_as_high_as_the_ground_allows_all_along_it():
+    ground = _steps((4.0, -1.0), (9.0, -1.8), 0.0)
+    tubes, _, cuts = st.build_tubes([_mouth_road()], ground)
+    assert not cuts
+    mouth = next(tb for tb in tubes if tb.portal_start)
+    assert mouth.height == pytest.approx(6.5 - 1.8 + st.BURIED_TOLERANCE - st.TUBE_SHELL, abs=st.ROOM_TOLERANCE)
+    _check_mouth(tubes, ground)
+
+
+@pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.0)])  # too long; no room for a bus
+def test_where_no_low_mouth_fits_the_ramp_stays_an_open_cutting(low, ground_low):
+    tubes, _, cuts = st.build_tubes([_mouth_road()], _steps((low, ground_low), 0.0))
+    assert len(cuts) == 1 and cuts[0][0][:, 0].max() == pytest.approx(low, abs=2.0)
+    assert min(tb.pts[:, 0].min() for tb in tubes) == pytest.approx(low, abs=2.0)
+
+
 def test_a_tunnel_the_ground_covers_nowhere_is_no_tube():
     """An underground car park helix mapped at street level (tunnel=yes, ground everywhere above
     the roof): an open cutting, no box standing on the street."""
