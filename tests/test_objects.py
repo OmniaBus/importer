@@ -780,6 +780,20 @@ def test_no_bollard_in_the_way_of_a_bus():
     assert at[1] in got and at[3] in got  # beside the road, and on a road without buses: as mapped
 
 
+def test_a_bollard_on_a_narrow_island_between_two_bus_roads_stays():
+    """No spot there has the full clearance to both roads, but it is in no bus's way."""
+    from omniabus_importer.roadside import Carriageways, keep_off_carriageways
+    half = line([1, 2], [[0, 0], [100, 0]], "secondary").prof.width / 2
+    for gap in (1.2, 3.0):
+        far = 2 * half + gap
+        lines = [line([1, 2], [[0, 0], [100, 0]], "secondary"), line([3, 4], [[0, far], [100, far]], "secondary")]
+        osm = OsmFurniture()
+        osm.bollards = [np.array([50.0, half + gap / 2]), np.array([60.0, 1.0])]
+        roads = Carriageways(lines, (), {0, 1})
+        kept = keep_off_carriageways(place_furniture(lines, osm, {}, lambda tags: "bus_stop.pole"), roads, bus_roads=roads)
+        assert [(o.x, o.z) for o in kept] == [(50.0, half + gap / 2)]  # as mapped; the one on the road is gone
+
+
 def test_odd_numeric_tags_are_ignored_not_fatal():
     # "²".isdigit() is True but int("²") fails: such tag values must not abort a build.
     assert maxspeed("²") is None and maxspeed("5" * 40) is None

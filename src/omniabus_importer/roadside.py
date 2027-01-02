@@ -177,6 +177,11 @@ class Carriageways:
             return None
         return shapely.union_all([self.polys[i] for i in sorted(hits)])
 
+    def on_road(self, xz) -> bool:
+        """Whether the point lies on a carriageway."""
+        from shapely.geometry import Point
+        return self.tree is not None and len(self.tree.query(Point(float(xz[0]), float(xz[1])), predicate="intersects")) > 0
+
     def clear(self, xz, clearance: float = KERB_CLEARANCE, steps: int = 4) -> np.ndarray | None:
         """`xz` moved the shortest way out until it is `clearance` metres outside every carriageway;
         None if no such spot is found within `steps` moves (an object boxed in by roads)."""
@@ -289,6 +294,8 @@ def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float =
             p = (o.x, o.z) if bus_roads is None else bus_roads.clear((o.x, o.z), clearance)
             if p is not None and math.hypot(p[0] - o.x, p[1] - o.z) <= BOLLARD_SHIFT:
                 o.x, o.z = float(p[0]), float(p[1])
+                out.append(o)
+            elif not bus_roads.on_road((o.x, o.z)):  # on an island too narrow for the clearance
                 out.append(o)
             continue
         size = footprint(o)
