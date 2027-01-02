@@ -364,3 +364,25 @@ def test_a_tram_tunnel_has_its_portal_at_the_surface_track_and_stays_buried_at_a
     east = max((p for t in tram for p in t["view"]), key=lambda p: float(p[0]))
     assert view.height(east[0], east[2]) >= east[1] + st.TRAM_TUBE_HEIGHT, "the east end stays buried"
     assert 402 not in set(view.roads())
+
+
+def test_a_road_runs_level_under_the_tracks_of_a_solid_embankment(osm, tmp_path, flat_dem):
+    import rasterio
+    with rasterio.open(flat_dem, "r+") as ds:  # a railway embankment 6 m high across the main road, no opening
+        h = ds.read(1)
+        x = (ds.transform.c + (np.arange(ds.width) + 0.5) * ds.transform.a - LON0) * 74_100.0
+        ds.write((h + np.interp(np.abs(x - 80.0), [30.0, 38.0], [6.0, 0.0])).astype(np.float32), 1)
+    make_town(osm)
+    for k, dx in enumerate(range(52, 110, 5)):
+        for j, dy in enumerate((-300, -12, 0, 12, 300)):
+            osm.node(1000 + 10 * k + j, dx, dy)
+        n = [1000 + 10 * k + j for j in range(5)]
+        osm.way(1000 + 10 * k, n[:2], railway="rail")
+        osm.way(1001 + 10 * k, n[1:3], railway="rail", bridge="yes", layer="1")
+        osm.way(1002 + 10 * k, n[2:4], railway="rail", bridge="yes", layer="1")
+        osm.way(1003 + 10 * k, n[3:], railway="rail")
+    out = tmp_path / "r"
+    build_town_region(osm.write(tmp_path / "t.osm.pbf"), flat_dem, out, samples=129)
+    v = RegionView(out).triangles("roads").reshape(-1, 3)
+    road = v[(np.abs(v[:, 2]) < 6.0) & (np.abs(v[:, 0] - 80) < 60)]
+    assert np.ptp(road[:, 1]) < 1.0, "it does not climb to the tracks"

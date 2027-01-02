@@ -56,6 +56,14 @@ truss, suspension and cable-stayed bridges).
   `layer` tag changes along it (no junction there) stays one chain; it is solved at its highest
   layer ahead of that layer's other decks and clears every deck built before it. Known limit:
   two such bridges crossing each other's lower part (a scissor) are only cleared in one order.
+- **Roads under a railway bridge**: some terrain models carry the embankment through under a
+  railway bridge. Where the terrain at the crossing is less than 3 m below the tracks
+  (`BURIED_ROOM`; track level: between the terrain at the abutments of all bridge ways joined
+  to each other, the nearer the more), it does not count as the road's ground around that crossing, under the bridge and
+  12 m beside the track bed (`BURIED_MARGIN`): the road runs through smoothly instead of climbing
+  to the tracks. A road with no other terrain at all keeps what it has. Known limit: where the
+  bridge's end nodes are mapped inside the opening, the track level reads too low and an open
+  underpass loses a few decimetres of its dip.
 - **Merging decks** (a ramp joining or leaving a deck at a node, the two leaving it within
   30° of each other): the solve holds the lower-class deck level with the other where their
   surfaces touch, up to 80 m from the node (`profile_solve._level_ties`), so merging lanes
