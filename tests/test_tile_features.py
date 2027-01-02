@@ -727,6 +727,13 @@ def test_opened_shapes_are_valid():
     assert not raw.is_valid, "the case that needs the repair"
     assert _opened(house, 1.0, 5.0).is_valid
     _leftovers(house, box(-20, -4, 20, 4))
+    # Two ribbons of a fuzz run: the mitred shrinking buffer loses one of them.
+    road = Polygon([(2005.46641514465, -457.8349301269487), (1975.657205660626, -442.7474557495196),
+                    (1980.173076164548, -433.82518509728055), (1996.5509995565396, -442.1146199333368),
+                    (1993.3364928115843, -439.86027381993165), (2009.1385124311946, -417.3279313596941),
+                    (2014.4602579366265, -421.0600922318185), (1998.871104526643, -443.28890549458737),
+                    (2009.982285648572, -448.91265947470964)])
+    assert _opened(road, 2.0).area > 0.98 * road.area
 
 
 def test_leftovers_that_become_too_small_go_as_well():
@@ -804,12 +811,31 @@ def test_a_house_keeps_both_sides_of_a_bus_road_through_it():
             def turn(g):
                 return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
             surface = [turn(box(-20, side - 4.0, 40, side + 4.0))]
-            roads = _as_wide_as_the_road([Passage(1, turn(LineString([(-20, 0), (40, 0)])), 4.0, 4.0, 0.0)], surface)
             house = turn(box(0, -15, 20, 12))
+            roads = _as_wide_as_the_road([Passage(1, turn(LineString([(-20, 0), (40, 0)])), 4.0, 4.0, 0.0)], surface)
             left = _out_of_the_way(_house(house), roads, surface).footprint
             assert house.difference(left).area < 0.5, (a, side)
             standing = left.difference(building_opening(left, roads[0])[1])
             assert standing.intersection(surface[0]).area < 1e-3, (a, side)
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.1, 0.5, 0.9])
+def test_a_house_over_two_bus_roads_side_by_side_stays_whole(gap):
+    from shapely import affinity
+    from shapely.geometry import LineString, box
+    from omniabus_importer.buildings import Passage, building_opening
+    from omniabus_importer.tile_build import _as_wide_as_the_road, _out_of_the_way
+    y = 4.0 + gap / 2
+    for a in np.linspace(1.0, 179.0, 40):
+        def turn(g):
+            return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
+        surface = [turn(box(-30, s * y - 3.5, 30, s * y + 3.5)) for s in (-1, 1)]
+        roads = _as_wide_as_the_road([Passage(i, turn(LineString([(-30, s * y), (30, s * y)])), 4.0, 4.0, 0.0)
+                                      for i, s in enumerate((-1, 1))], surface)
+        house = turn(box(-8, -20, 8, 20))
+        left = _out_of_the_way(_house(house), roads, surface).footprint
+        assert house.difference(left).area < 0.5, a
+        assert all(building_opening(left, p) is not None for p in roads)
 
 
 def test_a_long_wall_along_a_bus_road_gives_way_though_it_falls_apart():

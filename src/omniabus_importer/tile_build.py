@@ -807,7 +807,10 @@ MIN_LEFTOVER = 4.0  # m2, likewise
 def _opened(g, width: float, mitre_limit: float = 1.5):
     """`g` without what is narrower than `width`. The default limit keeps right-angled corners and
     cuts off sharp points, a high one keeps those wider than `width` at their foot."""
-    out = g.buffer(-width / 2, join_style="mitre").buffer(width / 2, join_style="mitre", mitre_limit=mitre_limit)
+    core, whole = g.buffer(-width / 2, join_style="mitre"), g.buffer(-width / 2)
+    if core.area < 0.9 * whole.area - 1.0:  # (GEOS now and then loses a part of a mitred one)
+        core = whole
+    out = core.buffer(width / 2, join_style="mitre", mitre_limit=mitre_limit)
     return shapely.union_all(_polygon_parts(out))  # (the union repairs a mitred ring that crosses itself)
 
 
@@ -884,8 +887,11 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
     cuts = [found[1] for found in (building_opening(poly, p) for p in roads) if found is not None]
     hole = shapely.union_all(cuts)
     if cuts:
-        slivers = _leftovers(poly, hole)
-        poly = max(_polygon_parts(poly.difference(shapely.union_all(slivers))), key=lambda p: p.area, default=poly)
+        for sliver in _leftovers(poly, hole):
+            # One that holds the house together stays, like the wall between two passages side by side.
+            apart = sorted(_polygon_parts(poly.difference(sliver.buffer(STRIP))), key=lambda p: -p.area)
+            if all(p.difference(hole).area < MIN_LEFTOVER for p in apart[1:]):
+                poly = max(_polygon_parts(poly.difference(sliver)), key=lambda p: p.area, default=poly)
         if poly.difference(hole).area < MIN_LEFTOVER:
             return None
     if surfaces:
