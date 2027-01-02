@@ -445,6 +445,26 @@ def test_tunnel_mouth_where_the_track_comes_uphill(tmp_path):
     assert t.y[0] == pytest.approx(294.0 + rail.LIFT[rail.BALLAST], abs=0.01)
 
 
+def _bridge_line(b):
+    for i, x in enumerate((-300, -200, 200, 300)):
+        b.node(1 + i, x, 0)
+    b.way(10, [1, 2], railway="rail")
+    b.way(11, [2, 3], railway="rail", bridge="yes", layer="1")
+    b.way(12, [3, 4], railway="rail")
+
+
+def test_bridge_end_down_on_the_slope_of_the_embankment(tmp_path):
+    """Voestschleife, 34 routes: the OSM node lies 4 m down the end slope of the embankment; the bridge
+    started there and hung too low over the road."""
+    def ground(x, z):  # the embankment ends 8 m before the bridge ends, its slope reaches under the bridge
+        return np.interp(np.abs(np.asarray(x, float)), [192.0, 208.0], [292.0, 300.0])
+    plan = _plan(tmp_path, _bridge_line, ground)
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y == pytest.approx(PORTAL, abs=0.35)  # (12 m before the bridge, at a railway's 2.5 %)
+    for u in (u for u in plan.tracks if u.way.osm_id != 11):
+        assert u.y == pytest.approx(PORTAL, abs=0.5), u.y  # the track does not go down the slope
+
+
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
     """tracks=2 copies are tied to the neighbouring ways: their tunnel ramps from the portals."""
     plan = _plan(tmp_path, lambda b: _tunnel_line(b, tracks="2"))

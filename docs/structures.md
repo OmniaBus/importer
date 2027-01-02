@@ -97,6 +97,9 @@ truss, suspension and cable-stayed bridges).
   the ground 2–6 m before it at the tunnel's grade, not simply the ground at the OSM node: a terrain
   model shows the wall over the mouth as a slope, and the node often lies up on it (4 m above the
   track at Linz's Bahnhofstraße, where the tunnel then came up through the street).
+- **Level of a rail bridge end**: the mirror image. The node may lie down on the end slope of the
+  embankment, so the track arrives no lower than it can get down to from the ground 2–12 m before the
+  bridge at its grade (4 m at Linz's Voestschleife, which hung too low over the road).
 - **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
   portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
   portals over the network (straight by distance along any one way), lowered under the same

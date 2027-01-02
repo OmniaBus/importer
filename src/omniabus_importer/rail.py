@@ -55,6 +55,7 @@ SMOOTH_ITERATIONS = 100  # Laplacian steps over the track graph (~20 m smoothing
 LIFT = {BALLAST: 0.35, GRASS: 0.05, PAVED: 0.05}  # m, rail top above the bare-earth model
 FORMATION_DEPTH = 0.65  # m, ballast formation below the rail top (contract)
 MOUTH_APPROACH = (2.0, 4.0, 6.0)  # m before a tunnel mouth where the ground tells how high the track arrives
+ABUTMENT_APPROACH = (2.0, 4.0, 6.0, 8.0, 12.0)  # the same before a bridge (an embankment's slope is wider than a wall's)
 FLAT_BED_DEPTH = 0.05  # m, ground below the rail top on grass/paved beds
 TRACK_SPACING = {RAIL: 4.0, LIGHT_RAIL: 3.2, TRAM: 3.0, NARROW_GAUGE: 3.0, SUBWAY: 3.6, FUNICULAR: 3.0}
 EMBED_TOLERANCE = 1.0  # m beyond the carriageway edge that still counts as in the road (mapping offsets)
@@ -536,7 +537,11 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 
     A tunnel mouth is at the foot of a wall, and a terrain model shows the wall as a slope some
     metres wide: the ground at the mouth may be metres above the track. The track arrives no
-    higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it."""
+    higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it.
+
+    A bridge end is the mirror image: at the top of the embankment's end slope, which the node may
+    lie well down on. The track arrives no lower than it can descend from the ground ABUTMENT_APPROACH
+    before it (the bare-earth model has no bridge in it: nothing but the embankment is up there)."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -555,11 +560,15 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
             levels.append(float(ys[0]))
             continue
         terrain = float(g[0])
-        if tt.tunnel and len(line) > 1:
-            d = np.array([m for m in MOUTH_APPROACH if m <= LineString(line).length])
-            at = shapely.get_coordinates(shapely.line_interpolate_point(LineString(line), d))
-            climb = ground(at[:, 0], at[:, 1]) + structures.tunnel_grade(tags, structures.RAIL) * d
-            terrain = min(terrain, float(np.min(climb, initial=np.inf)))
+        if len(line) > 1:
+            track = LineString(line)
+            d = np.array([m for m in (MOUTH_APPROACH if tt.tunnel else ABUTMENT_APPROACH) if m <= track.length])
+            at = shapely.get_coordinates(shapely.line_interpolate_point(track, d))
+            before, change = ground(at[:, 0], at[:, 1]), structures.tunnel_grade(tags, structures.RAIL) * d
+            if tt.tunnel:
+                terrain = min(terrain, float(np.min(before + change, initial=np.inf)))
+            else:
+                terrain = max(terrain, float(np.max(before - change, initial=-np.inf)))
         levels.append(terrain + LIFT[int(bed[0])])
     return min(levels)
 
