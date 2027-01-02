@@ -557,7 +557,9 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     A bridge end is the mirror image: at the top of the embankment's end slope, which the node may
     lie well down on. The track arrives no lower than it can descend from the ground ABUTMENT_APPROACH
     before it (the bare-earth model has no bridge in it: nothing but the embankment is up there).
-    Neither for a funicular: it may climb at any grade."""
+
+    Neither for a funicular or a rack railway: they may climb at any grade. At a node where a bridge ends in
+    a tunnel mouth the two may get different levels."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -569,6 +571,7 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
         candidates = [beds.ends[i] for i in sorted(near.tolist())]
     if not candidates:
         candidates = [(q, TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False}))]
+    any_grade = tt.kind == FUNICULAR or tags.get("rack") not in (None, "no")
     levels = []
     for line, approach in candidates:
         bed, road, ys = beds.classify(approach, q, g)
@@ -576,7 +579,7 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
             levels.append(float(ys[0]))
             continue
         terrain = float(g[0])
-        if tt.kind != FUNICULAR and len(line) > 1:
+        if not any_grade and len(line) > 1:
             reach = MOUTH_APPROACH if tt.tunnel else ABUTMENT_APPROACH
             track = LineString(_track_before(beds, line, max(reach)))
             d = np.minimum(reach, track.length)

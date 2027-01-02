@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -467,16 +468,39 @@ def test_tunnel_mouth_with_a_very_short_track_before_it(tmp_path):
     assert t.y[0] == pytest.approx(float(_wall(-203, 0)) + 3 * 0.06 + rail.LIFT[rail.BALLAST], abs=0.01)
 
 
-def test_tunnel_mouth_of_a_funicular(tmp_path):
-    """It climbs at 40 % on even ground: no wall, and no limit to its grade."""
+def test_tunnel_mouth_of_a_railway_is_held_to_its_own_grade(tmp_path):
     def build(b):
         for i, x in enumerate((-300, -200, 200)):
             b.node(1 + i, x, 0)
-        b.way(10, [1, 2], railway="funicular")
-        b.way(11, [2, 3], railway="funicular", tunnel="yes", layer="-1")
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3], railway="rail", tunnel="yes", layer="-1")
+    t = next(t for t in _plan(tmp_path, build, _wall).tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(PORTAL + 4 * 0.025, abs=0.01)
+
+
+@pytest.mark.parametrize("tags", [{"railway": "funicular"}, {"railway": "narrow_gauge", "rack": "riggenbach"}])
+def test_tunnel_mouth_of_a_railway_that_climbs_at_any_grade(tmp_path, tags):
+    """40 % on even ground: no wall, and no limit to the grade."""
+    def build(b):
+        for i, x in enumerate((-300, -200, 200)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], **tags)
+        b.way(11, [2, 3], tunnel="yes", layer="-1", **tags)
     plan = _plan(tmp_path, build, lambda x, z: 300.0 + 0.4 * np.asarray(x, float))
     t = next(t for t in plan.tracks if t.way.osm_id == 11)
     assert t.y[0] == pytest.approx(220.0 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+def test_the_track_before_a_mouth_goes_on_along_the_straightest_way():
+    tags = SimpleNamespace(bridge=False, tunnel=False)
+    way = lambda *p: SimpleNamespace(xz=np.array(p, float), tags=tags)  # noqa: E731
+    first = [[0, 0], [2, 0]]
+    main, branch, sharp = [[2, 0], [9, 1]], [[9, 5], [2, 0]], [[2, 0], [2, 9]]  # 8, 36 and 90 degrees
+    for ways in ([main, branch, sharp], [sharp, branch, main]):
+        got = rail._track_before(rail.BedIndex([], ways=[way(*first), *(way(*w) for w in ways)]), np.array(first, float), 6.0)
+        assert got.tolist() == [[0, 0], [2, 0], [9, 1]]
+    alone = rail._track_before(rail.BedIndex([], ways=[way(*first), way(*sharp)]), np.array(first, float), 6.0)
+    assert alone.tolist() == first  # no track goes round a corner
 
 
 def test_bridge_end_on_a_rising_bank_keeps_its_level(tmp_path):
