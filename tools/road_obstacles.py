@@ -211,6 +211,11 @@ def bare_findings(ground: np.ndarray, cls: np.ndarray, elevated: gm.Soup, lanes:
         np.maximum.at(hi, k, v)
         return lo, hi
 
+    def highest(dy):
+        """What the bus meets: the highest corner below BUS_HEIGHT, unless only one above it is a step."""
+        low = np.where(dy < BUS_HEIGHT, dy, -np.inf)
+        return int(np.argmax(low if low.max() > step else dy))
+
     _, k, dy, _ = corners(piece, gi, ti)
     lo, hi = extremes(k, dy, len(piece))
     keep = (lo < BUS_HEIGHT) & (hi > -LEVEL)  # not the ground under a bridge or over a tunnel
@@ -226,14 +231,14 @@ def bare_findings(ground: np.ndarray, cls: np.ndarray, elevated: gm.Soup, lanes:
             if not level[here].any():
                 continue  # above the road everywhere: not the ground this road lies in
             xz, k, dy, road = corners(piece[here], gi[here], ti[here])
-            best = int(np.argmax(dy))
+            best = highest(dy)
             at, height, on = xz[best], dy[best], False
             # Its highest place; of the part a bus passes over, if that is higher than `step` somewhere.
             strip = lanes.cut(piece[here], *extremes(k, road, len(here)))
             own = np.array([i for i, q in enumerate(strip) if q is not None], int)
             if len(own):
                 xz, _, dy, _ = corners(np.array([strip[i] for i in own], dtype=object), gi[here[own]], ti[here[own]])
-                best = int(np.argmax(dy))
+                best = highest(dy)
                 if dy[best] > step or dy[best] >= height:
                     at, height, on = xz[best], dy[best], True
             out.append({"kind": "bare", "x": float(at[0]), "z": float(at[1]), "size": round(float(patches[p].area), 2),

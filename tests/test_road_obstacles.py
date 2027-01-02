@@ -314,3 +314,22 @@ def test_a_tile_is_scanned_with_the_step_and_grid_asked_for(monkeypatch, tmp_pat
     assert ro.scan_tile((str(tmp_path), "14/8842/5675", ["ground.bin"], 0.4, set())) == []
     (step, grid), = asked
     assert step == 0.4 and grid[0].tolist() == [-2, 0, 2] and grid[1].tolist() == [-1, 1]
+
+
+def test_a_road_that_goes_deep_under_the_ground_is_bare_as_far_as_a_bus_is_high():
+    f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(0.0, -8.0)), None, 0.15, GRID)
+    # 40 cm per metre: at 3.2 m the road has gone 8 m; the patch ends with that cell of the ground.
+    assert 2.5 < f["height"] < ro.BUS_HEIGHT and 8 * 4 <= f["size"] <= 10 * 4
+
+
+def test_a_decided_face_is_cut_where_the_grid_lines_cross_its_outline():
+    # A bent sidewalk strip: which corners its triangles join depends on the points on its outline.
+    part = gm.GroundPart(np.array([(0, 0), (19000, 0), (19000, 19000), (16000, 19000), (16000, 3000), (0, 3000)], np.int64), [])
+    part.faces.append(gm.Face(gm.CLASSES.index("sidewalk"), [np.arange(6)], [np.array([0, 3000, 1000, 2500, 0, 2000])]))
+    road = ro._soup(np.array([[[0, 1, 0], [20, 1, 0], [20, 1, 20]], [[0, 1, 0], [20, 1, 20], [0, 1, 20]]], float))
+    tri, _ = ro.ground_under(part, np.array([part.polygon(f) for f in part.faces], dtype=object), flat, GRID, road)
+    whole = gm.mesh(part, flat, *GRID)
+    at = np.random.default_rng(0).uniform([0, 0], [19, 3], (200, 2))
+    a = ro._soup(tri).heights(at, nearest=False)
+    b = gm.Soup(whole.verts, whole.tris[whole.cls == gm.CLASSES.index("sidewalk")]).heights(at, nearest=False)
+    assert np.isfinite(b).all() and np.abs(a - b).max() < 0.002
