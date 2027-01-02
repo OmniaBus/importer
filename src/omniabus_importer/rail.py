@@ -552,7 +552,8 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     A tunnel mouth is at the foot of a wall, and a terrain model shows the wall as a slope some
     metres wide: the ground at the mouth may be metres above the track. The track arrives no
     higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it.
-    Not for a funicular: it may climb at any grade."""
+    Not for a funicular or a rack railway: they may climb at any grade. A bridge that ends at the very
+    node of a tunnel mouth keeps the ground's level there."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -564,6 +565,7 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
         candidates = [beds.ends[i] for i in sorted(near.tolist())]
     if not candidates:
         candidates = [(q, TrackTags(**{**tt.__dict__, "bridge": False, "tunnel": False}))]
+    any_grade = tt.kind == FUNICULAR or tags.get("rack") not in (None, "no")
     levels = []
     for line, approach in candidates:
         bed, road, ys = beds.classify(approach, q, g)
@@ -571,7 +573,7 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
             levels.append(float(ys[0]))
             continue
         terrain = float(g[0])
-        if tt.tunnel and tt.kind != FUNICULAR and len(line) > 1:
+        if tt.tunnel and not any_grade and len(line) > 1:
             track = LineString(_track_before(beds, line, max(MOUTH_APPROACH)))
             d = np.minimum(MOUTH_APPROACH, track.length)
             at = shapely.get_coordinates(shapely.line_interpolate_point(track, d))
