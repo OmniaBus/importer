@@ -1297,8 +1297,9 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
     near the junction: the parapet between them would stand in the other's lane. Such a deck
     is cut where the other comes alongside (at about the same height, TOUCH_DY) or leaves it;
     the pieces alongside have no parapet on that side, the others keep theirs. The cut point is
-    in both pieces, which are open there. Runs shorter than MIN_PIECE join a neighbour (and
-    lose its parapet rather than keep a wall in a lane). Decks of one outline count too
+    in both pieces, which are open there. A run shorter than MIN_PIECE takes
+    the metres it lacks from a long neighbour, which keeps its parapet on the rest, or joins a
+    short one; it has no parapet where either has none. Decks of one outline count too
     (`_close_groups` already drops the parapet of decks alongside for most of their length), and
     so does any carriageway of `roads` the edge of a road deck stands on.
     Returns deck index -> runs [i0, i1, no parapet left, no parapet right] for the decks to
@@ -1330,8 +1331,7 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
         if not state.any() and not between.any():
             continue
         s = arclength(d.pts)
-        # Runs of equal state (a point's state holds for the segment after it); short runs join
-        # the shorter neighbour, touching wherever either touched.
+        # Runs of equal state (a point's state holds for the segment after it).
         runs = []  # [i0, i1, left, right]
         for i in range(len(s) - 1):
             st_ = tuple(bool(state[i, c] or state[i + 1, c] or between[i, c]) for c in (0, 1))
