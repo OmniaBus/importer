@@ -1359,8 +1359,8 @@ def _route_travel(routes: list[Route], to_w, stop_w) -> dict[int, np.ndarray]:
 
 
 def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals: set[int], road_meta, stop_w,
-                    keys: list[str], routes: list[Route], carriageways: Carriageways, building_xz: np.ndarray
-                    ) -> tuple[list[objects.Placed], list[objects.Controller]]:
+                    keys: list[str], routes: list[Route], carriageways: Carriageways, bus_roads: Carriageways,
+                    building_xz: np.ndarray) -> tuple[list[objects.Placed], list[objects.Controller]]:
     """Traffic lights + controllers, signs, stops and street furniture (working frame, ADR 0014).
     `building_xz`: building centres (they tell a town sign from its end sign)."""
     osm = collect_furniture(cfg.pbf, to_w, region_box)
@@ -1372,7 +1372,7 @@ def _placed_objects(cfg: RegionConfig, to_w, region_box, lines, layout, signals:
     route_stops = {sid: (name, p[[0, 2]], travel.get(sid)) for sid, (name, p, o) in stop_w.items() if o >= 0}
     furniture = place_furniture(lines, osm, route_stops, lambda tags: pole_class(keys, tags), index)
     # Poles placed beside one road can land on another (junction corners, parallel carriageways).
-    placed = keep_off_carriageways(lights + signs + furniture, carriageways)
+    placed = keep_off_carriageways(lights + signs + furniture, carriageways, bus_roads=bus_roads)
     for o in placed:  # the pole of a tile.json stop belongs to that stop's tile (contract objects)
         sid = o.params.get("stop")
         if sid is not None:
@@ -2544,7 +2544,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         region_keys(*((west + east) / 2, (south + north) / 2) if cell is None else cell.centre())
     building_xz = np.array([[c.x, c.y] for c in (p.centroid for p in building_polys)], float).reshape(-1, 2)
     placed, controllers = _placed_objects(cfg, to_w, region_box, lines, layout, signals, road_meta, stop_w, keys,
-                                          [*routes, *transit], carriageways, building_xz)
+                                          [*routes, *transit], carriageways,
+                                          Carriageways(lines, layout.junctions, bus_lines), building_xz)
     obj_pos, obj_owner, ctrl_pos, ctrl_owner = _ground_objects(placed, controllers, tiles, owners, h_ref)
     say(f"placed objects: {int((obj_owner >= 0).sum())} objects, {int((ctrl_owner >= 0).sum())} signal controllers")
 

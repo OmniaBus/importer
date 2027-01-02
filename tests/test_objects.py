@@ -757,6 +757,29 @@ def test_no_object_stands_on_a_carriageway():
     assert any(o.cls == "bollard" and (o.x, o.z) == (60.0, 0.0) for o in kept)  # bollards stay where mapped
 
 
+def test_no_bollard_in_the_way_of_a_bus():
+    """Goethestraße, 9 routes: the bollards of an island stood 0.45 m inside the carriageway as it is drawn."""
+    import shapely
+    from omniabus_importer.roadside import KERB_CLEARANCE, Carriageways, keep_off_carriageways
+    lines = [line([1, 2], [[0, 0], [100, 0]], "secondary"), line([3, 4], [[0, 40], [100, 40]], "secondary"),
+             line([2, 5], [[100, 0], [100, -60]], "residential"), line([2, 6], [[100, 0], [160, 0]], "residential")]
+    half = lines[0].prof.width / 2
+    at = [(50.0, half - 0.45), (60.0, half + 2.0), (70.0, 0.0), (50.0, 40.0 + half - 0.45), (100.0, 1.0)]
+    osm = OsmFurniture()
+    osm.bollards = [np.array(p) for p in at]
+    placed = place_furniture(lines, osm, {}, lambda tags: "bus_stop.pole")
+    layout = build_junctions(lines, set(), set())
+    bus = Carriageways(lines, layout.junctions, {0})
+    assert layout.junctions and len(bus.polys) == 2  # the bus road and the junction at its end
+    kept = keep_off_carriageways(placed, Carriageways(lines, layout.junctions), bus_roads=bus)
+    got = sorted((o.x, o.z) for o in kept)
+    edge = shapely.union_all(bus.polys)
+    assert len(got) == 3  # not the ones in the middle of the bus road and of its junction
+    moved = next(p for p in got if p[0] == pytest.approx(50.0, abs=0.01) and p[1] < 20)
+    assert edge.distance(shapely.Point(moved)) == pytest.approx(KERB_CLEARANCE, abs=0.01)
+    assert at[1] in got and at[3] in got  # beside the road, and on a road without buses: as mapped
+
+
 def test_odd_numeric_tags_are_ignored_not_fatal():
     # "²".isdigit() is True but int("²") fails: such tag values must not abort a build.
     assert maxspeed("²") is None and maxspeed("5" * 40) is None

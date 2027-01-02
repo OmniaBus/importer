@@ -8,6 +8,8 @@ the line drives against it.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -127,22 +129,24 @@ MAX_SHIFT = 12.0  # m: an object that would have to move further has no room her
 FOOTPRINTS = {"bus_stop.shelter": (3.0, 1.4), "bench": (1.8, 0.45), "waste_basket": (0.4, 0.8),
               "bicycle_parking": (2.1, 0.8)}
 UNCLAMPED = ("bollard",)  # classes that may stand on the road edge (mapped bollards block lanes on purpose)
+BOLLARD_SHIFT = 1.5  # m a bollard moves off the road of a bus route; one further in is left out (a bus gate is open)
 
 
 class Carriageways:
     """All carriageway areas (road ribbons, junction polygons and the round caps where ways join;
     of bridges only their ends, BRIDGE_END metres, where the deck meets the ground — under the
     deck objects may stand), to keep roadside objects off the road: a pole placed beside one road
-    can land on another one (junction corners, parallel carriageways, links)."""
+    can land on another one (junction corners, parallel carriageways, links). With `only` (indices
+    into `lines`), those of these roads and of the junctions they meet at."""
 
-    def __init__(self, lines: list[RoadLine], junctions=()):
+    def __init__(self, lines: list[RoadLine], junctions=(), only: Collection[int] | None = None):
         import shapely
         from shapely.geometry import LineString
         # Round ends cover the join caps (discs of the road's half width, tile_build._add_junction_caps).
         import shapely.ops
         polys = []
-        for ln in lines:
-            if len(ln.pts) < 2:
+        for li, ln in enumerate(lines):
+            if len(ln.pts) < 2 or (only is not None and li not in only):
                 continue
             if ln.tunnel:  # underground: objects may stand on the ground above it
                 continue
@@ -157,7 +161,8 @@ class Carriageways:
         # (or tunnel) line; one elevated arm does not lift the whole junction.
         polys += [j.polygon.buffer(MESH_SLACK, join_style="mitre") for j in junctions
                   if j.polygon is not None and not j.polygon.is_empty
-                  and not all(lines[a.line].bridge for a in j.arms)]
+                  and not all(lines[a.line].bridge for a in j.arms)
+                  and (only is None or any(a.line in only for a in j.arms))]
         self.polys = [p for p in polys if p.is_valid and not p.is_empty]
         self.tree = shapely.STRtree(self.polys) if self.polys else None
 
@@ -270,16 +275,21 @@ def footprint(o) -> tuple[float, float] | None:
     return min(float(o.params.get("length", size[0])), 12.0), min(float(o.params.get("depth", size[1])), 4.0)
 
 
-def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE) -> list:
+def keep_off_carriageways(placed, carriageways: Carriageways, clearance: float = KERB_CLEARANCE,
+                          bus_roads: Carriageways | None = None) -> list:
     """The placed objects, each (but UNCLAMPED classes) moved at least `clearance` outside the
     carriageways, and those with a footprint until no part of them reaches onto one. An object that
     cannot be cleared (boxed in by roads) is dropped, except a stop pole linked to a route stop
     (tile.json stops need their pole): it takes the nearest free spot, or stays where it is if there
-    is none."""
+    is none. UNCLAMPED classes stay where they are mapped, but off the `bus_roads` (those of bus
+    routes): a carriageway drawn wider than it is reaches over the bollards of the island beside it."""
     out = []
     for o in placed:
         if o.cls in UNCLAMPED:
-            out.append(o)
+            p = (o.x, o.z) if bus_roads is None else bus_roads.clear((o.x, o.z), clearance)
+            if p is not None and math.hypot(p[0] - o.x, p[1] - o.z) <= BOLLARD_SHIFT:
+                o.x, o.z = float(p[0]), float(p[1])
+                out.append(o)
             continue
         size = footprint(o)
         if size is None:
