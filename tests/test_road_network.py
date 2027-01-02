@@ -5,7 +5,7 @@ import shapely
 from rasterio.transform import from_origin
 
 from omniabus_importer import structures as st
-from omniabus_importer.profile_solve import planar_cap
+from omniabus_importer.profile_solve import JunctionArm, JunctionSpec, planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
 from omniabus_importer.tile_build import Terrain, _lines_bbox, _path_tunnel_level
 from conftest import LAT0, LON0, RegionView, build_town_region
@@ -469,6 +469,26 @@ def test_the_tube_has_the_height_its_road_went_down_for(room, top, maxheight, he
     way = st.StructureWay(2, st.ROAD, [2, 3], p, y, 4.0, -1, tags, False, "tunnel")
     (tb,), _, _ = st.build_tubes([way], net.terrain.sample)
     assert tb.height == pytest.approx(height, abs=0.06)
+
+
+def test_a_dip_ends_before_the_next_junction_surface():
+    """A junction at x = 36, its surface from x = 26 on: it keeps its height, and so does the side road."""
+    side = NetWay(4, [4, 5], np.array([[36.0, 0.0], [36.0, 40.0]]), 3.0, False, rank=4)
+    far = NetWay(5, [4, 6], np.array([[36.0, 0.0], [80.0, 0.0]]), 4.0, False, rank=6)
+    arms = [JunctionArm(2, 26.0, False, 10.0, 6, np.array([-1.0, 0.0])), JunctionArm(3, 0.0, True, 10.0, 4, np.array([0.0, 1.0])),
+            JunctionArm(4, 0.0, True, 10.0, 6, np.array([1.0, 0.0]))]
+    junction = JunctionSpec(4, np.array([36.0, 0.0]), arms)
+
+    def heights(room):
+        net, ways = _dam(room, half=26.0, top=3.0, junctions=[junction], extra=[side, far])
+        return net, _along(net, ways), _along(net, [far]), net.profile(side)[1]
+    (_, before, far0, side0), (net, after, far1, side1) = heights(0.0), heights(4.0)
+    at = lambda p, x: np.interp(x, *p.T)  # noqa: E731
+    assert at(after, 14.0) < at(before, 14.0) - 0.2, "the approach goes lower"
+    for x in (26.0, 30.0, 36.0):
+        assert at(after, x) == pytest.approx(at(before, x), abs=0.07)
+    assert np.abs(far1 - far0).max() < 0.07 and np.abs(side1 - side0).max() < 0.07
+    assert net.dips[2][0] > 0.2
 
 
 def test_no_dip_where_the_terrain_shows_no_embankment():
