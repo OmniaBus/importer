@@ -186,6 +186,41 @@ def embankment_dem(tmp_path) -> str:
 
 
 @pytest.mark.parametrize("bus", [False, True])
+def test_a_path_over_the_cutting_of_a_short_bus_tunnel_lies_on_its_tube(osm, tmp_path, embankment_dem, bus):
+    """What the tile build hands on: what crosses, the thin ground over the tube, the road at the mouth not being ground."""
+    with rasterio.open(embankment_dem, "r+") as ds:  # higher: nothing has to be lowered
+        h = ds.read(1)
+        ds.write(np.where(h > 300.0, 300.0 + (h - 300.0) * 3.0, h).astype(np.float32), 1)
+    make_town(osm)
+    for i, (dx, dy) in enumerate(((0, -100), (130, -100), (170, -100), (300, -100), (135, -160), (135, -40))):
+        osm.node(600 + i, dx, dy)
+    for i, dx in enumerate((0, 130, 170, 300)):  # another tunnel beside it, without a bus
+        osm.node(620 + i, dx, -115)
+    for k, tags in ((600, {"highway": "secondary", "lanes": "4"}), (620, {"highway": "residential"})):
+        osm.way(k, [k, k + 1], **tags)
+        osm.way(k + 1, [k + 1, k + 2], tunnel="yes", layer="-1", **tags)
+        osm.way(k + 2, [k + 2, k + 3], **tags)
+    osm.way(610, [604, 605], highway="footway")
+    if bus:
+        osm.relation(501, [("w", w, "") for w in (600, 601, 602)], type="route", route="bus", ref="98",
+                     name="Bus 98", operator="Test Linien")
+    out = tmp_path / "region"
+    build_town_region(osm.write(tmp_path / "scene.osm.pbf"), embankment_dem, out, samples=257)
+    view, _, tunnels, holes = _structures(out)
+    tube = np.vstack([t["view"] for t in tunnels if t["osm_id"] == 601])
+    mouth = tube[np.argmin(tube[:, 0])]
+    if not bus:
+        assert mouth[0] > 136.0, "the cutting stays open under the path"
+        return
+    assert mouth[0] == pytest.approx(130.0, abs=1.0)
+    for x in np.arange(133.5, 142.0, 0.5):  # right behind the mouth, too
+        for side in (-4.0, 0.0, 4.0):
+            assert view.height(x, 100.0 + side) > mouth[1] + st.MIN_ROOM[st.ROAD], f"no ground in the lane at {x}, {side}"
+    for x in (133.0, 134.0):
+        assert view.height(x, 115.0) < mouth[1] + 0.5, f"the cutting of the other tunnel stays free at {x}"
+
+
+@pytest.mark.parametrize("bus", [False, True])
 def test_an_underpass_is_lowered_where_a_bus_runs_and_the_footway_beside_it_follows(osm, tmp_path, embankment_dem, bus):
     """What the tile build hands on: the room a residential road needs (only with a bus route) and the level of
     the footway tunnel's ends beside it."""

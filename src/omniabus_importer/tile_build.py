@@ -2405,14 +2405,16 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # floor, the cover fill over tubes, then ground poking into a bridge deck cut below its
         # underside.
         protect = (road_weight >= 1.0) | (t.terrain.h != before_water)  # roads, water, rail (with slopes)
-        _carve_cuttings(t.terrain, moved([cuttings[k] for k in near(cutting_box)]), protect,
+        open_cuttings = moved([cuttings[k] for k in near(cutting_box)])
+        _carve_cuttings(t.terrain, open_cuttings, protect,
                         moved([carve_lines[k] for k in near(carve_box)] + [rail_lines[k] for k in near(rail_box)]),
                         water_bed)
         # The cover fill: the ground over a tube buries its roof (no terrain inside it).
         near_tubes = near(fill_box)
+        lanes = _near_lines(t.terrain, open_cuttings, t.terrain.spacing)  # no fill beside a tube on them
         structures.fill(t.terrain, [(q, y, *fill_tubes[k][2:])
                                     for k, (q, y, _) in zip(near_tubes, moved([fill_lines[k] for k in near_tubes]))],
-                        protect, water_bed)
+                        protect, water_bed, lanes)
         structures.carve(t.terrain, [_deck_in(t, decks[k]) for k in near(deck_box)])
         if dem_h is not None:
             carved_h = t.terrain.h.copy()

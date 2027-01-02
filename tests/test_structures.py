@@ -1484,6 +1484,24 @@ def test_fill_keeps_higher_ground_and_protected_roads_above_the_crown():
     assert np.all(terrain.h[:, street] == 6.0)
 
 
+def test_thin_fill_falls_off_beside_the_tube_but_not_onto_roads_and_open_cuttings():
+    pts = st.densify(np.array([[-60.0, 0.0], [60.0, 0.0]]), st.DECK_STEP)
+    tube = (pts, np.zeros(len(pts)), 3.75, 3.3, False, False, st.SPAN_COVER)
+    zs = _grid(n=161, sp=1.0).min_z + np.arange(161)
+    beside = (zs >= 7.0) & (zs <= 12.0)
+    mask = np.repeat(beside[:, None], 161, axis=1)
+    dry, wet = np.zeros(mask.shape, bool), mask
+    for kw, kept in (({}, False), ({"protect": mask}, True), ({"protect": mask, "water": dry}, True),
+                     ({"protect": mask, "water": wet}, True), ({"water": dry, "lanes": mask}, True)):
+        terrain = _grid(0.0, n=161, sp=1.0)
+        st.fill(terrain, [tube], **kw)
+        at = dict(zip(zs.round().astype(int), terrain.h[:, 80]))
+        assert at[0] == pytest.approx(3.3 + st.SPAN_COVER)
+        assert at[-10] == pytest.approx(3.3 + st.SPAN_COVER - (10.0 - 3.75 - st.TUBE_SHELL - 1.0) * st.SPAN_SLOPE)
+        assert (at[10] == 0.0) == kept, kw
+        assert at[-20] == 0.0
+
+
 def test_fill_leaves_the_ground_in_front_of_a_portal_to_the_approach_road():
     terrain = _grid(0.0)
     pts = st.densify(np.array([[0.0, 0.0], [100.0, 0.0]]), st.DECK_STEP)
@@ -2071,6 +2089,44 @@ def test_what_crosses_behind_a_road_too_low_to_pass_under_changes_nothing():
     assert _reach(tubes) == _reach(st.build_tubes([w], ground)[0])
     assert [t.cover for t in tubes] == [st.FILL_COVER] * len(tubes)
     assert any("stays open under road 9" in m for m in said)
+
+
+def test_a_road_that_joins_in_the_cutting_keeps_a_tube_from_going_through_it():
+    """It lies at the tunnel's own level (x 8), the road the tube would go on for crosses further out (x 4)."""
+    w, ground = _short_tunnel()
+    said = []
+    for y in (0.2, 1.2):
+        tubes, _, _ = st.build_tubes([w], ground, over=[_over(8.0, y), _over(4.0, 8.0, what="road 10")], say=said.append)
+        assert _reach(tubes) == _reach(st.build_tubes([w], ground)[0])
+    assert [m for m in said if "road 9" in m] == ["warning: tunnel 7 stays open at road 9, which joins it there"] * 2
+    tubes, _, _ = st.build_tubes([w], ground, over=[_over(0.0, 0.2), _over(4.0, 8.0)])  # the junction in front of it
+    assert _reach(tubes)[0] == 0.0
+
+
+def test_a_path_in_front_of_the_mouth_or_beside_the_tunnel_does_not_cross_over_it():
+    w, ground = _short_tunnel()
+    ends = st.Crossing(np.array([[0.0, 0.0], [-10.0, 10.0]]), None, 1.0, "path")
+    beside = st.Crossing(np.array([[0.0, 5.0], [14.0, 5.0]]), None, 1.0, "path")
+    for path in (_over(0.0, None, 1.0), ends, beside):
+        assert _reach(st.build_tubes([w], ground, over=[path])[0]) == _reach(st.build_tubes([w], ground)[0])
+
+
+def test_the_portal_hole_of_a_spanning_tube_is_no_wider_than_it():
+    w, ground = _short_tunnel()
+    (tube,), holes, _ = st.build_tubes([w], ground, over=[_over(8.0, None)])
+    west = min((Polygon(h) for h in holes), key=lambda h: h.bounds[0])
+    assert west.bounds[3] == pytest.approx(tube.width / 2 + st.TUBE_SHELL - 0.05)
+    assert west.bounds[2] == pytest.approx((st.THIN_INSET + 1.5) * 1.6)
+
+
+def test_each_tunnel_is_told_once_with_the_lift_of_its_paths():
+    """A second tunnel behind it that is opened lets the decision run again."""
+    w, ground = _short_tunnel()
+    other = _way(8, [90, 91], [[0, 100], [30, 100]], 0.0, half=3.5, bridge=False, tunnel="yes", layer=-1)
+    said = []
+    st.build_tubes([w, other], ground, over=[_over(8.0, None)], say=said.append)
+    assert len(said) == len(set(said)) == 2
+    assert said[1].startswith("  tunnel 7") and not said[1].endswith(" 0.0 m higher")
 
 
 def test_long_tunnels_and_roads_without_a_bus_route_stay_as_they_are():
