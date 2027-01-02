@@ -1733,6 +1733,8 @@ class _Bore:
     right: np.ndarray = None
     lo: np.ndarray = None  # lowest floor and highest ceiling of what this tube holds
     hi: np.ndarray = None
+    top: np.ndarray = None  # what its ceiling may reach at most (a low mouth; inf elsewhere) ...
+    need: np.ndarray = None  # ... and must reach at least
 
     def __post_init__(self):
         n = len(self.p)
@@ -1740,6 +1742,8 @@ class _Bore:
         self.keep = np.ones(n, bool)
         self.left, self.right = np.full(n, self.half), np.full(n, self.half)
         self.lo, self.hi = self.floor.copy(), self.floor + self.height
+        self.top = np.full(n, np.inf)
+        self.need = self.floor + min(MIN_ROOM.get(self.carries, MIN_ROOM[ROAD]), self.height)
 
 
 def _widen(h: _Bore, g: _Bore) -> None:
@@ -1780,6 +1784,8 @@ def _widen(h: _Bore, g: _Bore) -> None:
         h.right[jk] = max(h.right[jk], to_right[k] - off[k])
         h.lo[jk] = min(h.lo[jk], g.lo[k])
         h.hi[jk] = max(h.hi[jk], g.hi[k])
+        h.top[jk] = min(h.top[jk], g.top[k])
+        h.need[jk] = max(h.need[jk], g.need[k])
     g.keep &= ~over
 
 
@@ -1802,6 +1808,20 @@ def _merge_overlaps(bores: list[_Bore]) -> None:
         for hi in tree.query(lines[gi].buffer(g_ext + widest + SHARED_GAP)):
             if order[hi] > order[gi]:  # (a footway or a tram beside a road in one bore, too)
                 _widen(bores[hi], bores[gi])
+
+
+def _mouth_ceiling(room: np.ndarray, height: float, a: int, b: int) -> np.ndarray:
+    """Clear height at every station of a tube with a low mouth before station `a` and / or behind
+    station `b` (between them the ground covers the full `height`): one ceiling along each mouth,
+    what the ground covers all along it, up to the first covered station; from there it rises by
+    ROOF_SLACK per station (a bigger step would lower the floor beside the road)."""
+    i = np.arange(len(room))
+    out = np.full(len(room), float(height))
+    if a > 0:
+        out = np.minimum(out, float(room[:a].min()) + ROOF_SLACK * np.maximum(i - a, 0))
+    if b < len(room) - 1:
+        out = np.minimum(out, float(room[b + 1:].min()) + ROOF_SLACK * np.maximum(b - i, 0))
+    return out
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -1841,6 +1861,9 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
         b.right = np.where(gaps, np.maximum(b.right, maximum_filter1d(np.where(widened, b.right, 0.0), k)), b.right)
         b.lo = np.where(gaps, np.minimum(b.lo, minimum_filter1d(np.where(widened, b.lo, np.inf), k)), b.lo)
         b.hi = np.where(gaps, np.maximum(b.hi, maximum_filter1d(np.where(widened, b.hi, -np.inf), k)), b.hi)
+        b.top = np.where(gaps, np.minimum(b.top, minimum_filter1d(np.where(widened, b.top, np.inf), k)), b.top)
+        b.need = np.where(gaps, np.maximum(b.need, maximum_filter1d(np.where(widened, b.need, -np.inf), k)), b.need)
+    b.hi = np.minimum(b.hi, np.maximum(b.top, b.need))  # a low mouth stays low, whatever the tube takes in
     room = b.hi - b.lo
     out = []
     for i, j in _runs(b.keep):
@@ -2036,9 +2059,8 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 cuttings.append((p[a:b + 1], floor[a:b + 1], c["half"]))
         bores.append(_Bore(c["osm_id"], c["shape"], c["carries"], c["flags"], p[i0:i1 + 1], floor[i0:i1 + 1],
                            c["width"] / 2, c["height"], portals[0], portals[1]))
-        for a, b in ((i0, full[0]), (full[1] + 1, i1 + 1)):
-            if b > a:  # one ceiling for a low mouth: what the ground covers all along it
-                bores[-1].hi[a - i0:b - i0] = floor[a:b] + float(room_at[k][a:b].min())
+        bores[-1].top[:] = bores[-1].floor + _mouth_ceiling(room_at[k][i0:i1 + 1], c["height"], full[0] - i0, full[1] - i0) \
+            if full != (i0, i1) else np.inf
     _merge_overlaps(bores)
     for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
         for i, j in _runs(b.keep):
