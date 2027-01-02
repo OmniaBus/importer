@@ -1,11 +1,13 @@
 import numpy as np
 import pytest
 import rasterio
+import shapely
 from rasterio.transform import from_origin
 
-from omniabus_importer.profile_solve import planar_cap
+from omniabus_importer import structures as st
+from omniabus_importer.profile_solve import JunctionArm, JunctionSpec, planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
-from omniabus_importer.tile_build import Terrain
+from omniabus_importer.tile_build import Terrain, _lines_bbox, _path_tunnel_level
 from conftest import LAT0, LON0, RegionView, build_town_region
 
 
@@ -334,3 +336,162 @@ def test_a_railway_bridge_of_several_ways_counts_from_abutment_to_abutment():
                            rail(3, [2, 4], [[0, 0], [5, 24]])])
     for b in got:
         assert sorted(map(tuple, b[3])) == [(0, 0), (0, 24), (5, 24)]
+
+
+def _dam(room, half=60.0, crest=2.5, junctions=(), extra=(), top=4.0):
+    """A road along x at 0 m through a 20 m tunnel under a dam `top` m high (crest +-`crest` m, sides 1:1)."""
+    x = np.arange(-160.0, 161.0, 2.0)
+    t = Terrain(np.tile(np.interp(np.abs(x), [crest + 2, crest + 2 + top], [top, 0.0]), (161, 1)).astype(np.float32), 2.0, -160.0, -160.0)
+    west = NetWay(1, [1, 2], np.array([[-half - 10, 0.0], [-10.0, 0.0]]), 4.0, False, rank=6)
+    tube = NetWay(2, [2, 3], np.array([[-10.0, 0.0], [10.0, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room)
+    east = NetWay(3, [3, 4], np.array([[10.0, 0.0], [half + 10, 0.0]]), 4.0, False, rank=6)
+    return RoadNetwork([west, tube, east, *extra], t, 0.1, junctions=list(junctions)), (west, tube, east)
+
+
+def _along(net, ways):
+    p = np.vstack([np.column_stack([net.profile(w)[0][:, 0], net.profile(w)[1]]) for w in ways])
+    return p[np.argsort(p[:, 0], kind="stable")]
+
+
+def test_a_road_goes_down_to_pass_under_a_low_dam():
+    """Donaulaende, 5 routes: 3 m from the road to the tracks over it; the embankment stood in the lane."""
+    before, after = (_along(*_dam(r)) for r in (0.0, 4.0))
+    assert np.interp(0.0, *before.T) > -0.9
+    assert np.interp(0.0, *after.T) == pytest.approx(4.0 - 4.5, abs=0.06), "4 m of room and the roof"
+    grade = np.abs(np.diff(after[:, 1]) / np.maximum(np.diff(after[:, 0]), 1e-6))[np.diff(after[:, 0]) > 0.1]
+    assert grade.max() <= 0.0701
+    assert np.abs(after[np.abs(after[:, 0]) > 50][:, 1] - 0.1).max() < 0.03, "a short dip"
+
+
+def test_a_signed_height_asks_for_no_more():
+    assert _dam(3.7)[0].dips == {}, "the grade between the mouths is enough"
+    net, ways = _dam(3.7, top=3.5)
+    assert np.interp(0.0, *_along(net, ways).T) == pytest.approx(3.5 - 4.2, abs=0.06)
+    assert net.dips[2][1] == 0.0
+
+
+def test_no_dip_where_there_is_room():
+    net, ways = _dam(4.0, top=6.0)
+    assert net.dips == {} and np.array_equal(_along(net, ways), _along(*_dam(0.0, top=6.0)))
+
+
+def test_a_short_approach_gives_a_smaller_dip_and_says_so():
+    net, ways = _dam(4.0, half=14.0, top=3.0)
+    lower, missing = net.dips[2]
+    assert 0.3 < lower and missing > 0.3
+    full, _ = _dam(4.0, top=3.0)
+    assert full.dips[2][0] == pytest.approx(lower + missing, abs=0.05) and full.dips[2][1] == 0.0
+    at = [np.interp(0.0, *_along(*_dam(r, top=3.0)).T) for r in (0.0, 4.0)]
+    assert full.dips[2][0] == pytest.approx(at[0] - at[1], abs=0.05), "lower than without the dip"
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_dips_of_any_layout(seed):
+    """Short tunnels, crests up to the mouths, junctions near them: never a crash, never higher, never steeper."""
+    rng = np.random.default_rng(seed)
+    half, crest, top = rng.uniform(4, 20), rng.uniform(0.0, 1.0), rng.uniform(1.0, 5.0)
+    west, east = -half - rng.uniform(0.5, 60), half + rng.uniform(0.5, 60)
+    x = np.arange(-160.0, 161.0, 1.0)
+    bank = np.interp(np.abs(x), [crest * half, crest * half + rng.uniform(0.1, 3)], [top, 0.0])
+    t = Terrain(np.tile(bank, (161, 1)).astype(np.float32), 1.0, -160.0, -80.0)
+
+    def profile(room):
+        ways = [NetWay(1, [1, 2], np.array([[west, 0.0], [-half, 0.0]]), 4.0, False, rank=6),
+                NetWay(2, [2, 3], np.array([[-half, 0.0], [half, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room),
+                NetWay(3, [3, 4], np.array([[half, 0.0], [east, 0.0]]), 4.0, False, rank=6)]
+        if seed % 2:  # a side road right at the western mouth
+            ways.append(NetWay(4, [2, 5], np.array([[-half, 0.0], [-half, 40.0]]), 3.0, False, rank=4))
+        net = RoadNetwork(ways, t, 0.1)
+        return net, [net.profile(w) for w in ways[:3]]
+    (_, before), (net, after) = profile(0.0), profile(4.0)
+    assert (after[1][1] <= before[1][1] + 1e-6).all()
+    for (p, y), (_, z) in zip(after, before):
+        run = np.linalg.norm(np.diff(p, axis=0), axis=1)
+        steepest = max(float(np.max(np.abs(np.diff(z)) / run)), 0.07)
+        assert (np.abs(np.diff(y)) / run <= steepest + 0.01).all()
+    if 2 in net.dips:
+        lower, missing = net.dips[2]
+        assert lower >= 0.0 and missing >= 0.0
+        assert lower == pytest.approx(float((before[1][1] - after[1][1]).max()), abs=0.7)
+
+
+def test_the_road_is_no_higher_than_without_the_dip_under_an_uneven_embankment():
+    x = np.arange(-160.0, 161.0, 2.0)
+    bank = np.interp(x, [-13, -9, 0, 2, 11, 14.5], [0.0, 4.0, 4.0, 3.45, 3.45, 0.0])
+    t = Terrain(np.tile(bank, (161, 1)).astype(np.float32), 2.0, -160.0, -160.0)
+
+    def profile(room):
+        west = NetWay(1, [1, 2], np.array([[-90.0, 0.0], [-15.0, 0.0]]), 4.0, False, rank=6)
+        tube = NetWay(2, [2, 3], np.array([[-15.0, 0.0], [15.0, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room)
+        east = NetWay(3, [3, 4], np.array([[15.0, 0.0], [90.0, 0.0]]), 4.0, False, rank=6)
+        net = RoadNetwork([west, tube, east], t, 0.1)
+        return net, _along(net, (west, tube, east))
+    (_, before), (net, after) = profile(0.0), profile(4.0)
+    assert 2 in net.dips and after[:, 1].min() < 0.0
+    inside = np.abs(after[:, 0]) <= 15.0
+    assert (after[inside, 1] <= before[inside, 1] + 1e-6).all()
+
+
+def test_a_footway_tunnel_beside_a_lowered_road_begins_on_the_ground_there():
+    """Untere Donaulaende: footways go through the same underpass; no step at their tunnels."""
+    net, ways = _dam(4.0, top=3.0)
+    terrain = net.terrain
+    lines = [(*net.profile(w), 4.0) for w in (ways[0], ways[2])]
+    boxes = _lines_bbox(lines)
+    mouth = np.array([10.0, 6.0])
+    lowered = shapely.MultiPoint(np.array(net.lowered))
+
+    def level_at(p, net_lowered=lowered, **kind):
+        way = st.RawWay(9, [8, 9], np.array([p, p + 20.0]), {"highway": "footway"}, st.PATH, 1.0, -1, **kind)
+        return _path_tunnel_level(way, p, net_lowered, terrain, lines, boxes)
+    level = level_at(mouth, bridge=False, tunnel="tunnel")
+    shaped = Terrain(terrain.h.copy(), terrain.spacing, terrain.min_x, terrain.min_z)
+    carve(shaped, lines, 0.1)
+    assert level == pytest.approx(float(shaped.sample(*mouth)), abs=0.1) and level < -0.5
+    assert level_at(np.array([30.0, 20.0]), bridge=False, tunnel="tunnel") == pytest.approx(0.0), "out of the road's reach"
+    assert level_at(mouth, bridge=True, tunnel=None) is None, "what passes over the road keeps its height"
+    assert level_at(mouth, shapely.MultiPoint(), bridge=False, tunnel="tunnel") is None, "no road goes lower here"
+
+
+def test_an_underpass_right_between_junctions_is_reported():
+    net, ways = _dam(4.0, half=2.0, top=2.0)
+    assert net.dips[2] == (0.0, pytest.approx(2.0, abs=0.1))
+    assert np.array_equal(_along(net, ways), _along(*_dam(0.0, half=2.0, top=2.0)))
+
+
+@pytest.mark.parametrize("room, top, maxheight, height", [
+    (4.0, 3.0, None, 4.0), (4.0, 4.0, None, 4.0), (3.8, 3.5, "3.7", 3.8)])
+def test_the_tube_has_the_height_its_road_went_down_for(room, top, maxheight, height):
+    net, (_, tube, _) = _dam(room, top=top)
+    assert net.dips.get(2, (0, 0))[1] == 0.0
+    tags = {"highway": "tertiary", "tunnel": "yes"} | ({"maxheight": maxheight} if maxheight else {})
+    p, y = net.profile(tube)
+    way = st.StructureWay(2, st.ROAD, [2, 3], p, y, 4.0, -1, tags, False, "tunnel")
+    (tb,), _, _ = st.build_tubes([way], net.terrain.sample)
+    assert tb.height == pytest.approx(height, abs=0.06)
+
+
+def test_a_dip_ends_before_the_next_junction_surface():
+    """A junction at x = 36, its surface from x = 26 on: it keeps its height, and so does the side road."""
+    side = NetWay(4, [4, 5], np.array([[36.0, 0.0], [36.0, 40.0]]), 3.0, False, rank=4)
+    far = NetWay(5, [4, 6], np.array([[36.0, 0.0], [80.0, 0.0]]), 4.0, False, rank=6)
+    arms = [JunctionArm(2, 26.0, False, 10.0, 6, np.array([-1.0, 0.0])), JunctionArm(3, 0.0, True, 10.0, 4, np.array([0.0, 1.0])),
+            JunctionArm(4, 0.0, True, 10.0, 6, np.array([1.0, 0.0]))]
+    junction = JunctionSpec(4, np.array([36.0, 0.0]), arms)
+
+    def heights(room):
+        net, ways = _dam(room, half=26.0, top=3.0, junctions=[junction], extra=[side, far])
+        return net, _along(net, ways), _along(net, [far]), net.profile(side)[1]
+    (_, before, far0, side0), (net, after, far1, side1) = heights(0.0), heights(4.0)
+    at = lambda p, x: np.interp(x, *p.T)  # noqa: E731
+    assert at(after, 14.0) < at(before, 14.0) - 0.2, "the approach goes lower"
+    for x in (26.0, 30.0, 36.0):
+        assert at(after, x) == pytest.approx(at(before, x), abs=0.07)
+    assert np.abs(far1 - far0).max() < 0.07 and np.abs(side1 - side0).max() < 0.07
+    assert net.dips[2][0] > 0.2
+
+
+def test_no_dip_where_the_terrain_shows_no_embankment():
+    """Industriepark, 6 routes: flat ground under a bridge the terrain model leaves out."""
+    net, ways = _dam(4.0, top=0.5)
+    assert net.dips == {} and np.array_equal(_along(net, ways), _along(*_dam(0.0, top=0.5)))

@@ -33,7 +33,35 @@ BURIED_ROOM = 3.0  # m: terrain less than this below the tracks of a railway bri
 BURIED_MARGIN = 12.0  # m beside the track bed that the slope of such an embankment reaches
 AT_ABUTMENT = 1.0  # m: a road this close to the end of a bridge crosses the tracks, not under them
 BURIED_SKEW = 2.0  # times (half the track bed + BURIED_MARGIN) along the road from the crossing: one at 30 degrees
+DIP_CORE = 0.5  # m: under ground this close to the highest over a tunnel the road has its full clear height
+DIP_EARTH = 1.0  # m above the road: less ground over a tunnel is no embankment (only a bridge the model leaves out)
+DIP_RADIUS = 100.0  # m, tightest vertical curve of a dip (a long bus must not ground at its overhangs)
+DIP_SLACK = 0.05  # m of clear height that may be missing before a road goes lower
 OVER_COVERED_JOINT = 40.0  # m around a node shared with a covered road: no lifting onto its roof
+
+
+def _dip_side(d: np.ndarray, drop: float, reach: float) -> np.ndarray:
+    """How much lower a road is `d` metres beside the bottom of a dip `drop` metres deep: back at its old
+    height from `reach` on, over a straight ramp rounded with DIP_RADIUS at both ends."""
+    grade = (reach - np.sqrt(max(reach * reach - 4.0 * drop * DIP_RADIUS, 0.0))) / (2.0 * DIP_RADIUS)
+    up = np.minimum(d, reach / 2)  # the foot of the ramp; its top is the same, turned round
+    down = np.clip(reach - np.maximum(d, reach / 2), 0.0, None)
+    bend = grade * DIP_RADIUS  # m, length of a rounding
+
+    def rise(x):
+        return np.where(x < bend, x * x / (2.0 * DIP_RADIUS), grade * (x - bend / 2.0))
+    return np.where(d <= reach / 2, drop - rise(up), rise(down))
+
+
+def _dip_reach(d: np.ndarray, y: np.ndarray, drop: float) -> float | None:
+    """Shortest length over which a road with the heights `y` at `d` metres gets back up from `drop` metres
+    lower: no steeper than TUNNEL_GRADE, or than it is anyway. None: no room."""
+    x = np.maximum(np.diff(d), 1e-6)
+    steepest = np.maximum(np.abs(np.diff(y)) / x, st.TUNNEL_GRADE[st.ROAD]) + 1e-6
+    for reach in np.arange(max(2.0 * np.sqrt(drop * DIP_RADIUS), SUPPORT_SPACING), d[-1] + 1e-6, 0.5):
+        if (np.abs(np.diff(y - _dip_side(d, drop, reach))) / x <= steepest).all():
+            return float(reach)
+    return None
 
 
 @dataclass
@@ -51,6 +79,7 @@ class NetWay:
     # solved like a tunnel, but not lowered under the ground (the terrain model may show the
     # ground beside a raised road, or not the road under the roof).
     covered: bool = False
+    room: float = 0.0  # m, clear height a tunnel must have under what passes over it (0: as the ground gives it)
 
     @property
     def tube(self) -> bool:
@@ -80,6 +109,9 @@ class RoadNetwork:
         self.dropped: set[int] = set()
         self.junctions = list(junctions)
         self.planes: dict[int, Plane] = {}
+        # Underpasses with too little room in the terrain model: way id -> (m the road goes lower, m still missing)
+        self.dips: dict[int, tuple[float, float]] = {}
+        self.lowered: list[np.ndarray] = []  # where their approaches go lower: (x, z) of each ground point
         self.deviation = np.zeros(0)  # m each ground support point moved from the terrain + lift
         self.pos: dict[int, np.ndarray] = {}
         self.neighbours: dict[int, set[int]] = {}
@@ -258,6 +290,9 @@ class RoadNetwork:
                     ceiling = g - st.TUBE_HEIGHT[st.ROAD] - st.PROFILE_COVER
                     ceiling[[self._covered(x) for x in chain]] = np.inf
                     ys = st.tunnel_profile(sta, h[chain[0]], h[chain[-1]], ceiling, st.TUNNEL_GRADE[st.ROAD])
+                    room = min(self.ways[wi].room for wi in wis)
+                    if room > 0.0:
+                        ys = self._dip(chain, sta, pts, ys, room, wis, h)
                 else:
                     nodes = [n for wi in wis for n in self.ways[wi].nodes]
                     req = None
@@ -288,6 +323,81 @@ class RoadNetwork:
                     self._deck_item[wi] = len(self.clearance.items)
                     self.clearance.add(w.sxz, [h[i] for i in w.sid], w.half_width, w.clearance, w.layer,
                                        w.nodes, ramp=True)
+
+    def _dip(self, chain: list[int], sta: np.ndarray, pts: np.ndarray, ys: np.ndarray, room: float,
+             wis: list[int], h: dict[int, float]) -> np.ndarray:
+        """The heights `ys` of a tunnel, or lower ones where they leave less than `room` under the roof.
+
+        A short underpass cannot get down between its mouths. The road then goes lower as a whole: level
+        with its own line under the highest ground (DIP_CORE), and back up to its old height on both
+        sides, through the mouths and out on the approaches (`h` is changed there), no steeper than
+        TUNNEL_GRADE or the road is anyway and no tighter than DIP_RADIUS. The approaches end at the
+        next junction surface or structure: where that is too near, the road goes as low as it can,
+        and keeps the heights `ys` wherever those are lower (with their bend at the lowest point)."""
+        g = self.terrain.sample(pts[:, 0], pts[:, 1])
+        core = np.zeros(len(pts), bool)
+        core[1:-1] = g[1:-1] >= g[1:-1].max(initial=-np.inf) - DIP_CORE
+        need = g - room - st.TUBE_SHELL
+        if not core.any() or (ys[core] <= need[core] + DIP_SLACK).all():
+            return ys
+        line = np.interp(sta, [0.0, sta[-1]], [h[chain[0]], h[chain[-1]]])
+        if (g - line)[core].max() < DIP_EARTH:
+            return ys
+        drop = float((line - need)[core].max())
+        a, b = np.flatnonzero(core)[[0, -1]]
+        sides = []  # (points, metres from the core, heights) of both sides, the core's edge first
+        for inner, end, before in ((list(range(a, -1, -1)), chain[0], chain[1]),
+                                   (list(range(b, len(chain))), chain[-1], chain[-2])):
+            out = self._approach(end, before, h)
+            d = np.abs(sta[inner] - sta[inner[0]])
+            sides.append(([chain[k] for k in inner] + [s for s, _ in out], np.concatenate([d, d[-1] + np.array([m for _, m in out])]),
+                          np.concatenate([line[inner], [h[s] for s, _ in out]])))
+        reach = [_dip_reach(d, y, drop) for _, d, y in sides]
+        if None in reach:  # less deep: what the shorter side allows
+            lo, hi = 0.0, drop
+            for _ in range(12):
+                mid = (lo + hi) / 2
+                lo, hi = (lo, mid) if None in [_dip_reach(d, y, mid) for _, d, y in sides] else (mid, hi)
+            drop, reach = lo, [_dip_reach(d, y, lo) or float(d[-1]) for _, d, y in sides]  # (none fits: no dip)
+        lowered = dict(zip(chain, line - np.where(core, drop, 0.0)))
+        lowered.update({chain[k]: line[k] - drop for k in range(a, b + 1)})
+        for (sids, d, y), r in zip(sides, reach):
+            lowered.update(zip(sids, y - _dip_side(d, drop, r)))
+        new = np.array([lowered[s] for s in chain])
+        new = np.minimum(new, ys)  # no higher anywhere than without the dip (beside the core, or less deep than wanted)
+        if (new[core] - need[core]).max() > (ys[core] - need[core]).max() - DIP_SLACK:
+            # No room for a dip, or the grade between the mouths already does as well.
+            self.dips.update({self.ways[wi].way_id: (0.0, round(float((ys - need)[core].max()), 2)) for wi in wis})
+            return ys
+        changed = {s for s, y in lowered.items() if s in self.ground and abs(y - h[s]) > 1e-3}
+        for s in changed:
+            h[s] = float(lowered[s])
+            self.lowered.append(self.pos[s])
+        self._refresh(changed, h)
+        missing = max(0.0, float((new - need)[core].max()))
+        self.dips.update({self.ways[wi].way_id: (round(float((ys - new)[core].max()), 2), round(missing, 2)) for wi in wis})
+        return new
+
+    def _approach(self, end: int, before: int, h: dict[int, float]) -> list[tuple[int, float]]:
+        """Ground points from a tunnel's end on along its road, with their distance from it: up to the next
+        junction surface, structure or end of the road (that point excluded)."""
+        if not hasattr(self, "_on_junction"):
+            self._on_junction = set()
+            for j in self.junctions:
+                for arm in j.arms:
+                    w = self.ways[arm.way]
+                    d = (st.arclength(w.sxz) - arm.d0) * (1.0 if arm.forward else -1.0)
+                    self._on_junction.update(s for s, x in zip(w.sid, d) if -1e-6 <= x <= arm.setback + SUPPORT_SPACING)
+        out, m, prev, cur = [], 0.0, before, end
+        while True:
+            on = [n for n in self.neighbours[cur] if n != prev]
+            if len(on) != 1:
+                return out
+            m += float(np.linalg.norm(self.pos[on[0]] - self.pos[cur]))
+            prev, cur = cur, on[0]
+            if cur not in self.ground or self._at_portal(cur) or cur in self._on_junction or cur == end:
+                return out
+            out.append((cur, m))
 
     def _component(self, start: int, todo: set[int], h: dict[int, float], point_layer: dict[int, int],
                    through: bool) -> tuple[list[int], set[int]]:

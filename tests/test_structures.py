@@ -1509,6 +1509,9 @@ def test_a_short_underpass_keeps_under_the_embankment_over_it():
     # A 2 m embankment covers no tube of MIN_ROOM: an open cutting, no box standing out of it.
     low = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 2.0, 0.0))
     assert not low[0] and len(low[2]) == 1
+    # Donaulaende: 4 m above the road, and the road cannot get lower: room for a bus, not an earth wall.
+    short = st.build_tubes([w], lambda x, z: np.where(np.abs(np.asarray(x, float) - 15.0) < 6.0, 4.0, 0.0))
+    assert short[0][0].height == pytest.approx(4.0 - st.TUBE_SHELL) and st.MIN_ROOM[st.ROAD] >= 3.2
     deep = st.build_tubes([w], _flat(40.0))[0][0]
     assert deep.height == pytest.approx(st.TUBE_HEIGHT[st.ROAD])
     covered = _road_tube(2, [3, 4], [[0, 0], [30, 0]], kind="covered", layer=0)
@@ -1930,7 +1933,7 @@ def test_no_roof_of_a_low_mouth_stands_out_of_the_ground(low, carriageways):
     _check_mouth(tubes, ground)
 
 
-@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.2, -1.2)])  # the second: MIN_ROOM for the host
+@pytest.mark.parametrize("host_floor, ceiling", [(-6.5, -1.9), (-5.3, -1.3)])  # the second: UNDERPASS_ROOM for the host
 def test_a_tube_that_takes_in_a_low_mouth_stays_under_the_ground_there(host_floor, ceiling):
     """The embankment reaches the mouth of the wider carriageway, not that of the one beside it."""
     def ground(x, z):
@@ -1984,7 +1987,71 @@ def test_a_low_mouth_has_one_ceiling_as_high_as_the_ground_allows_all_along_it()
     _check_mouth(tubes, ground)
 
 
-@pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.0)])  # too long; no room for a bus
+@pytest.mark.parametrize("inner, starts", [(0.0, 9.0), (-1.5, 0.0)])
+def test_a_tunnel_of_full_height_has_no_mouth_too_low_for_a_lorry(inner, starts):
+    """Room for 3.8 m at the mouth: a tunnel that has its full height further in stays an open cutting there, an
+    underpass the ground keeps low all along begins at its portal."""
+    tubes, _, _ = st.build_tubes([_mouth_road()], _steps((9.0, -2.5), inner))
+    assert min(tb.pts[:, 0].min() for tb in tubes) == pytest.approx(starts, abs=2.0)
+    assert (max(tb.height for tb in tubes) >= st.TUBE_HEIGHT[st.ROAD] - 1e-6) == (starts > 0.0)
+
+
+@pytest.mark.parametrize("apart", [0.05, 0.15, 0.5, 1.0])
+def test_carriageways_side_by_side_at_slightly_different_levels_begin_alike(apart):
+    """A tunnel of full height and one a little higher (so a little less high): no low tube beside an open cutting."""
+    low, high = _mouth_road(7), _mouth_road(8, 8.5)
+    high.y = high.y + apart
+    tubes, _, _ = st.build_tubes([low, high], _steps((9.0, -2.5), -6.5 + 5.5 + st.TUBE_SHELL + st.ROOM_MARGIN))
+    assert min(tb.pts[:, 0].min() for tb in tubes) == pytest.approx(9.0, abs=2.0)
+    assert all(tb.height >= st.UNDERPASS_ROOM - 1e-6 for tb in tubes)
+
+
+@pytest.mark.parametrize("apart", [0.1, 0.3, 0.5])
+def test_the_higher_of_two_carriageways_begins_with_the_lower_one_under_an_embankment(apart):
+    """Room for 4.35 m at the mouth of the lower one, a little less over the one beside it: a tube for both."""
+    higher = _mouth_road(8, 8.5)
+    higher.y = higher.y + apart
+    tubes, _, cuts = st.build_tubes([_mouth_road(7), higher], _steps((9.0, -2.25), -0.15))
+    assert not cuts
+    assert min(tb.pts[:, 0].min() for tb in tubes) < 0.1
+
+
+@pytest.mark.parametrize("height, room", [(5.5, 4.0), (5.35, 3.85), (4.8, 3.3), (3.3, 3.3)])
+def test_the_mouth_of_a_road_tunnel_may_be_lower_the_lower_the_tunnel(height, room):
+    assert st.mouth_room(st.ROAD, height) == pytest.approx(room)
+
+
+@pytest.mark.parametrize("lower", [0.7, 0.9])
+def test_a_tunnel_of_full_height_keeps_its_room_where_it_takes_in_a_low_mouth(lower):
+    """Room for 4.05 m at the mouth of the lower carriageway beside it: still UNDERPASS_ROOM over the host's road."""
+    beside = _mouth_road(8, 8.5)
+    beside.y = beside.y - lower
+    top = -6.5 - lower + 4.05 + st.TUBE_SHELL - st.BURIED_TOLERANCE
+
+    def ground(x, z):
+        return np.where((np.asarray(x, float) < 9.0) & (np.asarray(z, float) > 4.0), top, 1.0)
+    tubes, _, _ = st.build_tubes([_mouth_road(half=4.0), beside], ground)
+    roof = [float(np.interp(4.0, tb.pts[:, 0], tb.y)) + tb.height for tb in tubes
+            if tb.pts[:, 0].min() <= 4.0 <= tb.pts[:, 0].max()]
+    assert roof and max(roof) >= -6.5 + st.UNDERPASS_ROOM - 1e-6
+
+
+def test_the_roof_of_a_low_mouth_leaves_room_over_the_higher_road_still_in_its_cutting():
+    """The lower road has a low mouth, the tube of the one 0.36 m above it begins at x 8 to 10: the piece in front
+    of that is as wide already."""
+    beside = _mouth_road(8, 8.5, half=4.0)
+    beside.y = beside.y + 0.36
+
+    def ground(x, z):
+        return np.where(np.asarray(x, float) < 8.16, -2.91, -0.83)
+    tubes, _, _ = st.build_tubes([_mouth_road(half=4.0), beside], ground)
+    over = [tb for tb in tubes if max(abs(tb.pts[:, 1])) + tb.width / 2 > 8.5]  # the shared tube
+    assert over
+    for tb in over:
+        assert np.min(tb.y + tb.height) >= beside.y[0] + st.MIN_ROOM[st.ROAD] - 1e-6
+
+
+@pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.6)])  # too long; no room for a bus
 def test_where_no_low_mouth_fits_the_ramp_stays_an_open_cutting(low, ground_low):
     tubes, _, cuts = st.build_tubes([_mouth_road()], _steps((low, ground_low), 0.0))
     assert len(cuts) == 1 and cuts[0][0][:, 0].max() == pytest.approx(low, abs=2.0)

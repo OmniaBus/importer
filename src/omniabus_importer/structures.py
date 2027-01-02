@@ -93,9 +93,11 @@ FLOOR_SLACK = 0.3  # m its floor may lie below the lowest floor it holds
 ROOM_TOLERANCE = ROOF_SLACK + FLOOR_SLACK  # m the room (ceiling - floor) may vary along one piece
 MERGE_SPREAD = 2  # stations (2 m each) over which what a widened station holds spreads to its neighbours
 MAX_TUBE_WIDTH, MAX_TUBE_HEIGHT = 60.0, 15.0  # contract limits (clear width / height)
-MIN_ROOM = {ROAD: 4.0, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment
+MIN_ROOM = {ROAD: 3.3, PATH: 2.5, RAIL: 4.5}  # m, lowest clear height of a tunnel under an embankment (road: a bus fits)
+UNDERPASS_ROOM = 4.0  # m, clear height a larger road goes down for under a low embankment (RoadNetwork._dip)
 WIDEST_VAULT = 20.0  # m: a wider vault would hang low over its outer lanes: the tunnel system is a box ...
 WIDE_STRETCH = 50.0  # m ... if its tubes are that wide over this length (not only where a ramp branches off)
+MOUTH_LOWER = 1.5  # m a road tunnel's mouth may be lower than the tunnel further in (see mouth_room)
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
 MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
@@ -201,6 +203,11 @@ def road_clearance(tags) -> float:
     if tags.get("maxheight") == "below_default":
         return BELOW_DEFAULT_CLEARANCE
     return CLEARANCE["road"]
+
+
+def underpass_room(tags) -> float:
+    """Clear height (m) a road goes down for: UNDERPASS_ROOM, or less where a lower one is signed."""
+    return min(road_clearance(tags), UNDERPASS_ROOM)
 
 
 def is_bridge(tags) -> bool:
@@ -1746,7 +1753,15 @@ class _Bore:
         self.left, self.right = np.full(n, self.half), np.full(n, self.half)
         self.lo, self.hi = self.floor.copy(), self.floor + self.height
         self.top = np.full(n, np.inf)
-        self.need = self.floor + min(MIN_ROOM.get(self.carries, MIN_ROOM[ROAD]), self.height)
+        self.need = self.floor + min(mouth_room(self.carries, self.height), self.height)
+
+
+def mouth_room(carries: int, height: float) -> float:
+    """Lowest clear height of the mouth of a tunnel `height` high further in. A road tunnel with its
+    full height keeps a mouth a lorry gets through (UNDERPASS_ROOM); the lower the tunnel, the lower
+    its mouth may be, down to MIN_ROOM."""
+    least = MIN_ROOM.get(carries, MIN_ROOM[ROAD])
+    return max(least, min(height - MOUTH_LOWER, UNDERPASS_ROOM)) if carries == ROAD else least
 
 
 def _widen(h: _Bore, g: _Bore) -> None:
@@ -1788,7 +1803,9 @@ def _widen(h: _Bore, g: _Bore) -> None:
         h.lo[jk] = min(h.lo[jk], g.lo[k])
         h.hi[jk] = max(h.hi[jk], g.hi[k])
         h.top[jk] = min(h.top[jk], g.top[k])
-        h.need[jk] = max(h.need[jk], g.need[k])
+        # (a piece is as wide as its wider end: the roof is over g's road from one station before)
+        beside = slice(max(jk - 1, 0), jk + 2)
+        h.need[beside] = np.maximum(h.need[beside], g.need[k])
     g.keep &= ~over
 
 
@@ -1988,7 +2005,10 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             # embankment): the tube keeps under what passes over it, down to MIN_ROOM. Judged on
             # the whole tunnel system (a short way at a portal is part of the long tunnel).
             room = system_room[root(w0.osm_id)] - TUBE_SHELL - ROOM_MARGIN
-            height = min(height, max(MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD]), room))
+            least = MIN_ROOM.get(w0.carries, MIN_ROOM[ROAD])
+            if w0.carries == ROAD:  # (the height its road went down for, as far as it got: the roof ends at the ground)
+                least = max(min(least, road_clearance(w0.tags)), min(underpass_room(w0.tags), room + ROOM_MARGIN))
+            height = min(height, max(least, room))
         bored.append(dict(osm_id=w0.osm_id, shape=shape, carries=w0.carries, flags=flags, p=p, floor=floor, s=s,
                           width=width, height=height, half=chain_half, at_grade=at_grade, inner=inner,
                           ends=(nodes[0], nodes[-1])))
@@ -2017,6 +2037,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     room_at = {k: ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE - TUBE_SHELL - c["floor"]
                for k, c in enumerate(bored) if not c["at_grade"]}
     buried_at = {k: bored[k]["height"] <= room for k, room in room_at.items()}
+    mouth = [mouth_room(c["carries"], c["height"]) for c in bored]
     changed = True
     while changed:
         changed = False
@@ -2030,7 +2051,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
             full = (i0, i1)
             if buried.any():  # a lower mouth where the ground covers that (an underpass begins right at the tracks)
-                low = room_at[k] >= min(MIN_ROOM.get(c["carries"], MIN_ROOM[ROAD]), c["height"])
+                low = room_at[k] >= min(mouth[k], c["height"])
                 while i0 > 0 and low[i0 - 1]:
                     i0 -= 1
                 while i1 < len(p) - 1 and low[i1 + 1]:
