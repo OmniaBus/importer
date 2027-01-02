@@ -2051,3 +2051,21 @@ def test_a_tunnel_branch_of_a_covered_box_stays_in_a_tube():
     assert not cuts
     for z in (-60.0, -30.0, -10.0):
         assert _inside(tubes, 150.0, z, 0.5), z
+
+
+@pytest.mark.parametrize("backwards", (False, True))
+def test_a_few_metres_open_on_one_side_do_not_open_that_side_of_a_deck_open_on_the_other(backwards):
+    # A slip road beside its main deck from 3.7 m on (left); at its start another carriageway lies under its
+    # right edge for 2 m (Linz, way 9679048: 95 m of outer parapet went with them).
+    p = np.column_stack([np.arange(0.0, 91.0, 1.8), np.zeros(51)])
+    way = _way(1, [1, 2], p[::-1] if backwards else p, 8.0, half=2.0)
+    left = (np.array([[3.7, 3.0], [95.0, 3.0]]), np.array([8.0, 8.0]), 2.5)
+    right = (np.array([[0.5, -6.0], [0.5, 0.0]]), np.array([8.0, 8.0]), 1.8)
+    for side in (1, -1):
+        roads = st.RoadSurfaces([(q * [1, side], y, h) for q, y, h in (left, right)])
+        decks = st.build_decks([way], [], st.Clearance(), _flat(0.0), None, roads)
+        outer = [d for d in decks for par in [d.parapet_left if (side > 0) != backwards else d.parapet_right] if par]
+        assert sum(np.hypot(*np.diff(d.pts, axis=0).T).sum() for d in outer) > 82.0
+        assert all(np.abs(d.pts[:, 0]).min() > 2.0 for d in outer)  # none over the carriageway at the start
+        inner = [d.parapet_right if (side > 0) != backwards else d.parapet_left for d in decks]
+        assert not any(inner)

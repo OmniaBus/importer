@@ -1352,23 +1352,24 @@ def _touch_runs(decks: list[Deck], roads: RoadSurfaces | None = None) -> dict[in
                 n = m - 1
             else:
                 n = m - 1 if lengths[m - 1] <= lengths[m + 1] else m + 1
-            covers = (runs[m][2] or not runs[n][2]) and (runs[m][3] or not runs[n][3])
-            if lengths[n] >= 2 * MIN_PIECE and covers:
-                # A long neighbour gives up the metres the short run lacks (only to a run
-                # without a parapet where the neighbour has none: no wall onto a lane).
+            state = [runs[m][2] or runs[n][2], runs[m][3] or runs[n][3]]
+            if lengths[n] >= 2 * MIN_PIECE and state != runs[n][2:]:
+                # A long neighbour gives up the metres the short run lacks and keeps its parapet on
+                # the rest; the short run has none where either has none (no wall onto a lane).
+                runs[m][2:] = state
                 if n > m:
                     cut = int(np.searchsorted(s, s[runs[m][0]] + MIN_PIECE))
                     runs[m][1] = runs[n][0] = min(cut, runs[n][1] - 1)
                 else:
                     cut = int(np.searchsorted(s, s[runs[m][1]] - MIN_PIECE, side="right")) - 1
                     runs[m][0] = runs[n][1] = max(cut, runs[n][0] + 1)
-                continue
-            a, b = sorted((m, n))
-            runs[a:b + 1] = [[runs[a][0], runs[b][1], runs[a][2] or runs[b][2], runs[a][3] or runs[b][3]]]
+            else:
+                a, b = sorted((m, n))
+                runs[a:b + 1] = [[runs[a][0], runs[b][1], *state]]
             # neighbours that now have the same state are one run
             merged = [runs[0]]
             for r in runs[1:]:
-                if (merged[-1][2], merged[-1][3]) == (r[2], r[3]):
+                if merged[-1][2:] == r[2:]:
                     merged[-1][1] = r[1]
                 else:
                     merged.append(r)
