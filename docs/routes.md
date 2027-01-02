@@ -27,8 +27,12 @@ tile:
   points lie at the way's decided level. A tram way that is no road takes its rail top (embedded in
   a street: the rail top less `GROUND_BELOW_ROAD`, i.e. where a bus there lies).
 - `lane_offsets` (one per point): the centre of the rightmost lane, metres right of the line,
-  of the way that leads to the point. Where the road goes straight on as a tunnel or bridge with
-  fewer lanes, the point there has that one's offset: the bus is in its lane before the walls begin.
+  of the way that leads to the point. Where the road goes straight on with a smaller offset, its outer
+  lane ends, and the point there has the smaller offset already: the bus moves over before the node, 10 m
+  along the road per metre sideways (`route_lanes.in_lane`). Where no OSM node lies at the place the change
+  begins, a point is put in there. At an exit or fork (another road goes on beside it) the lane leads on,
+  and the bus keeps it up to the node, unless the road ahead begins as a tunnel or bridge. At a tile edge
+  the offset is the one in between.
   The bus drives `points` shifted right by it.
 - `seq`: the relation's separate passes through this tile, numbered from 0 in the relation's way
   order. It is local to the tile. 0.8 had `piece`, a region-wide index; 0.9 drops it.
