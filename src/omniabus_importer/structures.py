@@ -98,6 +98,12 @@ UNDERPASS_ROOM = 4.0  # m, clear height a larger road goes down for under a low 
 WIDEST_VAULT = 20.0  # m: a wider vault would hang low over its outer lanes: the tunnel system is a box ...
 WIDE_STRETCH = 50.0  # m ... if its tubes are that wide over this length (not only where a ramp branches off)
 MOUTH_LOWER = 1.5  # m a road tunnel's mouth may be lower than the tunnel further in (see mouth_room)
+SPAN_LENGTH = 45.0  # m: a tunnel of a bus route up to this long also spans what crosses in front of its covered part
+ROAD_SHOULDER = 2.0  # m of ground beside a road the road carve keeps level (road_network.FLAT_MARGIN)
+SPAN_COVER = TUBE_SHELL + 0.1  # m above the clear space: how thin the ground may lie on such a tube (a path over it)
+SPAN_LEAD = 0.5  # m the mouth of such a tube lies further out than the rise of its cover needs
+SPAN_SLOPE = 0.15  # grade at which the ground falls off beside it ...
+SPAN_REACH = 8.0  # m ... this far
 LOW_MOUTH = 15.0  # m: so far behind its portal a tube may have a lower ceiling (MIN_ROOM at least)
 MOUTH_RISE = 0.15  # m per station (2 m) the ceiling rises behind it (more would tilt the floor under the road)
 ROOM_MARGIN = 0.3  # m between a tube's roof and the highest ground over it, where that is low
@@ -767,6 +773,16 @@ class Tube:
     height: float
     portal_start: bool = True
     portal_end: bool = True
+    cover: float = FILL_COVER  # ground over its clear space, at least
+
+
+@dataclass
+class Crossing:
+    """A way at the ground that may cross over a short tunnel: points, surface height (None: it lies on whatever
+    ground there is, a path), half width."""
+    pts: np.ndarray
+    y: np.ndarray | None
+    half: float
 
 
 @dataclass
@@ -784,6 +800,7 @@ class StructureWay:
     tunnel: str | None
     sidewalks: tuple[bool, bool] = (False, False)
     way_ids: list[int] = field(default_factory=list)  # OSM ways of the chain (standalone profiles)
+    spans: bool = False  # a road tunnel of a bus route: a short one spans what crosses it (build_tubes `over`)
     buried: frozenset = frozenset()  # end nodes that stay underground: no portal there (standalone tunnels)
 
 
@@ -1745,6 +1762,7 @@ class _Bore:
     hi: np.ndarray = None
     top: np.ndarray = None  # what its ceiling may reach at most (a low mouth; inf elsewhere) ...
     need: np.ndarray = None  # ... and must reach at least
+    cover: float = FILL_COVER  # of its tubes
 
     def __post_init__(self):
         n = len(self.p)
@@ -1915,14 +1933,72 @@ def _bore_tubes(b: _Bore) -> list[tuple[Tube, np.ndarray, np.ndarray]]:
                 floor[-1] = max(floor[-1], b.lo[c] - FLOOR_SLACK)
             floor = np.minimum(b.lo[sl], floor)  # (a room over MAX_TUBE_HEIGHT: the floor, not the roof)
             tb = Tube(b.osm_id, b.shape, b.carries, b.flags, pts, floor, float(min(L + R, MAX_TUBE_WIDTH)),
-                      height, b.portal_start and k == 0, b.portal_end and c == n - 1)
+                      height, b.portal_start and k == 0, b.portal_end and c == n - 1, b.cover)
             out.append((tb, tb.pts, tb.y))
             k = c
     return out
 
 
+def _span(c: dict, room: np.ndarray, i0: int, i1: int, portals: tuple[bool, bool], over: Sequence[Crossing],
+          say: Callable[[str], None], spacing: float) -> tuple[int, int]:
+    """First and last station of the tube of the chain `c` (covered from `i0` to `i1`) taken on under everything
+    that crosses it in front of that, with the lowest clear height a bus fits through (MIN_ROOM). Never under a
+    road whose surface its roof would cut: it ends before that. `room` (clear height the ground covers) is set to
+    what the tube has there."""
+    p, s, floor = c["p"], c["s"], c["floor"]
+    line = LineString(p)
+    lane = line.buffer(c["width"] / 2 + TUBE_SHELL, cap_style="flat")
+
+    def along(ln, half):
+        cut = shapely.get_coordinates(ln.buffer(half, cap_style="flat").intersection(lane))
+        at = shapely.line_locate_point(line, shapely.points(cut))
+        return (float(at.min()), float(at.max())) if len(at) else None
+    lead = 1.5 * spacing + SPAN_LEAD  # the cover rises over this length behind the mouth (see fill)
+    hits = []  # (from, to) along the tunnel with the ground beside it, (from, to) of its surface, clear height under it
+    for o in over:
+        ln = LineString(o.pts)
+        ground = along(ln, o.half + (0.0 if o.y is None else ROAD_SHOULDER))
+        if ground is None:
+            continue
+        ground = (max(ground[0] - lead, 0.0), min(ground[1] + lead, float(s[-1])))
+        surface = along(ln, o.half)
+        clear = np.inf
+        if o.y is not None and surface is not None:
+            at = np.arange(surface[0], surface[1] + 0.5, 0.5)
+            t = shapely.line_locate_point(ln, shapely.line_interpolate_point(line, at))
+            clear = float(np.min(np.interp(t, arclength(o.pts), o.y) - np.interp(at, s, floor))) - TUBE_SHELL
+        if clear < 1.0:  # at the tunnel's own level: the road that leads into it
+            continue
+        hits.append((ground, surface or ground, clear))
+    least = min(MIN_ROOM[ROAD], c["height"])
+    ends = [float(s[i0]), float(s[i1])]
+    for e, sign, outer in ((0, -1.0, 0.0), (1, 1.0, float(s[-1]))):
+        if not portals[e]:
+            continue
+        want = ends[e]
+        for ground, surface, clear in sorted(hits, key=lambda h: sign * h[0][e]):
+            if sign * (ground[e] - ends[e]) <= 0.0:
+                continue
+            if clear < least and sign * (surface[e] - ends[e]) > 0.0:
+                say(f"warning: tunnel {c['osm_id']} stays open under a road that leaves only {clear:.1f} m")
+                want = sign * min(sign * want, sign * surface[1 - e])
+                break
+            want = sign * max(sign * want, sign * ground[e])
+        if want != ends[e] and abs(outer - want) < HOLE_OUTWARD:  # no cutting of a few metres before the portal
+            want = outer
+        ends[e] = want
+    a = min(max(int(np.searchsorted(s, ends[0] + 1e-6, "right")) - 1, 0), i0)
+    b = max(min(int(np.searchsorted(s, ends[1] - 1e-6)), len(s) - 1), i1)
+    if (a, b) != (i0, i1):
+        say(f"tunnel {c['osm_id']} spans what crosses it: {s[a]:.0f}-{s[b]:.0f} m instead of {s[i0]:.0f}-{s[i1]:.0f} m of {s[-1]:.0f} m")
+    room[a:i0] = np.maximum(room[a:i0], least)
+    room[i1 + 1:b + 1] = np.maximum(room[i1 + 1:b + 1], least)
+    return a, b
+
+
 def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarray], np.ndarray],
-                spacing: float = 1.6) -> tuple[list[Tube], list[np.ndarray], list]:
+                spacing: float = 1.6, over: Sequence[Crossing] = (), say: Callable[[str], None] = lambda m: None,
+                ) -> tuple[list[Tube], list[np.ndarray], list]:
     """Tubes, portal holes (polygons (n, 2), working frame) and open cuttings (points, floor
     heights, half width) for the road, rail and water tunnel ways (profiles already decided;
     path tunnels get none of them).
@@ -1939,7 +2015,9 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     BURIED_TOLERANCE); the ramp in front of it is an open cutting (carved down to its floor by
     the structures pass). Where the ground covers at least a lower roof (MIN_ROOM) right from the
     portal, the tube begins with that for up to LOW_MOUTH: what runs over the mouth (the outer track
-    on an embankment) cannot be cut open. A tunnel whose roof the ground covers nowhere is all cutting."""
+    on an embankment) cannot be cut open. A tunnel whose roof the ground covers nowhere is all cutting.
+    A short tunnel of a bus route (`StructureWay.spans`) goes on over what crosses it in front of that
+    (`over`, see _span): a cutting would leave the crossing way's ground in the lane."""
     tubes, holes, cuttings = [], [], []
     # Footway / path tunnels (passages under a station, a subway under a street) are no tube:
     # they stay underground, with nothing at the surface (their path is drawn at its level).
@@ -2011,7 +2089,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             height = min(height, max(least, room))
         bored.append(dict(osm_id=w0.osm_id, shape=shape, carries=w0.carries, flags=flags, p=p, floor=floor, s=s,
                           width=width, height=height, half=chain_half, at_grade=at_grade, inner=inner,
-                          ends=(nodes[0], nodes[-1])))
+                          ends=(nodes[0], nodes[-1]), spans=any(w.spans for w, _ in ch), spanned=False))
     # From a portal a tube starts where the ground covers its roof: a ramp down from the street
     # (a tram descending in the middle of a road, a car park ramp) stays an open cutting in front
     # of it, with no roof standing on the street. A tunnel the ground covers nowhere (an
@@ -2061,6 +2139,10 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                     i0 = full[0]
                 if s[i1] - s[full[1]] > LOW_MOUTH or s[-1] - s[i1] > HOLE_OUTWARD:
                     i1 = full[1]
+            if c["spans"] and s[-1] <= SPAN_LENGTH and buried.any() and i1 > i0:
+                a, b = _span(c, room_at[k], i0, i1, portals, over, say, spacing)
+                c["spanned"] |= (a, b) != (i0, i1)
+                i0, i1 = a, b
             trimmed = i0 > 0 or i1 < len(p) - 1
             if not buried.any() or i1 <= i0 or (trimmed and s[i1] - s[i0] < MIN_TUBE_LENGTH):
                 if any(bored[o]["at_grade"] for e in (0, 1) for o in at_end.get(c["ends"][e], []) if o != k):
@@ -2085,6 +2167,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                            c["width"] / 2, c["height"], portals[0], portals[1]))
         bores[-1].top[:] = bores[-1].floor + _mouth_ceiling(room_at[k][i0:i1 + 1], c["height"], full[0] - i0, full[1] - i0) \
             if full != (i0, i1) else np.inf
+        bores[-1].cover = SPAN_COVER if c["spanned"] else FILL_COVER
     _merge_overlaps(bores)
     for b in bores:  # a single station left between merges is no tube (its portal gets a hole below)
         for i, j in _runs(b.keep):
@@ -2096,7 +2179,7 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             half = tb.width / 2
             nl = left_normals(pts)
             g = np.minimum.reduce([ground(q[:, 0], q[:, 1]) for q in (pts, pts + nl * half, pts - nl * half)])
-            g = np.maximum(g, floor + tb.height + FILL_COVER)  # the cover fill buries the roof
+            g = np.maximum(g, floor + tb.height + tb.cover)  # the cover fill buries the roof
             for k, inward, portal in ((0, 1, tb.portal_start), (len(pts) - 1, -1, tb.portal_end)):
                 if portal:
                     holes.append(_portal_hole(pts, s, floor, g, k, inward, half + HOLE_MARGIN, tb.height, HOLE_OUTWARD,
@@ -2478,7 +2561,7 @@ def carve(terrain, decks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
             h[rr[seg], cc[seg]] = np.minimum(sub, limit).astype(h.dtype)
 
 
-def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, bool]],
+def fill(terrain, tubes: Sequence[tuple],
          protect: np.ndarray | None = None, water: np.ndarray | None = None) -> None:
     """Cover fill for tubes (structures pass, after the cuttings): ground over a tube lower than
     FILL_COVER above its crown is raised to that over the tube and its walls, and to the roof top
@@ -2492,17 +2575,20 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
     (under the approach road) keeps its level; the portal hole (PORTAL_HOLE_IN) covers the slope.
 
     tubes: (points (n, 2) <= DECK_STEP apart, floor y (n,), clear half width, clear height,
-    portal at the start, portal at the end) in the tile frame."""
+    portal at the start, portal at the end[, cover]) in the tile frame. With less cover than FILL_COVER (a short
+    tunnel that spans a path) the ground also falls off gently beside the tube (SPAN_SLOPE), so the path gets over."""
     h = terrain.h
     sp = terrain.spacing
     inset = 1.5 * sp
-    for pts, ys, half, height, portal_start, portal_end in tubes:
+    for pts, ys, half, height, portal_start, portal_end, *more in tubes:
         if len(pts) < 2:
             continue
         nl = left_normals(pts)
         sta = arclength(pts)
         wall = half + TUBE_SHELL
-        reach = wall + sp
+        cover = more[0] if more else FILL_COVER
+        thin = cover < FILL_COVER
+        reach = wall + (SPAN_REACH if thin else sp)
         for k in range(len(pts)):
             x, z = pts[k]
             c0 = max(int(np.floor((x - reach - terrain.min_x) / sp)), 0)
@@ -2524,11 +2610,13 @@ def fill(terrain, tubes: list[tuple[np.ndarray, np.ndarray, float, float, bool, 
             if portal_end:
                 seg &= sta[k] + along <= sta[-1] - inset
             crown = ys[k] + height
-            target = np.where(lat[seg] <= wall, crown + FILL_COVER, crown + TUBE_SHELL)
+            target = np.where(lat[seg] <= wall, crown + cover, crown + TUBE_SHELL)
+            if thin:
+                target = crown + cover - np.maximum(lat[seg] - wall - sp, 0.0) * SPAN_SLOPE
             sub = h[rr[seg], cc[seg]]
             raise_ = sub < target
             if protect is not None:
-                raise_ &= ~(protect[rr[seg], cc[seg]] & (sub >= crown))
+                raise_ &= ~(protect[rr[seg], cc[seg]] & ((sub >= crown) | (thin & (lat[seg] > wall + sp))))
             if water is not None:  # a water bed only up to the roof top (never inside the roof slab)
                 wet = water[rr[seg], cc[seg]]
                 target = np.where(wet, np.minimum(target, crown + TUBE_SHELL), target)

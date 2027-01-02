@@ -1779,12 +1779,20 @@ def _structural(nw: NetWay) -> bool:
     return nw.bridge or nw.tunnel or nw.covered
 
 
-def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarray, tags: dict) -> structures.StructureWay:
+def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarray, tags: dict,
+                    bus: bool = False) -> structures.StructureWay:
     """A drivable bridge/tunnel way with the network's profile, for the structures module."""
     return structures.StructureWay(nw.way_id, structures.ROAD, list(nw.nodes), np.asarray(pts, float), np.asarray(ys, float),
                            nw.half_width, nw.layer, tags, nw.bridge,
                            "covered" if nw.covered else "tunnel" if nw.tunnel else None,
-                           (prof.sidewalk_left, prof.sidewalk_right))
+                           (prof.sidewalk_left, prof.sidewalk_right), spans=bus)
+
+
+def _crossings(profiles, ground_paths) -> list[structures.Crossing]:
+    """The roads and paths at the ground, for the short tunnels they cross."""
+    return [structures.Crossing(np.asarray(pts, float), np.asarray(ys, float), nw.half_width)
+            for nw, _, pts, ys in profiles if not _structural(nw)] + \
+        [structures.Crossing(np.asarray(xz, float), None, pw / 2) for xz, pw in ground_paths]
 
 
 def _deck_in(t: _Tile, d: structures.Deck):
@@ -2219,12 +2227,13 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
                           end_level, daylight,
                           {n for w in extras.rails if not (w.bridge or w.tunnel) for n in (w.nodes[0], w.nodes[-1])})
-    struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
+    struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id], nw.way_id in bus_ways)
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,
                                    _road_surfaces(lines, layout))
     spacing = max((t.spacing for t in tiles), default=1.6)
-    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing)
+    tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing,
+                                                    _crossings(profiles, ground_paths), say)
     holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
                                                  if not _structural(nw)], spacing)
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "
@@ -2303,8 +2312,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if tb.carries != structures.WATER:
             p = structures.densify(tb.pts, structures.DECK_STEP)
             fill_tubes.append((p, np.interp(structures.arclength(p), structures.arclength(tb.pts), tb.y),
-                               tb.width / 2, tb.height, tb.portal_start, tb.portal_end))
-    fill_lines = [(p, y, half + structures.TUBE_SHELL + 4.0) for p, y, half, *_ in fill_tubes]
+                               tb.width / 2, tb.height, tb.portal_start, tb.portal_end, tb.cover))
+    fill_lines = [(p, y, half + structures.TUBE_SHELL + 4.0 + structures.SPAN_REACH) for p, y, half, *_ in fill_tubes]
     fill_box = _lines_bbox(fill_lines)
     deck_lines = [(d.pts, d.y, float(max(d.w_left.max(), d.w_right.max()))) for d in decks]
     deck_box = _lines_bbox(deck_lines)
