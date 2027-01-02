@@ -94,7 +94,7 @@ truss, suspension and cable-stayed bridges).
   ground at the track centre (as RAIL's own `tunnel_profile`); `structure_profiles()` maps each
   OSM way id to its level (rail: track = formation + 0.65 m).
 - **Level of a rail tunnel mouth** (`rail.approach_level`): where the arriving track can get to from
-  the ground 2–6 m before it at the tunnel's grade, not simply the ground at the OSM node: a terrain
+  the ground 2–6 m before it (also across OSM's way splits) at the tunnel's grade (not a funicular), not simply the ground at the OSM node: a terrain
   model shows the wall over the mouth as a slope, and the node often lies up on it (4 m above the
   track at Linz's Bahnhofstraße, where the tunnel then came up through the street).
 - **Level of a rail bridge end**: the mirror image. The node may lie down on the end slope of the

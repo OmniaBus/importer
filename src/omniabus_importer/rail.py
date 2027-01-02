@@ -528,6 +528,21 @@ class BedIndex:
         return np.where(road != 0, EMBEDDED, bed), road, ys
 
 
+def _track_before(beds: BedIndex, line: np.ndarray, length: float) -> np.ndarray:
+    """The ground track `line` from its first point on, at least `length` metres long where the track is: it
+    goes on along the ground way that joins at its far end (the straightest). OSM splits a way anywhere."""
+    while LineString(line).length < length:
+        ahead = line[-1] - line[-2]
+        near = beds.end_tree.query(shapely.points(line[-1]), predicate="dwithin", distance=0.01)
+        on = [(float(ahead @ (n[1] - n[0]) / max(np.linalg.norm(ahead) * np.linalg.norm(n[1] - n[0]), 1e-9)), -i)
+              for i in near.tolist() for n in [beds.ends[i][0]]]
+        straight, i = max(on, default=(0.0, 0))
+        if straight < 0.7:  # only itself, or a sharp bend: no track goes on
+            break
+        line = np.vstack([line, beds.ends[-i][0][1:]])
+    return line
+
+
 def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     """Rail top of the ground track arriving at a bridge/tunnel end `p` (x, z) of the OSM rail
     way with `tags`: the road surface if the approach rides on a road, else the terrain plus the
@@ -541,7 +556,8 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 
     A bridge end is the mirror image: at the top of the embankment's end slope, which the node may
     lie well down on. The track arrives no lower than it can descend from the ground ABUTMENT_APPROACH
-    before it (the bare-earth model has no bridge in it: nothing but the embankment is up there)."""
+    before it (the bare-earth model has no bridge in it: nothing but the embankment is up there).
+    Neither for a funicular: it may climb at any grade."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -560,15 +576,13 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
             levels.append(float(ys[0]))
             continue
         terrain = float(g[0])
-        if len(line) > 1:
-            track = LineString(line)
-            d = np.array([m for m in (MOUTH_APPROACH if tt.tunnel else ABUTMENT_APPROACH) if m <= track.length])
+        if tt.kind != FUNICULAR and len(line) > 1:
+            reach = MOUTH_APPROACH if tt.tunnel else ABUTMENT_APPROACH
+            track = LineString(_track_before(beds, line, max(reach)))
+            d = np.minimum(reach, track.length)
             at = shapely.get_coordinates(shapely.line_interpolate_point(track, d))
             before, change = ground(at[:, 0], at[:, 1]), structures.tunnel_grade(tags, structures.RAIL) * d
-            if tt.tunnel:
-                terrain = min(terrain, float(np.min(before + change, initial=np.inf)))
-            else:
-                terrain = max(terrain, float(np.max(before - change, initial=-np.inf)))
+            terrain = min(terrain, float(np.min(before + change))) if tt.tunnel else max(terrain, float(np.max(before - change)))
         levels.append(terrain + LIFT[int(bed[0])])
     return min(levels)
 
