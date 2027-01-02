@@ -1894,9 +1894,9 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     another tunnel way continues, or one its profile keeps underground (`StructureWay.buried`), is
     no portal. From a portal the tube begins only where the ground covers its roof (within
     BURIED_TOLERANCE); the ramp in front of it is an open cutting (carved down to its floor by
-    the structures pass); where the ground covers only a lower one (at least MIN_ROOM), the tube
-    begins with that for up to LOW_MOUTH: what runs over the mouth, like the outer track on an embankment, cannot be
-    cut open. A tunnel whose roof the ground covers nowhere is all cutting."""
+    the structures pass). Where the ground covers at least a lower roof (MIN_ROOM) right from the
+    portal, the tube begins with that for up to LOW_MOUTH: what runs over the mouth (the outer track
+    on an embankment) cannot be cut open. A tunnel whose roof the ground covers nowhere is all cutting."""
     tubes, holes, cuttings = [], [], []
     # Footway / path tunnels (passages under a station, a subway under a street) are no tube:
     # they stay underground, with nothing at the surface (their path is drawn at its level).

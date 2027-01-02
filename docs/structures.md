@@ -177,7 +177,12 @@ between pieces of different widths: the contract has no end faces for OPEN ends)
 
 Clear height: as above (road 5.5 m, …); an underpass the profile could not lower far enough
 (a short one under an embankment) keeps under the highest ground over its tunnel system less
-0.8 m, never below `MIN_ROOM` (road 4 m, path 2.5 m, rail 4.5 m). Tube points follow the road
+0.8 m, never below `MIN_ROOM` (road 4 m, path 2.5 m, rail 4.5 m). From a portal the tube begins
+where the ground covers its roof; the ramp in front is an open cutting. At an underpass the road
+still goes down under the outer track, and the ground covers the full height only some metres in:
+there the tube begins at its portal (within `HOLE_OUTWARD`, 4 m) with a lower ceiling, as high as
+the ground allows but at least `MIN_ROOM`, for at most `LOW_MOUTH` (15 m). A cutting there would
+stop at the track bed, which nothing digs through, and leave the embankment in the lane. Tube points follow the road
 profile within 2 cm (`TUBE_TOLERANCE`; the floor never cuts a chord above the road in a sag).
 
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
