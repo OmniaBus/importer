@@ -323,6 +323,16 @@ def _banked_carve(c: Centreline, half: float) -> list[tuple[np.ndarray, np.ndarr
     return sorted(out, key=lambda line: float(np.mean(line[1])))
 
 
+def _shaped_ground(surf, carve_lines, boxes: np.ndarray, p: np.ndarray) -> float:
+    """Ground at point `p` (x, z) once the roads near it (`boxes`: `_lines_bbox` of the lines) are carved
+    into the terrain."""
+    patch = Terrain(np.full((3, 3), float(surf.sample(p[0], p[1]))), 1.0, float(p[0]) - 1.0, float(p[1]) - 1.0)
+    reach = FLAT_MARGIN + 4.0 + 1.0  # m: the flat zone, the shoulder of `carve` and the patch
+    near = ((boxes[:, :2] - reach <= p) & (boxes[:, 2:] + reach >= p)).all(axis=1)
+    carve(patch, [carve_lines[k] for k in np.flatnonzero(near)], ROAD_LIFT)
+    return float(patch.h[1, 1])
+
+
 def _carve_with_banks(pts: np.ndarray, ys: np.ndarray, bank: np.ndarray, half: float):
     """Carve lines for a road line as (tilted, level): runs of the same bank sign separately
     (sharing their end points); tilted runs via `_banked_carve`, level runs as one line each.
@@ -2215,11 +2225,20 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # the road's level).
     daylight |= extras.daylight
     daylight.update(n for w in extras.rails if not w.tunnel or w.osm_id not in own_ids for n in w.nodes)
+    lowered = shapely.MultiPoint(np.array(net.lowered).reshape(-1, 2))
+    road_boxes = _lines_bbox(carve_lines)
+
+    def end_level(w, p):
+        if w.carries == structures.RAIL:
+            return rail.approach_level(rail_beds, w.tags, p, surf.sample)
+        if w.carries == structures.PATH and lowered.distance(shapely.Point(p)) < MAX_HALF_WIDTH:
+            # A footway beside a road that goes lower for its underpass: its tunnel begins on the ground there.
+            return _shaped_ground(surf, carve_lines, road_boxes, p) + on_path[w.raised]
+        return None
     other = structures.standalone(path_structures + own_rails + [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
-                          lambda w, p: rail.approach_level(rail_beds, w.tags, p, surf.sample)
-                          if w.carries == structures.RAIL else None, daylight)
+                          end_level, daylight)
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,

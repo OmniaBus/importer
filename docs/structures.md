@@ -193,13 +193,15 @@ down between them. Where less than the clear height + 0.5 m roof is left under t
 the road goes lower as a whole, as short and as little as that takes: level with its old line under the
 ground within 0.5 m of the highest, and back up through the mouths and out on the approaches, no steeper
 than 7 % (or than it is anyway) and no tighter than a radius of 100 m (buses must not ground). It ends before the
-next junction surface or structure; where that is too near, the road goes only as low as it can (keeping its old
-line, with the bend in it, where that is lower)
+next junction surface or structure; where that is too near, the road goes only as low as it can (and it keeps its old
+line, with the bend in it, wherever that is lower)
 (`RoadNetwork.dips`: metres lower and metres still missing per OSM way). Ground less than 1 m above the road is
 no embankment (the terrain model left out the bridge): nothing changes there. Only for `tunnel=yes` roads with a bus
 route or from `tertiary` up; the clear height is `underpass_room`: 4 m, or the signed `maxheight`
 (+ 0.1 m) where it is lower, so a low underpass stays low.
-What passes over and beside the road keeps its height.
+The metres are
+those under the highest ground. What passes over the road keeps its height; a footway beside it follows the
+ground at the lowered approach, and its own tunnel begins there.
 
 Shape: box for covered roads, `tunnel=covered` and tunnel systems (tunnel ways joined at their
 nodes) shorter than 60 m in all, arched otherwise; all tubes of a system share it.

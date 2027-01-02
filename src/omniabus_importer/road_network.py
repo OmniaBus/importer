@@ -111,6 +111,7 @@ class RoadNetwork:
         self.planes: dict[int, Plane] = {}
         # Underpasses with too little room in the terrain model: way id -> (m the road goes lower, m still missing)
         self.dips: dict[int, tuple[float, float]] = {}
+        self.lowered: list[np.ndarray] = []  # where their approaches go lower: (x, z) of each ground point
         self.deviation = np.zeros(0)  # m each ground support point moved from the terrain + lift
         self.pos: dict[int, np.ndarray] = {}
         self.neighbours: dict[int, set[int]] = {}
@@ -332,7 +333,7 @@ class RoadNetwork:
         sides, through the mouths and out on the approaches (`h` is changed there), no steeper than
         TUNNEL_GRADE or the road is anyway and no tighter than DIP_RADIUS. The approaches end at the
         next junction surface or structure: where that is too near, the road goes as low as it can,
-        and keeps the heights `ys` where those are lower (with their bend at the lowest point)."""
+        and keeps the heights `ys` wherever those are lower (with their bend at the lowest point)."""
         g = self.terrain.sample(pts[:, 0], pts[:, 1])
         core = np.zeros(len(pts), bool)
         core[1:-1] = g[1:-1] >= g[1:-1].max(initial=-np.inf) - DIP_CORE
@@ -342,7 +343,7 @@ class RoadNetwork:
         line = np.interp(sta, [0.0, sta[-1]], [h[chain[0]], h[chain[-1]]])
         if (g - line)[core].max() < DIP_EARTH:
             return ys
-        drop = wanted = float((line - need)[core].max())
+        drop = float((line - need)[core].max())
         a, b = np.flatnonzero(core)[[0, -1]]
         sides = []  # (points, metres from the core, heights) of both sides, the core's edge first
         for inner, end, before in ((list(range(a, -1, -1)), chain[0], chain[1]),
@@ -363,8 +364,7 @@ class RoadNetwork:
         for (sids, d, y), r in zip(sides, reach):
             lowered.update(zip(sids, y - _dip_side(d, drop, r)))
         new = np.array([lowered[s] for s in chain])
-        if drop < wanted:  # not as low as wanted: no higher anywhere than without the dip
-            new = np.minimum(new, ys)
+        new = np.minimum(new, ys)  # no higher anywhere than without the dip (beside the core, or less deep than wanted)
         if (new[core] - need[core]).max() > (ys[core] - need[core]).max() - DIP_SLACK:
             # No room for a dip, or the grade between the mouths already does as well.
             self.dips.update({self.ways[wi].way_id: (0.0, round(float((ys - need)[core].max()), 2)) for wi in wis})
@@ -372,6 +372,7 @@ class RoadNetwork:
         changed = {s for s, y in lowered.items() if s in self.ground and abs(y - h[s]) > 1e-3}
         for s in changed:
             h[s] = float(lowered[s])
+            self.lowered.append(self.pos[s])
         self._refresh(changed, h)
         missing = max(0.0, float((new - need)[core].max()))
         self.dips.update({self.ways[wi].way_id: (round(drop, 2), round(missing, 2)) for wi in wis})

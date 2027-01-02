@@ -6,7 +6,7 @@ from rasterio.transform import from_origin
 from omniabus_importer import structures as st
 from omniabus_importer.profile_solve import planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
-from omniabus_importer.tile_build import Terrain
+from omniabus_importer.tile_build import Terrain, _lines_bbox, _shaped_ground
 from conftest import LAT0, LON0, RegionView, build_town_region
 
 
@@ -380,6 +380,38 @@ def test_a_short_approach_gives_a_smaller_dip_and_says_so():
     assert 0.3 < lower and missing > 0.3
     full, _ = _dam(4.0, top=3.0)
     assert full.dips[2][0] == pytest.approx(lower + missing, abs=0.05) and full.dips[2][1] == 0.0
+
+
+def test_the_road_is_no_higher_than_without_the_dip_under_an_uneven_embankment():
+    x = np.arange(-160.0, 161.0, 2.0)
+    bank = np.interp(x, [-13, -9, 0, 2, 11, 14.5], [0.0, 4.0, 4.0, 3.45, 3.45, 0.0])
+    t = Terrain(np.tile(bank, (161, 1)).astype(np.float32), 2.0, -160.0, -160.0)
+
+    def profile(room):
+        west = NetWay(1, [1, 2], np.array([[-90.0, 0.0], [-15.0, 0.0]]), 4.0, False, rank=6)
+        tube = NetWay(2, [2, 3], np.array([[-15.0, 0.0], [15.0, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room)
+        east = NetWay(3, [3, 4], np.array([[15.0, 0.0], [90.0, 0.0]]), 4.0, False, rank=6)
+        net = RoadNetwork([west, tube, east], t, 0.1)
+        return net, _along(net, (west, tube, east))
+    (_, before), (net, after) = profile(0.0), profile(4.0)
+    assert net.dips[2][0] > 0.5
+    inside = np.abs(after[:, 0]) <= 15.0
+    assert (after[inside, 1] <= before[inside, 1] + 1e-6).all()
+
+
+def test_a_footway_tunnel_beside_a_lowered_road_begins_on_the_ground_there():
+    """Untere Donaulaende: footways go through the same underpass; no step at their tunnels."""
+    net, ways = _dam(4.0, top=3.0)
+    terrain = net.terrain
+    lines = [(*net.profile(w), 4.0) for w in (ways[0], ways[2])]
+    boxes = _lines_bbox(lines)
+    mouth = np.array([10.0, 6.0])
+    level = _shaped_ground(terrain, lines, boxes, mouth)
+    shaped = Terrain(terrain.h.copy(), terrain.spacing, terrain.min_x, terrain.min_z)
+    carve(shaped, lines, 0.1)
+    assert level == pytest.approx(float(shaped.sample(*mouth)), abs=0.1) and level < -0.5
+    assert min(np.linalg.norm(p - mouth) for p in net.lowered) < 8.0
+    assert _shaped_ground(terrain, lines, boxes, np.array([40.0, 30.0])) == pytest.approx(0.0), "out of reach"
 
 
 def test_an_underpass_right_between_junctions_is_reported():
