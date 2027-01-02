@@ -35,6 +35,13 @@ def _route(ways, lengths=None, points=None):
                  point_nodes=list(range(10, 11 + len(ways))))
 
 
+def _bend(deg):
+    """100 m due north to node 11, then 100 m at `deg` to the right of it."""
+    a = np.radians(deg)
+    return [(14.3, 48.25), (14.3, 48.25 + 100 * M),
+            (14.3 + 100 * np.sin(a) * M / np.cos(np.radians(48.25)), 48.25 + (100 + 100 * np.cos(a)) * M)]
+
+
 def _lanes(ways, lengths=None, points=None, struct=(), others=()):
     """(metres along the route, offset) of every point. `others`: (node, metres east, metres north, tags)
     of further roads that begin at a node of the route."""
@@ -45,9 +52,7 @@ def _lanes(ways, lengths=None, points=None, struct=(), others=()):
         ends.add(100 + len(ends), [n, 999], np.array([[0.0, 0.0], [e, -north]]), road_profile(tags))
     out, offsets = in_lane(r, profs, set(struct), ends)
     assert len(out.points) == len(out.point_ways) == len(out.point_nodes) == len(offsets)
-    p = np.array(out.points) - out.points[0]
-    s = np.concatenate([[0.0], np.cumsum(np.hypot(p[:, 0] * np.cos(np.radians(48.25)), p[:, 1])[1:] - np.hypot(
-        p[:, 0] * np.cos(np.radians(48.25)), p[:, 1])[:-1])]) / M if points is None else np.zeros(len(p))
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*(np.diff(out.points, axis=0) * [np.cos(np.radians(48.25)), 1.0]).T))]) / M
     return [(round(float(a), 1), round(float(o), 2)) for a, o in zip(s, offsets)]
 
 
@@ -106,7 +111,23 @@ def test_an_exit_keeps_the_lane_up_to_the_node():
     motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
     w = _off(motorway)
     kept = [(0.0, w), (100.0, w), (200.0, 0.0)]
-    assert _lanes([motorway, link], others=[(11, -5, 50, motorway)]) == kept
+    assert _lanes([motorway, link], points=_bend(6), others=[(11, 0, 50, motorway)]) == kept
+    assert _lanes([motorway, link], points=_bend(3), others=[(11, -1, 50, motorway)]) == kept  # a slight one
+    assert _lanes([motorway, link], points=_bend(20), others=[(11, -20, 50, motorway)]) == kept  # a fork
+
+
+def test_an_exit_on_the_left_takes_no_outer_lane_along():
+    """Line 38: four lanes, then three straight on, where a small road leaves to the left."""
+    wide, narrow = {**ONE_WAY, "lanes": "4"}, {**ONE_WAY, "lanes": "3"}
+    small = {"highway": "residential", "oneway": "yes"}
+    for bend, east in ((0, -20), (0, -5), (2, -5), (-5, -20)):
+        assert _lanes([wide, narrow], points=_bend(bend), others=[(11, east, 50, small)]) == _lanes([wide, narrow])
+
+
+def test_exits_on_both_sides():
+    """The outer lane leads to the one on the right."""
+    wide, narrow, link = {**ONE_WAY, "lanes": "4"}, {**ONE_WAY, "lanes": "2"}, {"highway": "primary_link", "oneway": "yes"}
+    assert _lanes([wide, narrow], points=_bend(5), others=[(11, -10, 50, link), (11, 20, 50, link)]) == _lanes([wide, narrow])
 
 
 def test_an_exit_is_one_too_where_the_road_is_not_split():
@@ -114,7 +135,7 @@ def test_an_exit_is_one_too_where_the_road_is_not_split():
     motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
     ends = RoadEnds()
     ends.add(1, [10, 11, 999], np.array([[0.0, 100.0], [0.0, 0.0], [-5.0, -50.0]]), road_profile(motorway))
-    _, offsets = in_lane(_route([motorway, link]), {1: road_profile(motorway), 2: road_profile(link)}, set(), ends)
+    _, offsets = in_lane(_route([motorway, link], points=_bend(6)), {1: road_profile(motorway), 2: road_profile(link)}, set(), ends)
     assert offsets == [_off(motorway), _off(motorway), 0.0]
 
 
@@ -128,7 +149,7 @@ def test_a_bus_that_passes_an_exit_leaves_its_lane_before_it():
 def test_an_exit_on_a_bridge_has_its_lane_at_the_node():
     """Talübergang Auhof, 17 routes: the parapet of the slip road's deck follows its line from the node on."""
     motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
-    got = _lanes([motorway, link], others=[(11, -5, 50, motorway)], struct=(1, 2))
+    got = _lanes([motorway, link], points=_bend(6), others=[(11, 0, 50, motorway)], struct=(1, 2))
     w = _off(motorway)
     assert got == [(0.0, w), (round(100 - w * TAPER, 1), w), (100.0, 0.0), (200.0, 0.0)]
 
@@ -142,16 +163,16 @@ def test_a_side_road_or_a_driveway_is_no_exit():
 
 def test_a_road_that_leads_to_the_node_is_no_exit():
     wide, narrow = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
-    assert _lanes([wide, narrow], others=[(11, -5, 50, {**ONE_WAY, "oneway": "-1"})]) == _lanes([wide, narrow])
+    assert _lanes([wide, narrow], points=_bend(6), others=[(11, -5, 50, {**ONE_WAY, "oneway": "-1"})]) == _lanes([wide, narrow])
 
 
 def test_a_narrower_tunnel_has_its_lane_at_the_mouth_whatever_goes_on_beside_it():
     """Lunzerstrasse, line 108: three lanes, then a tunnel with two; the bus ran into its end wall."""
     wide, narrow = {"highway": "tertiary", "lanes": "3"}, {"highway": "tertiary", "lanes": "2"}
     beside = [(11, -10, 50, wide)]
-    assert _lanes([wide, narrow], struct=(2,), others=beside)[-2] == (100.0, _off(narrow))
-    assert _lanes([wide, narrow], struct=(1, 2), others=beside)[-2] == (100.0, _off(narrow))  # a fork inside
-    assert _lanes([wide, narrow], struct=(1,), others=beside)[-2] == (100.0, _off(wide))  # an exit behind it
+    assert _lanes([wide, narrow], points=_bend(6), struct=(2,), others=beside)[-2] == (100.0, _off(narrow))
+    assert _lanes([wide, narrow], points=_bend(6), struct=(1, 2), others=beside)[-2] == (100.0, _off(narrow))  # a fork inside
+    assert _lanes([wide, narrow], points=_bend(6), struct=(1,), others=beside)[-2] == (100.0, _off(wide))  # an exit behind it
 
 
 @pytest.mark.parametrize("bend", [-90, -60, 60, 90])
@@ -188,13 +209,43 @@ def test_a_one_way_road_after_a_two_way_road_keeps_the_lane():
     assert _lanes([wide, narrow])[1] == (100.0, _off(wide))
 
 
-def test_a_new_chain_starts_after_the_points_put_in():
+def test_every_chain_gets_its_points():
+    three, two = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
+    ways = [three, two, three, three, two]
+    r = _route(ways)
+    r.breaks = [3]  # points 0-2 | 3-5
+    out, offsets = in_lane(r, {i + 1: road_profile(w) for i, w in enumerate(ways)}, set(), RoadEnds())
+    w, n = _off(three), _off(two)
+    assert [round(o, 2) for o in offsets] == [w, w, n, n, w, w, n, n][:len(offsets)] and len(offsets) == 8
+    assert out.breaks == [4] and out.points[4] == r.points[3] and [out.points[k] for k in (2, 6)] == [r.points[1], r.points[4]]
+    assert r.breaks == [3] and len(r.points) == 6  # the route given is left alone
+
+
+def test_a_road_that_gets_wider_only_shortly_before_the_lane_ends():
+    """The bus is on its way out to the third lane when it has to be back: no further out than the two lines meet."""
+    one, three, two = {**ONE_WAY, "lanes": "1"}, {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
+    w, n = _off(three), _off(two)
+    m = (w - n) / (1 / TAPER + w / 20)  # before the node
+    assert _lanes([one, three, two], [50, 20, 50]) == [
+        (0.0, 0.0), (50.0, 0.0), (round(70 - m, 1), pytest.approx(n + m / TAPER, abs=.01)), (70.0, n), (120.0, n)]
+
+
+def test_no_point_is_put_in_right_beside_another():
     wide, narrow = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
-    r = _route([wide, narrow, wide, narrow])
-    r.breaks = [3]  # points 0-2 | 3-4
-    out, offsets = in_lane(r, {i + 1: road_profile(w) for i, w in enumerate([wide, narrow, wide, narrow])}, set(), RoadEnds())
-    assert [len(c) for c in out.chains()] == [4, 2] and r.breaks == [3] and len(r.points) == 5
-    assert out.points[out.breaks[0]] == r.points[3]
+    w, n = _off(wide), _off(narrow)
+    t = (w - n) * TAPER
+    for gap in (-.5, .5):  # the change would begin this far from a node
+        assert len(_lanes([wide, wide, narrow], [50, t + gap, 50])) == 4
+    assert len(_lanes([wide, wide, narrow], [50, t + 2, 50])) == 5
+
+
+def test_two_nodes_at_the_same_place_hide_no_lane_end():
+    wide, narrow = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
+    w, n = _off(wide), _off(narrow)
+    begin = round(100 - (w - n) * TAPER, 1)
+    assert _lanes([wide, narrow, narrow], [100, 0, 50]) == [(0.0, w), (begin, w), (100.0, n), (100.0, n), (150.0, n)]
+    assert _lanes([wide, wide, narrow], [100, 0, 50]) == [(0.0, w), (begin, w), (100.0, n), (100.0, n), (150.0, n)]
+    assert _lanes([narrow, {**ONE_WAY, "lanes": "4"}, wide], [100, 0, 50])[-1] == (150.0, w)
 
 
 def test_a_change_of_lane_goes_on_across_a_tile_edge():

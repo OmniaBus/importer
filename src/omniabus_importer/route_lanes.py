@@ -15,6 +15,7 @@ from .osm_routes import Route
 from .road_profile import RoadProfile
 
 STRAIGHT_ON = math.cos(math.radians(45.0))  # a route that bends less at a node stays on its road there
+BRANCH = math.radians(4.0)  # a road that turns right this much beside another is an exit or branch
 TAPER = 10.0  # m along the road per metre a bus moves sideways out of a lane that ends
 CORNER = 8.0  # m behind a turn into a narrower road where the bus is in its lane there
 MIN_PIECE = 1.0  # m: no point is put in closer to a node than this
@@ -52,11 +53,21 @@ class RoadEnds:
                 if np.hypot(*d) > 1e-6:
                     self._from.setdefault(n, []).append((way, d / np.hypot(*d)))
 
-    def forks_left(self, node: int, ahead: np.ndarray, out: np.ndarray, way: int) -> bool:
-        """Whether a road other than `way` leads on from the node, about straight `ahead`, on the left of the
-        direction `out` the way takes (unit vectors)."""
-        return any(w != way and d @ ahead > STRAIGHT_ON and out[0] * d[1] - out[1] * d[0] > 1e-6
-                   for w, d in self._from.get(node, ()))
+    def right_branch(self, node: int, ahead: np.ndarray, out: np.ndarray, way: int) -> bool:
+        """Whether `way`, leaving the node in the direction `out`, is an exit or the right branch of a fork for
+        who arrives in the direction `ahead` (unit vectors): another road leads on about straight ahead to the
+        left of it and none to the right, and it turns right itself: by `BRANCH`, or more than the other turns left."""
+        other = [d for w, d in self._from.get(node, ()) if w != way and d @ ahead > STRAIGHT_ON]
+        side = [_left(out, d) for d in other]
+        if not side or max(side) < 1e-6 or min(side) < -1e-6:
+            return False
+        right = -_left(ahead, out)
+        return right > BRANCH or right > max(_left(ahead, d) for d in other)
+
+
+def _left(a: np.ndarray, b: np.ndarray) -> float:
+    """Angle (rad) from the direction a to b, positive to the left (vectors east/north)."""
+    return math.atan2(a[0] * b[1] - a[1] * b[0], float(a @ b))
 
 
 def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int],
@@ -68,8 +79,8 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
     parapet stand in its line. The bus has the smaller offset at that node already and moves over
     before it, `TAPER` metres per metre. The same where another road leaves to the right: the outer lane
     leads there, not to where the bus goes.
-    Not where the route itself takes an exit or the right branch of a fork (another road goes on to the
-    left of it): the outer lane leads there. But a tunnel or bridge ahead always counts as a lane end: its
+    Not where the route itself takes an exit or the right branch of a fork (it turns right, and another road
+    goes on to the left of it): the outer lane leads there. But a tunnel or bridge ahead always counts as a lane end: its
     walls and parapets follow its own line from the node on, whatever lies beside. Not between a two-way and
     a one-way road either: their lines lie differently in the carriageway.
 
@@ -88,8 +99,21 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
         k = math.radians(1.0) * 6_371_000.0
         return np.array([(pts[i][0] - pts[i - 1][0]) * k * math.cos(math.radians(pts[i][1])), (pts[i][1] - pts[i - 1][1]) * k])
 
+    def into(i: int) -> np.ndarray:
+        """Direction that leads to point i (not normalised), past points at the same place."""
+        k = i
+        while not step(k).any() and k > 1 and k - 1 not in breaks:
+            k -= 1
+        return step(k)
+
+    def out_of(i: int) -> np.ndarray:
+        k = i + 1
+        while not step(k).any() and k + 1 < len(pts) and k + 1 not in breaks:
+            k += 1
+        return step(k)
+
     def straight(i: int) -> bool:
-        a, b = step(i), step(i + 1)
+        a, b = into(i), out_of(i)
         return bool(a @ b > STRAIGHT_ON * np.hypot(*a) * np.hypot(*b))
 
     def lane_ends(i: int) -> bool:
@@ -100,8 +124,8 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
             return False
         if ways[i + 1] in struct_ways:
             return True
-        d, out = step(i), step(i + 1)
-        return not ends.forks_left(nodes[i], d / np.hypot(*d), out / np.hypot(*out), ways[i + 1])
+        d, out = into(i), out_of(i)
+        return not ends.right_branch(nodes[i], d / np.hypot(*d), out / np.hypot(*out), ways[i + 1])
 
     def turns_into_narrower(i: int) -> bool:
         b = profile_by_way.get(ways[i + 1])
@@ -142,6 +166,8 @@ def _move_over(start: int, i: int, nominal, pts, ways, nodes, offsets, breaks, s
         d = float(np.hypot(*step(k)))
         at, before = offsets[k], offsets[k - 1]
         if at + d / TAPER > before:  # the change begins on this segment
+            if d <= 2 * MIN_PIECE:
+                return 0
             # Up to there the bus is on the line from the offset at its start to that of the way.
             lane = max(nominal(k), at)
             m = (lane - at) / (1.0 / TAPER + (lane - before) / d)  # metres before point k

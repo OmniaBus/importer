@@ -2443,7 +2443,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     centre_profiles.update({nw.way_id: [(pts, ys - (0.0 if _structural(nw) else GROUND_BELOW_ROAD),
                                          PROFILE_SNAP)] for nw, _, pts, ys in profiles})
     struct_ways = {nw.way_id for nw, _, _, _ in profiles if _structural(nw)}
-    pieces_of: dict[int, list[tuple[int, np.ndarray, list[int]]]] = {}  # relation -> (tile, points w, src)
+    pieces_of: dict[int, list[tuple[int, np.ndarray, list[float], int]]] = {}  # relation -> (tile, points w, lane offsets, seq)
     platforms: dict[str, list[tuple[int, tuple[float, float]]]] = {}  # name -> (key, (lat, lon))
     for key, name, at in sorted({(st.key, st.name, (st.lat, st.lon)) for r in transit for st in r.stops
                                  if st.role == "platform" and st.name}):

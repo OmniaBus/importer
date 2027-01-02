@@ -30,11 +30,13 @@ tile:
   of the way that leads to the point. Where the road goes straight on with a smaller offset, its outer
   lane ends, and the point there has the smaller offset already: the bus moves over before the node, 10 m
   along the road per metre sideways (`route_lanes.in_lane`). Where no OSM node lies at the place the change
-  begins, a point is put in there. Where the route takes an exit or the right branch of a fork (another road
-  goes on to the left of it) the lane leads on, and the bus keeps it up to the node, unless the way ahead is
-  a tunnel or bridge (its walls follow its own line). Where it passes an exit on the right, the outer lane
-  leads to the exit: the bus is out of it at the node. Behind a turn into a narrower road a point 8 m after
-  the node has the new road's offset. At a tile
+  begins, a point is put in there. Where the route takes an exit or the right branch of a fork (it turns
+  right, and another road goes on to the left of it) the lane leads on, and the bus keeps it up to the node,
+  unless the way ahead is a tunnel or bridge (its walls follow its own line). Where it passes an exit on the
+  right, the outer lane leads to the exit: the bus is out of it at the node. Between a two-way and a one-way
+  road the bus keeps its lane up to the node (their lines lie differently in the carriageway). Behind a turn
+  into a narrower road a point 8 m after the node has the new road's offset, if the next point is more than
+  9 m away. At a tile
   edge the offset is the one in between.
   The bus drives `points` shifted right by it.
 - `seq`: the relation's separate passes through this tile, numbered from 0 in the relation's way
