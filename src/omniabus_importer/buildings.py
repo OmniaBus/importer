@@ -170,6 +170,7 @@ class Passage:
     half_width: float  # m, the opening is this wide to either side of the line
     clearance: float  # m above `floor`
     floor: float  # absolute y of the passage floor (the highest ground along it)
+    beside: Polygon | None = None  # the opening takes this in too (the carriageway lies further out)
 
 
 def passage_clearance(tags, kind: str) -> float:
@@ -206,7 +207,7 @@ def passage_for_way(way_id: int, tags, xz: np.ndarray, floor: float, bus: bool =
     return Passage(way_id, LineString(xz), max(half, PASSAGE_MIN_HALF_WIDTH), passage_clearance(tags, kind), floor)
 
 
-def _opening(poly: Polygon, passage: Passage):
+def building_opening(poly: Polygon, passage: Passage):
     """(part of the building the passage runs through, the whole corridor, its axis: the way
     extended past the walls); None unless the passage reaches the outside. The shell is cut with the corridor (it reaches past the walls),
     not with the part inside: a way node on a wall would leave a zero-width sliver of wall."""
@@ -223,8 +224,11 @@ def _opening(poly: Polygon, passage: Passage):
 
     axis = LineString(beyond(0, 1) + pts + beyond(-1, -2))
     corridor = axis.buffer(passage.half_width, cap_style="flat", join_style="mitre")
+    if passage.beside is not None:
+        corridor = unary_union([corridor, passage.beside])
     region = corridor.intersection(poly)
-    if region.is_empty or region.area < 1.0 or poly.boundary.intersection(region).length < 0.5:
+    # (the walls against the corridor: the corners of `region` are rounded off an oblique wall)
+    if region.is_empty or region.area < 1.0 or poly.boundary.intersection(corridor).length < 0.5:
         return None
     return region, corridor, axis
 
@@ -240,7 +244,7 @@ def _openings(poly: Polygon, passages, top: float) -> list[tuple[Polygon, float,
     clearance, e.g. a footway running beside a bus passage), so there is no step in it."""
     found = []
     for p in passages:
-        opening = _opening(poly, p)
+        opening = building_opening(poly, p)
         if opening is None:
             continue
         ceiling = min(p.floor + p.clearance, top - PASSAGE_LINTEL)
@@ -299,7 +303,8 @@ def building_mesh(spec: BuildingSpec, base: float,
         return walls, _gable(spec, base)
     openings = _openings(poly, passages, top)
     if openings:
-        shell = poly.difference(unary_union([corridor for _, _, corridor in openings]))
+        # (on a 0.1 mm grid: no wall of zero thickness where a side of the footprint lies on the cut)
+        shell = poly.difference(unary_union([corridor for _, _, corridor in openings]), grid_size=1e-4)
         pieces = [_to_world(trimesh.creation.extrude_polygon(g, spec.height + SINK), base - SINK)
                   for g in _polygons(shell)]
         for region, ceiling, _ in openings:
@@ -383,7 +388,7 @@ def passage_zones(poly: Polygon, passages, top: float) -> list[PassageZone]:
     for p in passages:  # one at a time, to keep each one's axis (crossing passages share a cut)
         if not _openings(poly, [p], top):
             continue  # not cut (e.g. too low)
-        region, corridor, axis = _opening(poly, p)
+        region, corridor, axis = building_opening(poly, p)
         area = corridor.intersection(reach)
         if not area.is_empty:
             out.append(PassageZone(area, region, axis, p.half_width))

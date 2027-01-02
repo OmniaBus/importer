@@ -3,6 +3,7 @@
 The scene is checked in the town's own frame (RegionView), across all tiles of the region."""
 
 import numpy as np
+import pytest
 
 from omniabus_importer.vegetation import GROUND_PALETTE
 from conftest import OsmBuilder, RegionView, build_town_region, make_town, read_groundcover, read_surface
@@ -561,3 +562,398 @@ def test_canopy_over_a_tree_and_a_shop_is_no_ground_building(osm, tmp_path, flat
     assert np.any(np.hypot(trees[:, 0] - 100, trees[:, 2] - 6) < 1.0), "the tree is not pushed out from under it"
     centres = _blind_wall_centres(view)
     assert np.any((np.abs(centres[:, 0] - 100) < 9) & (np.abs(centres[:, 2] - 8.5) < 6)), "the slab's edge is blind"
+
+
+def _box_ring(b, first, x0, y0, x1, y1):
+    refs = [b.node(first + i, x, y) for i, (x, y) in enumerate(((x0, y0), (x1, y0), (x1, y1), (x0, y1)))]
+    return refs + refs[:1]
+
+
+def test_no_building_stands_in_the_way_of_a_bus(osm, tmp_path, flat_dem):
+    """The main road (y = 0) carries line 99, the side road (x = 0) no bus."""
+    from test_buildings import _hits
+
+    def extra(b):
+        b.way(140, _box_ring(b, 200, 190, -15, 205, 15), building="yes", layer="2")  # a pipe bridge, no passage tag
+        b.way(141, _box_ring(b, 205, -110, -15, -95, 15), building="yes", **{"building:min_level": "1", "building:levels": "2"})
+        b.way(142, _box_ring(b, 210, 60, 2.5, 75, 14), building="yes")  # the outline reaches onto the carriageway
+        b.way(143, _box_ring(b, 215, -8, -110, 8, -95), building="yes")  # across the side road
+        b.way(144, _box_ring(b, 220, 225, -15, 240, 15), building="roof", height="2.5", min_height="0")  # too low to cut
+        b.way(145, _box_ring(b, 225, -205, 2.5, -190, 14), building="yes")  # like 142, with a footway through it
+        b.way(146, [b.node(230, -197, -1), b.node(231, -197, 20)], highway="footway", tunnel="building_passage")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walls = _building_mesh_in_town_frame(view)
+    for z in (-2.5, 0.0, 2.5):
+        for dy in (0.3, 2.0, 3.4):
+            hits = _hits(walls, [-290, view.height(-290, 0) + dy, z], [1, 0, 0])
+            assert len(hits) == 0, f"free for a bus at z = {z}, {dy} m above the road"
+    g = view.height(197, 0)
+    assert len(_hits(walls, [180, g + 5.0, 0], [1, 0, 0])) == 2, "the pipe bridge itself stays, above the road"
+    assert len(_hits(walls, [60, g + 1.0, -14.5], [0, 0, 1])) <= 2
+    house = np.asarray(walls.vertices)
+    house = house[(house[:, 0] > 59) & (house[:, 0] < 76)]
+    assert -14.1 < house[:, 2].min() < -13.9 and -4.5 < house[:, 2].max() < -3.3, "only its front is moved back"
+    assert len(_hits(walls, [0, view.height(0, 80) + 1.5, 80], [0, 0, 1])) == 2, "off the bus roads as mapped"
+
+
+def test_a_building_under_a_bus_bridge_or_over_the_sidewalk_stays_as_mapped(osm, tmp_path, flat_dem):
+    from osmium.osm.mutable import Way
+
+    def extra(b):
+        b.ways = [Way(id=101, nodes=w.nodes, tags={**dict(w.tags), "bridge": "yes", "layer": "1"}) if w.id == 101
+                  else w for w in b.ways]  # x 0 .. 300
+        b.way(105, [5, b.node(6, 450, 0)], highway="secondary")
+        b.way(140, _box_ring(b, 200, 140, -15, 155, 15), building="yes", height="3")
+        b.way(141, _box_ring(b, 205, -110, 4.6, -95, 15), building="yes", height="6", min_height="3")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra)
+    v = np.asarray(_building_mesh_in_town_frame(view).vertices)
+    hut = v[(v[:, 0] > 139) & (v[:, 0] < 156)]
+    assert np.ptp(hut[:, 2]) > 29.9 and np.any(np.abs(hut[:, 1] - hut[:, 1].max()) < 0.1)
+    assert hut[:, 1].max() < view.height(147, 14) + 3.5
+    raised = v[(v[:, 0] > -111) & (v[:, 0] < -94)]
+    assert raised[:, 1].min() < view.height(-102, -10) + 3.3, "no carriageway under it"
+
+
+def _bus(way_id, *xz):
+    from shapely.geometry import LineString
+    from omniabus_importer.buildings import Passage
+    return Passage(way_id, LineString(xz), 4.0, 4.0, 0.0)
+
+
+def _house(poly, gabled=False):
+    from omniabus_importer.buildings import BuildingSpec
+    return BuildingSpec(1, poly, 9.0, gabled, 3)
+
+
+def test_bus_road_split_or_bending_inside_a_building_is_cut_through_as_one():
+    from shapely.geometry import LineString, box
+    from omniabus_importer.buildings import building_mesh
+    from omniabus_importer.tile_build import _joined
+    ways = [_bus(1, (-30, 0), (-5, 0)), _bus(2, (5, 5), (-5, 0)), _bus(3, (5, 5), (30, 5))]
+    joined = _joined(ways)
+    assert len(joined) == 1 and abs(joined[0].line.length - (50 + np.hypot(10, 5))) < 1e-3
+    walls, _ = building_mesh(_house(box(-15, -20, 15, 20)), 0.0, joined)
+    low = walls.triangles[walls.triangles[:, :, 1].min(1) < 3.9].reshape(-1, 3, 3)
+    road = LineString([(-30, 0), (-5, 0), (5, 5), (30, 5)]).buffer(3.5)
+    import shapely
+    edges = shapely.linestrings(low[:, [0, 1, 2, 0]][:, :, [0, 2]])
+    assert not shapely.intersects(edges, road).any(), "nothing of a wall is left in the road"
+    assert [p.way_id for p in _joined([_bus(1, (0, 0), (9, 0)), _bus(2, (0, 5), (9, 5))])] == [1, 2]
+
+
+def test_a_clip_leaves_no_slivers_and_ignores_points_of_the_road():
+    from shapely.geometry import Polygon, box
+    from omniabus_importer.tile_build import _out_of_the_way
+    house = Polygon([(3, -10), (20, -10), (20, 10), (3, 10), (3, 6.6), (1, 6.6), (1, 0), (3, 0)])
+    # The carriageway x < 2.5 ends at z = 6 (no bus beyond); a point of its junction reaches far into the house.
+    road = [box(-5, -30, 2.5, 6), Polygon([(2.4, 1), (9, 2), (2.4, 2.5)])]
+    out = _out_of_the_way(_house(house), [], road).footprint
+    assert out.bounds[0] > 2.79, "the bay is gone as a whole, with the strip beyond the carriageway's end"
+    assert box(3, -10, 20, 10).difference(out).area < 0.1, "the house is whole"
+    # Two parts: the largest stays. More than half in the road: as mapped.
+    assert _out_of_the_way(_house(box(-20, -2, 9, 2)), [], [box(-5, -30, 2.5, 30)]).footprint.bounds == (-20, -2, -5.3, 2)
+    assert _out_of_the_way(_house(box(-4, -2, 4, 2)), [], [box(-5, -30, 2.5, 30)]).footprint.equals(box(-4, -2, 4, 2))
+
+
+def test_a_clipped_house_keeps_no_pitched_roof_over_the_road():
+    from shapely.geometry import Polygon, box
+    from omniabus_importer.tile_build import _out_of_the_way
+    assert _out_of_the_way(_house(box(2, 0, 12, 20), True), [], [box(-5, -30, 2.5, 30)]).gabled, "straight front"
+    slanting = Polygon([(-5, -30), (1, -30), (5, 30), (-5, 30)])
+    assert not _out_of_the_way(_house(box(2, 0, 12, 20), True), [], [slanting]).gabled
+
+
+def test_a_building_standing_in_a_bus_road_is_left_out():
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _out_of_the_way
+    road = [_bus(1, (-30, 0), (30, 0))]
+    assert _out_of_the_way(_house(box(-2, -2, 2, 2)), road, []) is None
+    assert _out_of_the_way(_house(box(-2, -4.5, 2, 2)), road, []) is None, "a strip 0.5 m wide is no house"
+    assert _out_of_the_way(_house(box(-2, -20, 2, 4.4)), road, []).footprint.bounds == (-2, -20, 2, 4)
+
+
+def test_bus_roads_in_a_build_are_joined_and_their_junctions_kept_free(osm, tmp_path, flat_dem):
+    from osmium.osm.mutable import Way, Relation
+    from test_buildings import _hits
+
+    def extra(b):
+        west, east = b.node(6, 146, 0), b.node(7, 154, 0)  # way 101 as three, the middle one inside a building
+        tags = next(dict(w.tags) for w in b.ways if w.id == 101)
+        b.ways = [Way(id=101, nodes=[3, west], tags=tags) if w.id == 101 else w for w in b.ways]
+        b.way(106, [west, 4, east], **tags)
+        b.way(107, [east, 5], **tags)
+        b.relations = [Relation(id=r.id, members=[*r.members, ("w", 106, ""), ("w", 107, "")], tags=r.tags)
+                       for r in b.relations]
+        b.way(140, _box_ring(b, 200, 140, -15, 160, 15), building="yes")
+        b.way(141, _box_ring(b, 205, 4.0, -15, 18, -4.0), building="yes")  # in the corner to the side road
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walls = _building_mesh_in_town_frame(view)
+    assert len(_hits(walls, [100, view.height(147, 0) + 2.0, 0], [1, 0, 0])) == 0
+    assert len(_hits(walls, [100, view.height(147, 0) + 5.0, 0], [1, 0, 0])) == 2, "one passage, the house goes on above it"
+    v = np.asarray(walls.vertices)
+    corner = v[(v[:, 0] > 3) & (v[:, 0] < 19) & (v[:, 2] > 3)]
+    assert len(corner) and np.hypot(corner[:, 0], corner[:, 2]).min() > 6.2, "the kerb corner is free"
+
+
+def test_a_bus_road_is_cut_through_a_house_at_any_angle():
+    from shapely import affinity
+    from shapely.geometry import LineString, Polygon, box
+    from omniabus_importer.buildings import Passage, building_opening
+    house = Polygon([(238.4804477125411, -0.366622464906385), (215.42902701049448, -19.566414224643182),
+                     (226.72405828738664, -33.12731743987598), (249.77547898943322, -13.927525680139155)])
+    line = LineString([(247.222922, -55.90321), (230.603836, -19.519066), (207.623496, 13.220879)])
+    assert building_opening(house, Passage(1, line, 4.0, 4.0, 0.0)) is not None
+    for a in np.linspace(1.0, 179.0, 400):
+        house = affinity.translate(affinity.rotate(box(-10, -15, 10, 15), a), 231.7, -19.3)
+        line = affinity.translate(affinity.rotate(LineString([(1, -40), (-1, 3), (2, 40)]), a), 231.7, -19.3)
+        assert building_opening(house, Passage(1, line, 4.0, 4.0, 0.0)) is not None, a
+
+
+def test_opened_shapes_are_valid():
+    """A mitred ring may cross itself: here the yard of an irregular house grows out of its walls."""
+    from shapely.geometry import Polygon
+    from omniabus_importer.tile_build import _leftovers, _opened
+    from shapely.geometry import box
+    house = Polygon([(5.516848529958305, -4.430745848274461), (15.49542323293392, -13.786231323408177),
+                     (-0.0580117772975682, -21.009989870423286), (-6.967880551884664, -16.10572873928523),
+                     (-5.621718629059719, 14.677417939287492), (14.495235281833073, 3.5227641511788508)],
+                    [[(-2.1900776873123533, 5.8086272393344425), (-5.492193424096431, 1.750247066672317),
+                      (-0.7205254823376969, -2.1322378486957625), (2.5815902544463802, 1.9261423239663633)]])
+    assert house.is_valid
+    raw = house.buffer(-0.5, join_style="mitre").buffer(0.5, join_style="mitre", mitre_limit=5.0)
+    assert not raw.is_valid, "the case that needs the repair"
+    assert _opened(house, 1.0, 5.0).is_valid
+    _leftovers(house, box(-20, -4, 20, 4))
+    # Two ribbons of a fuzz run: the mitred shrinking buffer loses one of them.
+    road = Polygon([(2005.46641514465, -457.8349301269487), (1975.657205660626, -442.7474557495196),
+                    (1980.173076164548, -433.82518509728055), (1996.5509995565396, -442.1146199333368),
+                    (1993.3364928115843, -439.86027381993165), (2009.1385124311946, -417.3279313596941),
+                    (2014.4602579366265, -421.0600922318185), (1998.871104526643, -443.28890549458737),
+                    (2009.982285648572, -448.91265947470964)])
+    assert _opened(road, 2.0).area > 0.98 * road.area
+    # Solid, and as it is after the opening but for the last digit: GEOS took it for a sliver as a whole.
+    solid = Polygon([(10.943, 4.306), (0.107, 12.327), (-9.145, 8.725)])
+    assert not _leftovers(solid, box(-30, -3.5, 30, 3.5))
+
+
+def test_leftovers_that_become_too_small_go_as_well():
+    from shapely.geometry import Polygon
+    from omniabus_importer.tile_build import _out_of_the_way
+    house = Polygon([(-15, -20), (15, -20), (15, 4.9), (10, 4.9), (10, 5.6), (8, 5.6), (8, 4.9), (-15, 4.9)])
+    left = _out_of_the_way(_house(house), [_bus(1, (-30, 0), (30, 0))], []).footprint
+    assert abs(left.bounds[3] - 4.0) < 1e-6, "nothing beyond the road"
+
+
+def test_a_building_cut_by_one_bus_road_and_clipped_by_another():
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _out_of_the_way
+    # Road 1 runs through at z = 0 (its carriageway 4 m to either side, like the cut), road 2 along x < 2.5.
+    surfaces = [box(-40, -4, 40, 4), box(-5, -40, 2.5, 40)]
+    out = _out_of_the_way(_house(box(1, -20, 20, 20)), [_bus(1, (-30, 0), (30, 0))], surfaces).footprint
+    for z0, z1 in ((-20, -4.4), (4.4, 20)):
+        side = out.intersection(box(-10, z0, 30, z1))
+        assert abs(side.bounds[0] - 2.8) < 1e-6 and side.area > 0.999 * 17.2 * (z1 - z0)
+    assert out.intersection(box(5, -4, 19, 4.3)).area > 14 * 8.29, "the gap beside the cut is no second cut"
+
+
+def test_joined_bus_roads_take_the_widest_and_highest_of_their_ways():
+    from dataclasses import replace
+    from omniabus_importer.tile_build import _joined
+    (p,) = _joined([_bus(1, (0, 0), (9, 0)), replace(_bus(2, (9, 0), (20, 1)), half_width=5.0, clearance=4.3)])
+    assert (p.half_width, p.clearance) == (5.0, 4.3)
+
+
+def test_a_raised_building_over_a_bus_road_is_lifted_and_one_at_its_edge_moved_back():
+    from dataclasses import replace
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _lifted
+    road = [replace(_bus(1, (-30, 0), (30, 0)), floor=100.5, clearance=6.0)]
+    surface = [box(-30, -3.5, 30, 3.5)]
+    low = replace(_house(box(-5, -10, 5, 10)), min_height=3.0)
+    up = _lifted(low, 100.0, road, surface)
+    assert (up.min_height, up.height) == (5.0, 11.0), "4.5 m over the road at most, as thick as before"
+    assert _lifted(replace(low, min_height=5.5), 100.0, road, surface).min_height == 5.5
+    edge = _lifted(replace(low, footprint=box(-5, 3, 5, 15)), 100.0, road, surface)
+    assert edge.min_height == 3.0 and abs(edge.footprint.bounds[1] - 3.8) < 1e-6
+    high = replace(low, footprint=box(-5, 3, 5, 15), min_height=5.5)
+    assert _lifted(high, 100.0, road, surface) is high, "high enough: it may reach over the road"
+
+
+def test_no_wall_is_left_where_a_cut_ends_and_the_road_goes_on():
+    """Neither the gap beside the cut nor a slit of zero thickness (rounding: at any angle)."""
+    import shapely
+    from shapely import affinity
+    from shapely.geometry import LineString, Polygon, box
+    from omniabus_importer.buildings import Passage, building_mesh
+    from omniabus_importer.tile_build import _out_of_the_way
+    # Way 1 runs through the house's wing and ends at x = 12, outside it; the carriageway goes on past its front.
+    house = Polygon([(0, -20), (30, -20), (30, -1), (11, -1), (11, 10), (0, 10)])
+    for a in [0.0, *np.linspace(3.0, 177.0, 60)]:
+        def turn(g):
+            return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
+        roads = [Passage(1, turn(LineString([(-20, 0), (12, 0)])), 4.0, 4.0, 0.0)]
+        surface = [turn(box(-20, -3.5, 12, 3.5)), turn(box(12, -3.5, 50, 3.5))]
+        walls, _ = building_mesh(_out_of_the_way(_house(turn(house)), roads, surface), 0.0, roads)
+        low = walls.triangles[(walls.triangles[:, :, 1].min(1) < 3.9) & (walls.triangles[:, :, 1].max(1) > 0.1)]
+        edges = shapely.linestrings(low[:, [0, 1, 2, 0]][:, :, [0, 2]])
+        assert not shapely.intersects(edges, turn(box(-20, -3.45, 50, 3.45))).any(), a
+
+
+def test_a_house_keeps_both_sides_of_a_bus_road_through_it():
+    """The carriageway as wide as the opening (strips of zero width by rounding, at any angle) or a
+    little beside it (the mapped way is not its centre): no side of the house may be taken for a leftover."""
+    from shapely import affinity
+    from shapely.geometry import LineString, box
+    from omniabus_importer.buildings import Passage, building_opening
+    from omniabus_importer.tile_build import _as_wide_as_the_road, _out_of_the_way
+    for a in np.linspace(1.0, 179.0, 60):
+        for side in (0.0, 0.8):
+            def turn(g):
+                return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
+            surface = [turn(box(-20, side - 4.0, 40, side + 4.0))]
+            house = turn(box(0, -15, 20, 12))
+            roads = _as_wide_as_the_road([Passage(1, turn(LineString([(-20, 0), (40, 0)])), 4.0, 4.0, 0.0)], surface)
+            left = _out_of_the_way(_house(house), roads, surface).footprint
+            assert house.difference(left).area < 0.5, (a, side)
+            standing = left.difference(building_opening(left, roads[0])[1])
+            assert standing.intersection(surface[0]).area < 1e-3, (a, side)
+
+
+@pytest.mark.parametrize("gap, yard", [(0.0, 0), (0.1, 0), (0.5, 0), (0.9, 0), (0.1, 1), (0.5, 1), (0.9, 1)])
+def test_a_house_over_two_bus_roads_side_by_side_stays_whole(gap, yard):
+    from shapely import affinity
+    from shapely.geometry import LineString, box
+    from omniabus_importer.buildings import Passage, building_opening
+    from omniabus_importer.tile_build import _as_wide_as_the_road, _out_of_the_way
+    y = 4.0 + gap / 2
+    for a in np.arange(1.0, 180.0, 2.0 if yard else 4.5):
+        def turn(g):
+            return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
+        surface = [turn(box(-30, s * y - 3.5, 30, s * y + 3.5)) for s in (-1, 1)]
+        roads = _as_wide_as_the_road([Passage(i, turn(LineString([(-30, s * y), (30, s * y)])), 4.0, 4.0, 0.0)
+                                      for i, s in enumerate((-1, 1))], surface)
+        house = box(-16, -18, 16, 18).difference(box(-8, -10, 8, 10)) if yard else box(-8, -20, 8, 20)
+        house = turn(house)  # (with a courtyard the wall between the roads is in two pieces)
+        left = _out_of_the_way(_house(house), roads, surface).footprint
+        assert house.difference(left).area < (8 * gap if yard else 0.0) + 0.5, "one of the two pieces at most"
+        assert all(building_opening(left, p) is not None for p in roads)
+
+
+def test_a_long_wall_along_a_bus_road_gives_way_though_it_falls_apart():
+    from shapely.geometry import LineString, box
+    from omniabus_importer.tile_build import _out_of_the_way
+    wall = LineString([(0, 0), (50, 10), (100, 0)]).buffer(0.5, cap_style="flat", join_style="mitre")
+    road = box(0, 9, 100, 17)  # the bend in the middle reaches onto it
+    left = _out_of_the_way(_house(wall), [], [road]).footprint
+    assert 0.4 * wall.area < left.area < 0.5 * wall.area and left.distance(road) > 0.29
+
+
+def test_what_is_thin_as_mapped_is_no_leftover():
+    from shapely.geometry import Polygon
+    from omniabus_importer.tile_build import _out_of_the_way
+    house = Polygon([(-10, 0), (10, 0), (10, 20), (30, 20), (30, 20.8), (10, 20.8), (10, 25), (-10, 25)])  # a garden wall
+    left = _out_of_the_way(_house(house), [_bus(1, (-30, 10), (30, 10))], []).footprint
+    assert left.equals(house)
+
+
+def test_a_low_raised_building_over_the_corner_of_a_junction_is_moved_back():
+    from dataclasses import replace
+    from shapely.geometry import box
+    from omniabus_importer.tile_build import _lifted
+    low = replace(_house(box(-5, 3, 5, 15)), min_height=3.0)  # no mapped way under it
+    back = _lifted(low, 100.0, [], [box(-30, -3.5, 30, 3.5)])
+    assert back.min_height == 3.0 and abs(back.footprint.bounds[1] - 3.8) < 1e-6
+    high = replace(low, min_height=4.6)
+    assert _lifted(high, 100.0, [], [box(-30, -3.5, 30, 3.5)]) is high
+
+
+def test_the_outside_of_a_bend_between_two_bus_ways_is_carriageway():
+    import shapely
+    from omniabus_importer.junctions import RoadLine, build_junctions
+    from omniabus_importer.road_profile import road_profile
+    from omniabus_importer.tile_build import _bus_surface
+    prof = road_profile({"highway": "secondary"})
+    a = np.radians(29.0)
+    ways = [np.array([[-60.0, 0.0], [0.0, 0.0]]), np.array([[0.0, 0.0], [60 * np.cos(a), 60 * np.sin(a)]])]
+    lines = [RoadLine(n, xz, xz, np.zeros(2), prof, False) for n, xz in zip(([1, 2], [2, 3]), ways)]
+    layout = build_junctions(lines, set(), set(), {})
+    assert layout.joins == {2} and not layout.junctions
+    got = shapely.union_all(_bus_surface(lines, layout, {0, 1}))
+    outside = np.array([np.sin(a / 2), -np.cos(a / 2)]) * (prof.width / 2 - 0.05)
+    assert got.contains(shapely.Point(outside))
+    assert len(_bus_surface(lines, layout, {0})) == 1, "only where both carry buses"
+
+
+def test_a_house_moved_back_keeps_its_shop_front_and_the_gap_to_the_road(osm, tmp_path, flat_dem):
+    def extra(b):
+        b.way(140, _box_ring(b, 200, 60, 2.5, 75, 14), building="yes")
+        b.node(210, 67, 2.8, shop="bakery")  # at the door, in the part that gives way
+        b.way(141, _box_ring(b, 205, 190, 3.35, 205, 14), building="yes")
+
+    _, view, stats = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    assert stats["shop_buildings"] == 1
+    v = np.asarray(_building_mesh_in_town_frame(view).vertices)
+    fronts = [v[(v[:, 0] > x - 1) & (v[:, 0] < x + 16), 2].max() for x in (60, 190)]
+    # The second one stands off the carriageway (3.25 m from the centre line), but nearer than the gap.
+    assert np.allclose(fronts, -3.55, atol=0.02)
+
+
+@pytest.mark.parametrize("seed, n_houses", [(1, 110), (3, 220)])
+def test_no_side_of_an_irregular_house_is_lost_with_the_slivers(seed, n_houses):
+    """Rounding leaves films along the edges of a cut; each rule against them has a case among these."""
+    import shapely
+    from shapely import affinity
+    from shapely.geometry import LineString, Polygon, box
+    from omniabus_importer import tile_build as tb
+    from omniabus_importer.buildings import Passage, building_opening
+    rng = np.random.default_rng(seed)
+    checked = 0
+    for i in range(n_houses):
+        a = np.sort(rng.uniform(0, 2 * np.pi, rng.integers(4, 11)))
+        house = Polygon(np.column_stack([np.cos(a), np.sin(a)]) * rng.uniform(8, 25, len(a))[:, None]) if i % 2 else box(-rng.uniform(4, 15), -15, rng.uniform(4, 15), 15)
+        if rng.random() < 0.3 and house.is_valid:  # a courtyard
+            house = house.difference(affinity.rotate(box(-4, -3, 3, 5), rng.uniform(0, 90)))
+        if house.geom_type != "Polygon" or not house.is_valid or house.area < 30:
+            continue
+        move, turn, slope, n = rng.uniform(-3000, 3000, 2), rng.uniform(0, 180), rng.uniform(-12, 12), rng.integers(2, 5)
+        half, off = rng.choice([3.25, 4.0, 4.0, 5.0]), rng.choice([0.0, 0.0, 0.4, 0.9])
+        way = LineString(np.column_stack([rng.uniform(-5, 5, n) + slope * 0.3, np.linspace(-50, 50, n)]))
+        house, way = (affinity.translate(affinity.rotate(g, turn, origin=(0, 0)), *move) for g in (house, way))
+        mid = np.array((way.offset_curve(off) if off else way).coords)  # of the carriageway
+        surfaces = [LineString(mid[j:j + 2]).buffer(half, cap_style="flat") for j in range(len(mid) - 1)]
+        surfaces += [shapely.Point(q).buffer(half) for q in mid[1:-1]]
+        ways = [Passage(j, LineString(way.coords[j:j + 2]), 4.0, 4.0, 0.0) for j in range(n - 1)]
+        near = [g for g in surfaces if g.dwithin(house, 0.3)]
+        roads = tb._as_wide_as_the_road(tb._joined([w for w in ways if w.line.intersects(house)]), near)
+        spec = tb._out_of_the_way(_house(house), roads, near)
+        cuts = [c[1] for c in (building_opening(house, p) for p in roads) if c is not None]
+        if spec is None or not cuts:
+            continue
+        checked += 1
+        free = shapely.union_all([*cuts, shapely.union_all(surfaces).buffer(0.31, join_style="mitre")])
+        lost = house.difference(free).difference(spec.footprint)
+        assert not [g for g in tb._polygon_parts(lost) if g.area > 4.5 and g.buffer(-0.51).area > 1.0], i
+    assert checked > n_houses / 2
+
+
+def test_in_a_build_the_opening_takes_in_a_carriageway_beside_the_mapped_way(osm, tmp_path, flat_dem, monkeypatch):
+    from shapely import affinity
+    from omniabus_importer import tile_build as tb
+    from test_buildings import _hits
+    made = tb._bus_surface
+    monkeypatch.setattr(tb, "_bus_surface", lambda *a: [
+        affinity.translate(g, 0.0, 1.5) for g in made(*a)])
+
+    def extra(b):
+        b.way(140, _box_ring(b, 200, 190, -15, 205, 15), building="yes")
+
+    _, view, _ = _build(osm, tmp_path, flat_dem, extra, sidewalks=False)
+    walls = _building_mesh_in_town_frame(view)
+    g = view.height(197, 0)
+    for z in (-10.0, 10.0):
+        assert len(_hits(walls, [180, g + 2.0, z], [1, 0, 0])) == 2, "the house stands on both sides"
+    assert len(_hits(walls, [180, g + 2.0, 4.6], [1, 0, 0])) == 0
+    assert len(_hits(walls, [180, g + 7.0, 4.6], [1, 0, 0])) == 2, "and goes on above the carriageway"

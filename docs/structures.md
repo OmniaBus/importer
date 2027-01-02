@@ -18,6 +18,7 @@ culverts and the terrain holes at tunnel portals. Code: `src/omniabus_importer/s
 | `tunnel=culvert|flooded` on `waterway=*` | culvert (pipe; `carries` = water) |
 | `tunnel=building_passage|passage` | left out as before (not a tunnel; contract `structures`) |
 | `covered=yes` on other ways (arcades, roofs over yards and platforms) | ordinary ground way, no structure |
+| a building over or in a ground road of a bus route | never in the way of a bus: cut through like a building passage whatever the tags (bus ways that continue each other as one; the opening takes in the carriageway where that lies a little beside the mapped way; a low building is made high enough), a raised one over the carriageway (`building:min_level`, `min_height`) lifted to a bus's height (one that only reaches onto it is moved back), a wall reaching onto the carriageway moved back to 0.3 m beside it. Leftovers narrower than 1 m or smaller than 4 m² go too, unless they hold the building together (the wall between two bus roads side by side); a building standing in the road with nothing else left is not built; one that lies more than half on a carriageway without being crossed stays as mapped |
 | tunnel components with fewer than two connections to ground roads | left out (underground garages, ramps) |
 
 `layer` orders crossings (default 1 on bridges, −1 in tunnels, 0 otherwise); `bridge:structure`
