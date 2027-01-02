@@ -2037,7 +2037,10 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             i1 = len(p) - 1 - int(np.argmax(buried[::-1])) if portals[1] else len(p) - 1
             full = (i0, i1)
             if buried.any():  # a lower mouth where the ground covers that (an underpass begins right at the tracks)
-                low = room_at[k] >= min(MIN_ROOM.get(c["carries"], MIN_ROOM[ROAD]), c["height"])
+                # (a tunnel the ground gives its full height keeps a mouth a lorry gets through, too)
+                least = UNDERPASS_ROOM if c["carries"] == ROAD and c["height"] >= TUBE_HEIGHT[ROAD] else \
+                    MIN_ROOM.get(c["carries"], MIN_ROOM[ROAD])
+                low = room_at[k] >= min(least, c["height"])
                 while i0 > 0 and low[i0 - 1]:
                     i0 -= 1
                 while i1 < len(p) - 1 and low[i1 + 1]:
