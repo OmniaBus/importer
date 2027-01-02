@@ -358,7 +358,7 @@ class RoadNetwork:
             for _ in range(12):
                 mid = (lo + hi) / 2
                 lo, hi = (lo, mid) if None in [_dip_reach(d, y, mid) for _, d, y in sides] else (mid, hi)
-            drop, reach = lo, [_dip_reach(d, y, lo) for _, d, y in sides]
+            drop, reach = lo, [_dip_reach(d, y, lo) or float(d[-1]) for _, d, y in sides]  # (none fits: no dip)
         lowered = dict(zip(chain, line - np.where(core, drop, 0.0)))
         lowered.update({chain[k]: line[k] - drop for k in range(a, b + 1)})
         for (sids, d, y), r in zip(sides, reach):
@@ -375,7 +375,7 @@ class RoadNetwork:
             self.lowered.append(self.pos[s])
         self._refresh(changed, h)
         missing = max(0.0, float((new - need)[core].max()))
-        self.dips.update({self.ways[wi].way_id: (round(drop, 2), round(missing, 2)) for wi in wis})
+        self.dips.update({self.ways[wi].way_id: (round(float((ys - new)[core].max()), 2), round(missing, 2)) for wi in wis})
         return new
 
     def _approach(self, end: int, before: int, h: dict[int, float]) -> list[tuple[int, float]]:

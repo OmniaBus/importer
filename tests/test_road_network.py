@@ -381,6 +381,38 @@ def test_a_short_approach_gives_a_smaller_dip_and_says_so():
     assert 0.3 < lower and missing > 0.3
     full, _ = _dam(4.0, top=3.0)
     assert full.dips[2][0] == pytest.approx(lower + missing, abs=0.05) and full.dips[2][1] == 0.0
+    at = [np.interp(0.0, *_along(*_dam(r, top=3.0)).T) for r in (0.0, 4.0)]
+    assert full.dips[2][0] == pytest.approx(at[0] - at[1], abs=0.05), "lower than without the dip"
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_dips_of_any_layout(seed):
+    """Short tunnels, crests up to the mouths, junctions near them: never a crash, never higher, never steeper."""
+    rng = np.random.default_rng(seed)
+    half, crest, top = rng.uniform(4, 20), rng.uniform(0.0, 1.0), rng.uniform(1.0, 5.0)
+    west, east = -half - rng.uniform(0.5, 60), half + rng.uniform(0.5, 60)
+    x = np.arange(-160.0, 161.0, 1.0)
+    bank = np.interp(np.abs(x), [crest * half, crest * half + rng.uniform(0.1, 3)], [top, 0.0])
+    t = Terrain(np.tile(bank, (161, 1)).astype(np.float32), 1.0, -160.0, -80.0)
+
+    def profile(room):
+        ways = [NetWay(1, [1, 2], np.array([[west, 0.0], [-half, 0.0]]), 4.0, False, rank=6),
+                NetWay(2, [2, 3], np.array([[-half, 0.0], [half, 0.0]]), 4.0, False, tunnel=True, layer=-1, rank=6, room=room),
+                NetWay(3, [3, 4], np.array([[half, 0.0], [east, 0.0]]), 4.0, False, rank=6)]
+        if seed % 2:  # a side road right at the western mouth
+            ways.append(NetWay(4, [2, 5], np.array([[-half, 0.0], [-half, 40.0]]), 3.0, False, rank=4))
+        net = RoadNetwork(ways, t, 0.1)
+        return net, [net.profile(w) for w in ways[:3]]
+    (_, before), (net, after) = profile(0.0), profile(4.0)
+    assert (after[1][1] <= before[1][1] + 1e-6).all()
+    for (p, y), (_, z) in zip(after, before):
+        run = np.linalg.norm(np.diff(p, axis=0), axis=1)
+        steepest = max(float(np.max(np.abs(np.diff(z)) / run)), 0.07)
+        assert (np.abs(np.diff(y)) / run <= steepest + 0.01).all()
+    if 2 in net.dips:
+        lower, missing = net.dips[2]
+        assert lower >= 0.0 and missing >= 0.0
+        assert lower == pytest.approx(float((before[1][1] - after[1][1]).max()), abs=0.7)
 
 
 def test_the_road_is_no_higher_than_without_the_dip_under_an_uneven_embankment():
@@ -395,7 +427,7 @@ def test_the_road_is_no_higher_than_without_the_dip_under_an_uneven_embankment()
         net = RoadNetwork([west, tube, east], t, 0.1)
         return net, _along(net, (west, tube, east))
     (_, before), (net, after) = profile(0.0), profile(4.0)
-    assert net.dips[2][0] > 0.5
+    assert 2 in net.dips and after[:, 1].min() < 0.0
     inside = np.abs(after[:, 0]) <= 15.0
     assert (after[inside, 1] <= before[inside, 1] + 1e-6).all()
 

@@ -195,7 +195,7 @@ ground within 0.5 m of the highest, and back up through the mouths and out on th
 than 7 % (or than it is anyway) and no tighter than a radius of 100 m (buses must not ground). It ends before the
 next junction surface or structure; where that is too near, the road goes only as low as it can (and it keeps its old
 line, with the bend in it, wherever that is lower)
-(`RoadNetwork.dips`: metres lower and metres still missing per OSM way). Ground less than 1 m above the road is
+(`RoadNetwork.dips`: metres lower than without the dip and metres still missing per OSM way). Ground less than 1 m above the road is
 no embankment (the terrain model left out the bridge): nothing changes there. Only for `tunnel=yes` roads with a bus
 route or from `tertiary` up; the clear height is `underpass_room`: 4 m, or the signed `maxheight`
 (+ 0.1 m) where it is lower, so a low underpass stays low.
