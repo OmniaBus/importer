@@ -522,6 +522,74 @@ def test_tunnel_mouth_where_the_track_comes_uphill(tmp_path):
     assert t.y[0] == pytest.approx(294.0 + rail.LIFT[rail.BALLAST], abs=0.01)
 
 
+def _bridge_line(b):
+    for i, x in enumerate((-300, -200, 200, 300)):
+        b.node(1 + i, x, 0)
+    b.way(10, [1, 2], railway="rail")
+    b.way(11, [2, 3], railway="rail", bridge="yes", layer="1")
+    b.way(12, [3, 4], railway="rail")
+
+
+def test_bridge_end_down_on_the_slope_of_the_embankment(tmp_path):
+    """Voestschleife, 34 routes: the OSM node lies 4 m down the end slope of the embankment; the bridge
+    started there and hung too low over the road."""
+    def ground(x, z):  # the embankment ends 8 m before the bridge ends, its slope reaches under the bridge
+        return np.interp(np.abs(np.asarray(x, float)), [192.0, 208.0], [292.0, 300.0])
+    plan = _plan(tmp_path, _bridge_line, ground)
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    # The top of the slope is 8 m before the bridge: from there down at a railway's 2.5 %.
+    assert t.y[[0, -1]] == pytest.approx(300.0 - 8 * 0.025 + rail.LIFT[rail.BALLAST], abs=0.01)
+    for u in (u for u in plan.tracks if u.way.osm_id != 11):
+        assert u.y == pytest.approx(PORTAL, abs=0.5), u.y  # the track does not go down the slope
+
+
+def test_bridge_end_on_a_long_slope(tmp_path):
+    """Linz, way 27186569: the end slope is 20 m long before the bridge ends."""
+    def ground(x, z):
+        return np.interp(np.abs(np.asarray(x, float)), [170.0, 180.0, 220.0], [290.0, 292.0, 300.0])
+    t = next(t for t in _plan(tmp_path, _bridge_line, ground).tracks if t.way.osm_id == 11)
+    assert t.y[[0, -1]] == pytest.approx(300.0 - 20 * 0.025 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+@pytest.mark.parametrize("gap", [5, 8, 12, 20])
+def test_bridge_end_just_before_a_tunnel_mouth(tmp_path, gap):
+    """The wall over the mouth is no embankment: the track does not come from up there."""
+    def line(b):
+        for i, x in enumerate((-300, -200, -140, -140 + gap, 200, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3], railway="rail", bridge="yes", layer="1")
+        b.way(12, [3, 4], railway="rail")
+        b.way(13, [4, 5], railway="rail", tunnel="yes", layer="-1")
+        b.way(14, [5, 6], railway="rail")
+
+    def ground(x, z):  # level; the wall over the mouth: 8 m, as a slope 4 m wide, the node half way up
+        return np.interp(np.asarray(x, float) - (-140 + gap), [-2.0, 2.0], [300.0, 308.0])
+    t = next(t for t in _plan(tmp_path, line, ground).tracks if t.way.osm_id == 11)
+    assert t.y[-1] == pytest.approx(300.0 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+@pytest.mark.parametrize("tags", [{"railway": "funicular"}, {"railway": "narrow_gauge", "rack": "yes"}])
+def test_bridge_end_of_a_track_that_may_climb_at_any_grade(tmp_path, tags):
+    """A track coming steeply down to its bridge on even ground: the ground's own level."""
+    def line(b):
+        for i, x in enumerate((-300, -200, 200, 300)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], **tags)
+        b.way(11, [2, 3], bridge="yes", layer="1", **tags)
+        b.way(12, [3, 4], **tags)
+
+    def ground(x, z):
+        return 300.0 + 0.3 * np.maximum(np.abs(np.asarray(x, float)) - 200.0, 0.0)
+    plan = _plan(tmp_path, line, ground)
+    beds = rail.BedIndex([], ways=[t.way for t in plan.tracks])
+    for t in plan.tracks:
+        if t.way.osm_id == 11:
+            for p in (t.way.xz[0], t.way.xz[-1]):
+                lift = rail.LIFT[rail.track_tags(tags).bed]
+                assert rail.approach_level(beds, tags, p, ground) == pytest.approx(300.0 + lift, abs=0.01)
+
+
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):
     """tracks=2 copies are tied to the neighbouring ways: their tunnel ramps from the portals."""
     plan = _plan(tmp_path, lambda b: _tunnel_line(b, tracks="2"))

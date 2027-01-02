@@ -96,8 +96,15 @@ truss, suspension and cable-stayed bridges).
 - **Level of a rail tunnel mouth** (`rail.approach_level`): where the arriving track can get to, at the
   tunnel's grade, from the ground 2–6 m before it, not simply the ground at the OSM node: a terrain
   model shows the wall over the mouth as a slope, and the node often lies up on it (4 m above the
-  track at Linz's Bahnhofstraße, where the tunnel then came up through the street). The track is
-  followed across OSM's way splits. Funiculars and rack railways are left out: they may climb at any grade.
+  track at Linz's Bahnhofstraße, where the tunnel then came up through the street).
+- **Level of a rail bridge end**: the mirror image. The node may lie down on the end slope of the
+  embankment (4 m at Linz's Voestschleife, where the bridge hung too low over the road), so the track
+  arrives no lower than it can get down to, at its grade, from the ground 2–30 m before the bridge. Where
+  it comes out of a tunnel just before, the wall over that mouth does not count. Both rules follow the
+  track across OSM's way splits, and leave out funiculars and rack railways: they may climb at any grade.
+  Known rest: a bridge that begins at a switch on another bridge (no ground track at its node) still
+  takes the ground below it, and two bridges that meet at an abutment are one straight line through it;
+  on end slopes longer than 10 m the ground track itself sags up to 1.2 m just before the bridge.
 - **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
   portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
   portals over the network (straight by distance along any one way), lowered under the same
