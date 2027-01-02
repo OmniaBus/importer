@@ -2212,7 +2212,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
                           lambda w, p: rail.approach_level(rail_beds, w.tags, p, surf.sample)
-                          if w.carries == structures.RAIL else None, daylight)
+                          if w.carries == structures.RAIL else None, daylight,
+                          {n for w in extras.rails if not (w.bridge or w.tunnel) for n in (w.nodes[0], w.nodes[-1])})
     struct_ways = [_road_structure(nw, prof, pts, ys, structure_tags[nw.way_id])
                    for nw, prof, pts, ys in profiles if _structural(nw)] + other
     decks = structures.build_decks(struct_ways, extras.outlines, clearance, over, extras.piers,

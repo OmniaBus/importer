@@ -396,7 +396,9 @@ def _plan(tmp_path, build, ground=lambda x, z: np.full(np.shape(x), 300.0), road
     beds = rail.BedIndex(list(roads), ways=data.ways)
     ways = structures.standalone(structures.own_rail_structures(extras.rails, []), ground,
                                  lambda w: structures.TRACK_HEIGHT, None,
-                                 lambda w, p: rail.approach_level(beds, w.tags, p, ground))
+                                 lambda w, p: rail.approach_level(beds, w.tags, p, ground), None,
+                                 {n for w in data.ways if not (w.tags.bridge or w.tags.tunnel)
+                                  for n in (w.nodes[0], w.nodes[-1])})
     return rail.build_tracks(data, ground, list(roads), structure_levels=structures.structure_profiles(ways))
 
 
@@ -588,6 +590,66 @@ def test_bridge_end_of_a_track_that_may_climb_at_any_grade(tmp_path, tags):
             for p in (t.way.xz[0], t.way.xz[-1]):
                 lift = rail.LIFT[rail.track_tags(tags).bed]
                 assert rail.approach_level(beds, tags, p, ground) == pytest.approx(300.0 + lift, abs=0.01)
+
+
+def _valley(x, z):  # level at 300 m, 8 m lower between the abutments at x = -200 and x = 200
+    return np.where(np.abs(np.asarray(x, float)) < 199.0, 292.0, 300.0)
+
+
+def _levels(plan):
+    return {t.way.osm_id: t.y for t in plan.tracks}
+
+
+def test_bridge_that_begins_at_a_switch_on_another_bridge(tmp_path):
+    """Turmstrasse, line 25: the second bridge came down towards the street at the switch."""
+    def line(b):
+        for i, (x, z) in enumerate([(-300, 0), (-200, 0), (0, 0), (200, 0), (300, 0), (200, -40), (300, -40)]):
+            b.node(1 + i, x, z)
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3, 4], railway="rail", bridge="yes", layer="1")
+        b.way(12, [4, 5], railway="rail")
+        b.way(13, [3, 6], railway="rail", bridge="yes", layer="1")
+        b.way(14, [6, 7], railway="rail")
+    y = _levels(_plan(tmp_path, line, _valley))
+    assert y[11] == pytest.approx(PORTAL, abs=0.01)
+    assert y[13] == pytest.approx(PORTAL, abs=0.01)
+
+
+def test_three_bridges_that_meet_at_a_switch(tmp_path):
+    """No bridge passes the switch: it lies between its abutments (here 300, 300 and 303 m, 200 m away each)."""
+    def line(b):
+        for i, (x, z) in enumerate([(-300, 0), (-200, 0), (0, 0), (200, 0), (300, 0), (0, -200), (0, -300)]):
+            b.node(1 + i, x, z)
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3], railway="rail", bridge="yes", layer="1")
+        b.way(12, [3, 4], railway="rail", bridge="yes", layer="1")
+        b.way(13, [4, 5], railway="rail")
+        b.way(14, [3, 6], railway="rail", bridge="yes", layer="1")
+        b.way(15, [6, 7], railway="rail")
+
+    def ground(x, z):
+        return _valley(x, z) + np.where(np.abs(np.asarray(z, float)) > 199.0, 11.0, 0.0)
+    y = _levels(_plan(tmp_path, line, ground))
+    assert [y[11][-1], y[12][0], y[14][0]] == pytest.approx([PORTAL + 1.0] * 3, abs=0.05)
+    assert [y[11][0], y[12][-1], y[14][-1]] == pytest.approx([PORTAL, PORTAL, PORTAL + 3.0], abs=0.05)
+
+
+def test_ground_track_that_begins_between_two_bridges(tmp_path):
+    """Two bridges end to end, the abutment between them on a hill 4 m higher, where a siding begins."""
+    def line(b):
+        for i, (x, z) in enumerate([(-300, 0), (-200, 0), (0, 0), (200, 0), (300, 0), (20, -90)]):
+            b.node(1 + i, x, z)
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3], railway="rail", bridge="yes", layer="1")
+        b.way(12, [3, 4], railway="rail", bridge="yes", layer="1")
+        b.way(13, [4, 5], railway="rail")
+        b.way(14, [3, 6], railway="rail")
+
+    def ground(x, z):
+        return np.where(np.abs(np.asarray(x, float)) < 40.0, 304.0, _valley(x, z))
+    y = _levels(_plan(tmp_path, line, ground))
+    assert [y[11][-1], y[12][0]] == pytest.approx([PORTAL + 4.0] * 2, abs=0.01)
+    assert y[11][len(y[11]) // 2] == pytest.approx(PORTAL + 2.0, abs=0.1), "straight in between"
 
 
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):

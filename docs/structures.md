@@ -102,8 +102,9 @@ truss, suspension and cable-stayed bridges).
   arrives no lower than it can get down to, at its grade, from the ground 2–30 m before the bridge. Where
   it comes out of a tunnel just before, the wall over that mouth does not count. Both rules follow the
   track across OSM's way splits, and leave out funiculars and rack railways: they may climb at any grade.
-  Known rest: a bridge that begins at a switch on another bridge (no ground track at its node) still
-  takes the ground below it, and two bridges that meet at an abutment are one straight line through it;
+  Where bridges join at a switch, or ground track begins at a node along one, they meet there in one
+  level (`structures._bridge_levels`): what lies below such a switch is no measure (Linz, Turmstraße:
+  the second bridge came down to 3 m above the road). Known rest:
   on end slopes longer than 10 m the ground track itself sags up to 1.2 m just before the bridge.
 - **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
   portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
