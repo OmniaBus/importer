@@ -1,4 +1,5 @@
 import struct
+from types import SimpleNamespace
 
 import numpy as np
 import osmium
@@ -8,7 +9,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 from omniabus_importer import structures as st
 from omniabus_importer.road_network import NetWay, RoadNetwork
-from omniabus_importer.tile_build import Terrain
+from omniabus_importer.tile_build import Terrain, _crossings
 
 
 def _flat(h=0.0):
@@ -2120,6 +2121,62 @@ def test_a_tube_does_not_raise_the_ground_onto_the_open_lane_close_beside_it(apa
     assert (min(t.pts[:, 0].min() for t in tubes if t.osm_id == 7) < 6.0) == spans
     assert ("warning: tunnel 7 stays open beside the cutting of tunnel 8" in said) == (not spans)
     assert spans or not any("tunnel 7 spans" in m for m in said)
+
+
+@pytest.mark.parametrize("z", [7.5, 8.5, 9.3, 11.0])
+def test_a_road_beside_the_tunnel_does_not_cross_over_it(z):
+    """At its own level, its shoulder or its edge in the lane."""
+    w, ground = _short_tunnel()
+    beside = st.Crossing(np.array([[-20.0, z], [60.0, z]]), np.zeros(2), 3.5, "road 9")
+    said = []
+    assert _reach(st.build_tubes([w], ground, over=[beside], say=said.append)[0]) == _reach(st.build_tubes([w], ground)[0])
+    assert not said
+
+
+@pytest.mark.parametrize("z, y, spans", [(7.5, 0.0, False), (9.0, 0.0, False), (9.0, -3.0, False), (9.0, 8.0, True), (10.0, 0.0, True)])
+def test_a_tube_does_not_raise_the_ground_onto_a_road_close_beside_it(z, y, spans):
+    """A path crosses both; only a road lower than the roof and within a sample of the wall is in the way."""
+    w, ground = _short_tunnel()
+    beside = st.Crossing(np.array([[-20.0, z], [14.0, z]]), np.full(2, y), 3.5, "road 9")
+    said = []
+    tubes, _, _ = st.build_tubes([w], ground, over=[_over(8.0, None, 1.0), beside], say=said.append)
+    assert (_reach(tubes)[0] < 6.0) == spans
+    assert ("warning: tunnel 7 stays open beside road 9" in said) == (not spans)
+
+
+@pytest.mark.parametrize("x", [6.0, 34.0])
+@pytest.mark.parametrize("under, room", [(3.9, None), (4.2, 3.4), (6.0, 4.0), (-3.0, 4.0)])  # None: as it is
+def test_a_low_bridge_over_the_cutting_keeps_the_tube_from_going_under_it(x, under, room):
+    """The height its deck cuts the ground down to; one below the tunnel carries it."""
+    w, ground = _short_tunnel()
+    over = [_over(8.0 if x < 20.0 else 32.0, None, 1.0), _over(x, under, what=st.BRIDGE)]
+    said = []
+    tubes, _, _ = st.build_tubes([w], ground, over=over, say=said.append)
+    if room is None:
+        assert _reach(tubes) == _reach(st.build_tubes([w], ground)[0])
+        assert said == ["warning: tunnel 7 stays open under a bridge: 3.4 m clear of 3.6 m"]
+    else:
+        assert _reach(tubes)[0 if x < 20.0 else 1] == pytest.approx(4.0 if x < 20.0 else 36.0, abs=2.5)
+        roof = max(np.interp(x, t.pts[:, 0], t.y) + t.height for t in tubes if t.pts[:, 0].min() <= x <= t.pts[:, 0].max())
+        assert room - 1e-6 <= roof <= room + st.ROOF_SLACK + 1e-6
+    alone = st.build_tubes([w], ground, over=over[1:])[0]
+    assert _reach(alone) == _reach(st.build_tubes([w], ground)[0])  # it needs no tube
+
+
+def test_a_bridge_is_handed_on_with_the_height_under_its_deck():
+    n = 11
+    deck = st.Deck(1, st.OSM_WAY, st.BEAM, st.CONCRETE, st.ROAD, 1, np.column_stack([np.linspace(0, 40, n), np.zeros(n)]),
+                   np.full(n, 6.0), np.full(n, 3.0), np.full(n, 4.0), np.full(n, 0.9), 0, 0)
+    (over,) = _crossings([], [], SimpleNamespace(carve_lines=lambda: []), [deck])
+    assert over.what == st.BRIDGE and over.half == 4.0
+    assert over.y[n // 2] == pytest.approx(4.8) and over.y[0] == pytest.approx(5.1)  # the margin of the carve; the abutment
+
+
+@pytest.mark.parametrize("path", [[[8.0, 20.0], [8.0, 0.0]], [[0.0, 4.2], [14.0, 4.2]], [[0.0, 3.0], [14.0, 3.0]]])
+def test_a_path_that_ends_on_the_tunnel_road_or_runs_along_it_does_not_cross_over_it(path):
+    w, ground = _short_tunnel()
+    over = [st.Crossing(np.array(path), None, 1.0, "path")]
+    assert _reach(st.build_tubes([w], ground, over=over)[0]) == _reach(st.build_tubes([w], ground)[0])
 
 
 def test_a_tunnel_that_goes_on_from_the_mouth_is_no_cutting_beside_it():

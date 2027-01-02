@@ -1804,12 +1804,14 @@ def _road_structure(nw: NetWay, prof: RoadProfile, pts: np.ndarray, ys: np.ndarr
                            (prof.sidewalk_left, prof.sidewalk_right), spans=bus)
 
 
-def _crossings(profiles, ground_paths, rail_plan: rail.RailPlan) -> list[structures.Crossing]:
-    """The roads, tracks (their formation) and paths at the ground, for the short tunnels they cross."""
+def _crossings(profiles, ground_paths, rail_plan: rail.RailPlan, decks: list[structures.Deck]) -> list[structures.Crossing]:
+    """The roads, tracks (their formation) and paths at the ground and the bridges, for the short tunnels they cross."""
     return [structures.Crossing(np.asarray(pts, float), np.asarray(ys, float), nw.half_width, f"road {nw.way_id}")
             for nw, _, pts, ys in profiles if not _structural(nw)] + \
         [structures.Crossing(p, y, half, structures.TRACK) for p, y, half in rail_plan.carve_lines() if len(p) > 1] + \
-        [structures.Crossing(np.asarray(xz, float), None, pw / 2, "path") for xz, pw in ground_paths]
+        [structures.Crossing(np.asarray(xz, float), None, pw / 2, "path") for xz, pw in ground_paths] + \
+        [structures.Crossing(d.pts, d.y - np.maximum(d.carve_below(), d.depth), float(max(d.w_left.max(), d.w_right.max())),
+                             structures.BRIDGE) for d in decks]
 
 
 def _deck_in(t: _Tile, d: structures.Deck):
@@ -2306,7 +2308,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     # The tubes after the tracks: a short tunnel passes under those, too, and never through them.
     spacing = max((t.spacing for t in tiles), default=1.6)
     tubes, holes, cuttings = structures.build_tubes(struct_ways, surf.sample, spacing,
-                                                    _crossings(profiles, ground_paths, rail_plan), say)
+                                                    _crossings(profiles, ground_paths, rail_plan, decks), say)
     holes += structures.inner_road_holes(tubes, [(pts, ys, nw.half_width) for nw, _, pts, ys in profiles
                                                  if not _structural(nw)], spacing)
     say(f"structures: {len(decks)} decks, {sum(len(d.supports) for d in decks)} supports, {len(tubes)} tubes, "

@@ -207,9 +207,12 @@ carries its road, tracks or path not on the covered part but beside it, over the
 in the lane. Its tube goes on under all of them (to the portal if less than `HOLE_OUTWARD` is left), there as high as a low
 mouth (`mouth_room`), lower under a low road or track, down to `MIN_ROOM`. Where even that roof would cut a road or a track
 (less than `MIN_ROOM` + `ROOF_SLACK` under its surface or formation), the tunnel stays as it is and the build names it ("stays
-open under ..."); so it does where a road joins it in the stretch the tube would take in, and where the open cutting of
-another tunnel lies so close beside it (within a terrain sample of its wall) that the ground over the tube would rise onto
-that lane. A path goes over the roof with the ground, which falls off beside the tube at `SPAN_SLOPE` (15 %),
+open under ..."); so it does where a road joins it in the
+stretch the tube would take in, and where the open cutting of another tunnel, or a road or track as low as it is, lies so
+close beside that stretch (within a terrain sample of the wall) that the ground over the tube would rise onto that lane.
+A bridge over the cutting needs no tube, but one too low for the roof keeps the tunnel as it is, too (its deck would cut
+the ground down into the tube). A path counts only where it goes on to the other side.
+A path goes over the roof with the ground, which falls off beside the tube at `SPAN_SLOPE` (15 %),
 but not onto roads, tracks, water or the open cutting of another tunnel. Such a tube has thin ground (`SPAN_COVER`, 0.1 m
 over the roof slab) that begins `THIN_INSET` (half a sample) behind the mouth; its portal hole is no wider than its walls
 and ends where that ground lies, so no gap shows beside the roof or under a way high above it. Road faces that reach into
