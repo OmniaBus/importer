@@ -48,6 +48,7 @@ class Route:
     # Ordered polyline (lon, lat) of the route ways, chained end to end.
     points: list[tuple[float, float]] = field(default_factory=list)
     point_ways: list[int] = field(default_factory=list)  # way id of each point's segment
+    point_nodes: list[int] = field(default_factory=list)  # OSM node of each point, 0 = none (`routes_in_bbox` only)
     way_ids: list[int] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
     served: list[ServedStop] = field(default_factory=list)  # `routes_in_bbox` only
@@ -222,6 +223,7 @@ def routes_in_bbox(pbf_path: str, bbox: tuple[float, float, float, float],
                     route.breaks.append(len(route.points))
                 route.points.append((n[1], n[2]))
                 route.point_ways.append(n[3])
+                route.point_nodes.append(n[0])
         seen = set()
         for typ, ref, role in c["members"]:
             kind = "stop" if role in STOP_ROLES else "platform" if role in PLATFORM_ROLES else None
