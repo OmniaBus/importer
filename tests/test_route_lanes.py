@@ -1,9 +1,12 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from omniabus_importer.osm_routes import Route
 from omniabus_importer.road_profile import road_profile
 from omniabus_importer.route_lanes import CORNER, TAPER, RoadEnds, in_lane, lane_offset, offsets_at
+from omniabus_importer.tile_build import _route_points
 
 M = np.degrees(1 / 6_371_000)  # latitude per metre
 ONE_WAY = {"highway": "secondary", "oneway": "yes"}
@@ -71,7 +74,26 @@ def test_lanes_that_end_one_after_the_other():
     got = _lanes([four, three, two], [100, 5, 100])
     assert got[-1][1] == got[-2][1] == _off(two)
     assert got[-3] == (100.0, round(_off(two) + 5 / TAPER, 2))  # not the lane that ends 5 m further on
+    assert got[-4] == pytest.approx((105 - (_off(four) - _off(two)) * TAPER, _off(four)), abs=.1)  # one change, no steeper
     assert all(a[1] >= b[1] for a, b in zip(got, got[1:]))
+
+
+def test_a_lane_that_ends_well_behind_another_does_not_bring_back_the_first():
+    """Lines 33 and 38: the point put in before the second node was 2 m outside the bus's own lane."""
+    six, four, two = ({"highway": "tertiary", "lanes": str(k)} for k in (6, 4, 2))
+    a, b, c = _off(six), _off(four), _off(two)
+    assert _lanes([six, four, two], [100, 40, 100]) == [
+        (0.0, a), (round(100 - (a - b) * TAPER, 1), a), (100.0, b), (round(140 - (b - c) * TAPER, 1), b), (140.0, c), (240.0, c)]
+
+
+def test_a_lane_that_ends_behind_a_turn():
+    six, four, two = ({"highway": "tertiary", "lanes": str(k)} for k in (6, 4, 2))
+    a, b, c = _off(six), _off(four), _off(two)
+    east = lambda m: 14.3 + m * M / np.cos(np.radians(48.251))  # noqa: E731
+    far, near = ([(14.3, 48.25), (14.3, 48.251), (east(m), 48.251), (east(m + 90), 48.251)] for m in (80, 20))
+    assert [o for _, o in _lanes([six, four, two], points=far)] == [a, a, b, b, c, c]
+    got = [o for _, o in _lanes([six, four, two], points=near)]  # the change takes more than the way from the corner
+    assert got == [a, a, pytest.approx(c + (20 - CORNER) / TAPER, abs=.02), c, c]
 
 
 def test_a_road_that_gets_wider_keeps_the_lane_up_to_the_node():
@@ -85,6 +107,22 @@ def test_an_exit_keeps_the_lane_up_to_the_node():
     w = _off(motorway)
     kept = [(0.0, w), (100.0, w), (200.0, 0.0)]
     assert _lanes([motorway, link], others=[(11, -5, 50, motorway)]) == kept
+
+
+def test_an_exit_is_one_too_where_the_road_is_not_split():
+    """Only where the slip road leaves, not how the road beside it is mapped, tells an exit."""
+    motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
+    ends = RoadEnds()
+    ends.add(1, [10, 11, 999], np.array([[0.0, 100.0], [0.0, 0.0], [-5.0, -50.0]]), road_profile(motorway))
+    _, offsets = in_lane(_route([motorway, link]), {1: road_profile(motorway), 2: road_profile(link)}, set(), ends)
+    assert offsets == [_off(motorway), _off(motorway), 0.0]
+
+
+def test_a_bus_that_passes_an_exit_leaves_its_lane_before_it():
+    """The outer lane leads to the slip road on the right, not to where the bus goes."""
+    wide, narrow = ({"highway": "motorway", "oneway": "yes", "lanes": n} for n in "32")
+    link = {"highway": "motorway_link", "oneway": "yes"}
+    assert _lanes([wide, narrow], others=[(11, 10, 50, link)]) == _lanes([wide, narrow])
 
 
 def test_an_exit_on_a_bridge_has_its_lane_at_the_node():
@@ -104,13 +142,13 @@ def test_a_side_road_or_a_driveway_is_no_exit():
 
 def test_a_road_that_leads_to_the_node_is_no_exit():
     wide, narrow = {**ONE_WAY, "lanes": "3"}, {**ONE_WAY, "lanes": "2"}
-    assert _lanes([wide, narrow], others=[(11, 5, 50, {**ONE_WAY, "oneway": "-1"})]) == _lanes([wide, narrow])
+    assert _lanes([wide, narrow], others=[(11, -5, 50, {**ONE_WAY, "oneway": "-1"})]) == _lanes([wide, narrow])
 
 
 def test_a_narrower_tunnel_has_its_lane_at_the_mouth_whatever_goes_on_beside_it():
     """Lunzerstrasse, line 108: three lanes, then a tunnel with two; the bus ran into its end wall."""
     wide, narrow = {"highway": "tertiary", "lanes": "3"}, {"highway": "tertiary", "lanes": "2"}
-    beside = [(11, 10, 50, wide)]
+    beside = [(11, -10, 50, wide)]
     assert _lanes([wide, narrow], struct=(2,), others=beside)[-2] == (100.0, _off(narrow))
     assert _lanes([wide, narrow], struct=(1, 2), others=beside)[-2] == (100.0, _off(narrow))  # a fork inside
     assert _lanes([wide, narrow], struct=(1,), others=beside)[-2] == (100.0, _off(wide))  # an exit behind it
@@ -166,3 +204,12 @@ def test_a_change_of_lane_goes_on_across_a_tile_edge():
     offsets = [4.0, 2.0, 2.0]
     assert offsets_at([r.points[0], edge], [0, 0], r, offsets) == pytest.approx([4.0, 2.5])  # both tiles alike
     assert offsets_at([edge, r.points[1], r.points[2]], [0, 1, 2], r, offsets) == pytest.approx([2.5, 2.0, 2.0])
+
+
+def test_a_point_put_in_on_a_bridge_has_the_height_between_the_samples():
+    line = (np.array([[0.0, 0.0], [2.0, 0.0], [4.0, 0.0]]), np.array([10.0, 10.2, 10.4]), 0.5)
+    tile = SimpleNamespace(on_road=lambda p, lift: p.copy(), from_w=np.eye(4))
+    piece = SimpleNamespace(lonlat=[(0.0, 0.0), (0.8, 0.0), (4.0, 0.0)], edge_start=False, edge_end=False)
+    surf = SimpleNamespace(sample=lambda x, z: np.zeros(len(x)))
+    p = _route_points(tile, piece, [0, 1, 2], [7, 7, 7], {7: [line]}, {7}, set(), lambda lo, la: (lo, la), surf, 0.0)
+    assert p[:, 1] == pytest.approx([10.0, 10.08, 10.4])

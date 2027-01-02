@@ -52,9 +52,11 @@ class RoadEnds:
                 if np.hypot(*d) > 1e-6:
                     self._from.setdefault(n, []).append((way, d / np.hypot(*d)))
 
-    def goes_on(self, node: int, ahead: np.ndarray, but: set[int]) -> bool:
-        """Whether a road other than the ways `but` leads on from the node, about straight `ahead` (unit vector)."""
-        return any(w not in but and d @ ahead > STRAIGHT_ON for w, d in self._from.get(node, ()))
+    def forks_left(self, node: int, ahead: np.ndarray, out: np.ndarray, way: int) -> bool:
+        """Whether a road other than `way` leads on from the node, about straight `ahead`, on the left of the
+        direction `out` the way takes (unit vectors)."""
+        return any(w != way and d @ ahead > STRAIGHT_ON and out[0] * d[1] - out[1] * d[0] > 1e-6
+                   for w, d in self._from.get(node, ()))
 
 
 def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int],
@@ -64,10 +66,12 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
 
     Where the road goes straight on with a smaller offset, its outer lane ends: kerb, wall, house or
     parapet stand in its line. The bus has the smaller offset at that node already and moves over
-    before it, `TAPER` metres per metre. Not at an exit or fork, where another road goes on beside it
-    (the lane leads there), unless the way ahead is a tunnel or bridge: its walls and parapets follow its
-    own line from the node on, whatever lies beside. Not between a two-way and a one-way road either:
-    their lines lie differently in the carriageway.
+    before it, `TAPER` metres per metre. The same where another road leaves to the right: the outer lane
+    leads there, not to where the bus goes.
+    Not where the route itself takes an exit or the right branch of a fork (another road goes on to the
+    left of it): the outer lane leads there. But a tunnel or bridge ahead always counts as a lane end: its
+    walls and parapets follow its own line from the node on, whatever lies beside. Not between a two-way and
+    a one-way road either: their lines lie differently in the carriageway.
 
     Where the route turns into a road with a smaller offset the bus keeps its lane up to the node, and
     has the smaller offset `CORNER` behind it, not only at the next point of the line."""
@@ -75,6 +79,9 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
     nodes += [0] * (len(pts) - len(nodes))
     offsets = [lane_offset(profile_by_way.get(w)) for w in ways]
     breaks = list(route.breaks)
+
+    def nominal(i: int) -> float:
+        return lane_offset(profile_by_way.get(ways[i]))
 
     def step(i: int) -> np.ndarray:
         """Metres east and north from point i - 1 to point i."""
@@ -93,21 +100,25 @@ def in_lane(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: s
             return False
         if ways[i + 1] in struct_ways:
             return True
-        d = step(i)
-        return not ends.goes_on(nodes[i], d / np.hypot(*d), {ways[i], ways[i + 1]})
+        d, out = step(i), step(i + 1)
+        return not ends.forks_left(nodes[i], d / np.hypot(*d), out / np.hypot(*out), ways[i + 1])
 
     def turns_into_narrower(i: int) -> bool:
         b = profile_by_way.get(ways[i + 1])
-        return ways[i] != ways[i + 1] and b is not None and lane_offset(b) < offsets[i] and not straight(i)
+        return ways[i] != ways[i + 1] and b is not None and lane_offset(b) < nominal(i) and not straight(i)
 
     for chain in reversed(route.chains()):
-        i = chain.stop - 2
+        before = len(pts)
+        for i in range(chain.stop - 2, chain.start, -1):
+            if lane_ends(i):
+                offsets[i] = nominal(i + 1)
+            elif turns_into_narrower(i) and (d := float(np.hypot(*step(i + 1)))) > CORNER + MIN_PIECE:
+                _put_in(i + 1, CORNER / d, nominal(i + 1), pts, ways, nodes, offsets, breaks)
+        # Only now that every node has its offset: how far before its node a change of lane begins.
+        i = chain.stop + len(pts) - before - 2
         while i > chain.start:
             if lane_ends(i):
-                i += _move_over(chain.start, i, lane_offset(profile_by_way[ways[i + 1]]), pts, ways, nodes, offsets, breaks,
-                                step, straight)
-            elif turns_into_narrower(i) and (d := float(np.hypot(*step(i + 1)))) > CORNER + MIN_PIECE:
-                _put_in(i + 1, CORNER / d, offsets[i + 1], pts, ways, nodes, offsets, breaks)
+                i += _move_over(chain.start, i, nominal, pts, ways, nodes, offsets, breaks, step, straight)
             i -= 1
     return replace(route, points=pts, point_ways=ways, point_nodes=nodes, breaks=breaks), offsets
 
@@ -122,24 +133,26 @@ def _put_in(k: int, f: float, offset: float, pts, ways, nodes, offsets, breaks) 
         breaks[b] += 1
 
 
-def _move_over(start: int, i: int, to: float, pts, ways, nodes, offsets, breaks, step, straight) -> int:
-    """Brings the offsets before point i down to `to` there. Number of points put in (0 or 1)."""
-    reach = (offsets[i] - to) * TAPER
-    offsets[i], was = min(offsets[i], to), offsets[i]
-    s, k = 0.0, i
+def _move_over(start: int, i: int, nominal, pts, ways, nodes, offsets, breaks, step, straight) -> int:
+    """Brings the offsets before point i down to the one there, `TAPER` metres along the road per metre.
+    Number of points put in (0 or 1). A lane that ends further on may have lowered point i already: the
+    change goes on from there, no steeper."""
+    k = i
     while k > start:
         d = float(np.hypot(*step(k)))
-        if s + d > reach:  # the change begins on this segment
-            if reach - s > MIN_PIECE and s + d - reach > MIN_PIECE:
-                f = (reach - s) / d
-                _put_in(k, 1.0 - f, was + (offsets[k - 1] - was) * f, pts, ways, nodes, offsets, breaks)
+        at, before = offsets[k], offsets[k - 1]
+        if at + d / TAPER > before:  # the change begins on this segment
+            # Up to there the bus is on the line from the offset at its start to that of the way.
+            lane = max(nominal(k), at)
+            m = (lane - at) / (1.0 / TAPER + (lane - before) / d)  # metres before point k
+            if m > MIN_PIECE and d - m > MIN_PIECE:
+                _put_in(k, 1.0 - m / d, at + m / TAPER, pts, ways, nodes, offsets, breaks)
                 return 1
             return 0
-        s, k = s + d, k - 1
+        k -= 1
         if k > start and not straight(k):  # not back around a corner
             return 0
-        was = offsets[k]
-        offsets[k] = min(was, to + s / TAPER)
+        offsets[k] = at + d / TAPER
     return 0
 
 

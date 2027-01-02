@@ -1509,8 +1509,11 @@ def _route_points(t: _Tile, piece, src: list[int], point_ways: list[int], centre
     for m, i in enumerate(src):
         if i < len(point_ways) and point_ways[i] in struct_ways:
             q = pw[m]
-            sp = centre_profiles[point_ways[i]][0]
-            y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
+            line = centre_profiles[point_ways[i]][:1]
+            y = _profile_height(q[[0, 2]], [0], {0: line})  # a point put in lies between two samples
+            if y is None:
+                sp = line[0]
+                y = float(sp[1][np.argmin(np.hypot(sp[0][:, 0] - q[0], sp[0][:, 1] - q[2]))])
             p[m] = apply(t.from_w, np.array([[q[0], y, q[2]]]))[0]
         elif i < len(point_ways) and point_ways[i] in rail_ways:
             y = _profile_height(pw[m, [0, 2]], point_ways[i:i + 2], centre_profiles)
@@ -2467,11 +2470,12 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                                    surf, h_ref)
                 seq = seqs.get(o, 0)
                 seqs[o] = seq + 1
+                lane = offsets_at(piece.lonlat, src, r, offsets)
                 route_pieces[o].append({"osm_relation": r.relation_id, "ref": r.ref, "name": r.name, "seq": seq,
                                         "points": _r(np.round(pt, 3).tolist(), 3),
-                                        "lane_offsets": [round(o, 2) for o in offsets_at(piece.lonlat, src, r, offsets)],
+                                        "lane_offsets": [round(v, 2) for v in lane],
                                         **({"stops": served} if served else {})})
-                placed.append((o, apply(tiles[o].to_w, pt), src, seq))
+                placed.append((o, apply(tiles[o].to_w, pt), lane, seq))
     lines_meta = []
     spawn = None
     for r in routes:
@@ -2496,14 +2500,14 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         # Run (pieces that continue each other) of every point: the heading stays inside one run.
         run = np.concatenate([np.full(len(pw_k) - (0 if new else 1), r_)
                               for r_, ((_, pw_k, _, _), new) in zip(np.cumsum(joined), zip(placed, joined))])
-        allsrc = [s for (_, _, src, _), j in zip(placed, joined) for s in (src if j else src[1:])]
+        all_lanes = [v for (_, _, lane, _), j in zip(placed, joined) for v in (lane if j else lane[1:])]
         start = stop_w[owned_stops[0].key][1]
         i = int(np.argmin(np.linalg.norm(allpts[:, [0, 2]] - start[[0, 2]], axis=1)))
         d = _run_direction(allpts, run, i)
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
-        pos = allpts[i] + right * lane_offsets[r.relation_id][allsrc[i]] + np.array([0, 0.3, 0])
+        pos = allpts[i] + right * all_lanes[i] + np.array([0, 0.3, 0])
         o = int(owners(pos[None])[0])
         if o >= 0 and (write is None or tiles[o].id in write):
             m = tiles[o].from_w
