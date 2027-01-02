@@ -822,10 +822,11 @@ def _drivable(surfaces: list[Polygon]):
 def _leftovers(poly: Polygon, hole) -> list[Polygon]:
     """What a cut of `hole` would leave standing of `poly` as slivers beside it (what is as thin
     without the cut, like a garden wall, is none)."""
-    mapped = _polygon_parts(poly.difference(_opened(poly, MIN_WALL, 5.0)))
+    # (On a grid: GEOS may take nothing away where the two differ by the last digit only.)
+    mapped = _polygon_parts(poly.difference(_opened(poly, MIN_WALL, 5.0), grid_size=1e-6))
     out = []
     for part in _polygon_parts(poly.difference(hole)):
-        thin = part.difference(shapely.union_all([_opened(part, MIN_WALL, 5.0), *mapped]))
+        thin = part.difference(shapely.union_all([_opened(part, MIN_WALL, 5.0), *mapped]), grid_size=1e-6)
         # (Opened: a film along the edge of the cut, from rounding, would take the part off the building.)
         thin = [g for g in _polygon_parts(_opened(thin, STRIP, 5.0)) if g.area > 0.05]
         rest = _polygon_parts(part.difference(shapely.union_all(thin))) if thin else [part]
@@ -887,11 +888,16 @@ def _out_of_the_way(spec: BuildingSpec, roads: list[Passage], surfaces: list[Pol
     cuts = [found[1] for found in (building_opening(poly, p) for p in roads) if found is not None]
     hole = shapely.union_all(cuts)
     if cuts:
+        gone = []
         for sliver in _leftovers(poly, hole):
             # One that holds the house together stays, like the wall between two passages side by side.
-            apart = sorted(_polygon_parts(poly.difference(sliver.buffer(STRIP))), key=lambda p: -p.area)
+            # (Widened, also those gone before: where one was, a film of no width may be left.)
+            gone.append(sliver.buffer(STRIP))
+            apart = sorted(_polygon_parts(poly.difference(shapely.union_all(gone))), key=lambda p: -p.area)
             if all(p.difference(hole).area < MIN_LEFTOVER for p in apart[1:]):
                 poly = max(_polygon_parts(poly.difference(sliver)), key=lambda p: p.area, default=poly)
+            else:
+                gone.pop()
         if poly.difference(hole).area < MIN_LEFTOVER:
             return None
     if surfaces:

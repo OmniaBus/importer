@@ -734,6 +734,9 @@ def test_opened_shapes_are_valid():
                     (2014.4602579366265, -421.0600922318185), (1998.871104526643, -443.28890549458737),
                     (2009.982285648572, -448.91265947470964)])
     assert _opened(road, 2.0).area > 0.98 * road.area
+    # Solid, and as it is after the opening but for the last digit: GEOS took it for a sliver as a whole.
+    solid = Polygon([(10.943, 4.306), (0.107, 12.327), (-9.145, 8.725)])
+    assert not _leftovers(solid, box(-30, -3.5, 30, 3.5))
 
 
 def test_leftovers_that_become_too_small_go_as_well():
@@ -819,22 +822,23 @@ def test_a_house_keeps_both_sides_of_a_bus_road_through_it():
             assert standing.intersection(surface[0]).area < 1e-3, (a, side)
 
 
-@pytest.mark.parametrize("gap", [0.0, 0.1, 0.5, 0.9])
-def test_a_house_over_two_bus_roads_side_by_side_stays_whole(gap):
+@pytest.mark.parametrize("gap, yard", [(0.0, 0), (0.1, 0), (0.5, 0), (0.9, 0), (0.1, 1), (0.5, 1), (0.9, 1)])
+def test_a_house_over_two_bus_roads_side_by_side_stays_whole(gap, yard):
     from shapely import affinity
     from shapely.geometry import LineString, box
     from omniabus_importer.buildings import Passage, building_opening
     from omniabus_importer.tile_build import _as_wide_as_the_road, _out_of_the_way
     y = 4.0 + gap / 2
-    for a in np.linspace(1.0, 179.0, 40):
+    for a in np.arange(1.0, 180.0, 2.0 if yard else 4.5):
         def turn(g):
             return affinity.translate(affinity.rotate(g, a, origin=(0, 0)), 231.7, -119.3)
         surface = [turn(box(-30, s * y - 3.5, 30, s * y + 3.5)) for s in (-1, 1)]
         roads = _as_wide_as_the_road([Passage(i, turn(LineString([(-30, s * y), (30, s * y)])), 4.0, 4.0, 0.0)
                                       for i, s in enumerate((-1, 1))], surface)
-        house = turn(box(-8, -20, 8, 20))
+        house = box(-16, -18, 16, 18).difference(box(-8, -10, 8, 10)) if yard else box(-8, -20, 8, 20)
+        house = turn(house)  # (with a courtyard the wall between the roads is in two pieces)
         left = _out_of_the_way(_house(house), roads, surface).footprint
-        assert house.difference(left).area < 0.5, a
+        assert house.difference(left).area < (8 * gap if yard else 0.0) + 0.5, "one of the two pieces at most"
         assert all(building_opening(left, p) is not None for p in roads)
 
 
