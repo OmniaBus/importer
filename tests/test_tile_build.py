@@ -63,11 +63,12 @@ def test_bus_drives_in_the_rightmost_lane():
     assert lane_offset(four) == 13.0 / 2 - 3.25 / 2  # outer lane
 
 
-def _lanes_route(*ways, points=None):
-    """Offsets along a route of ways 1, 2, ... (one segment each, due north unless `points`)."""
+def _lanes_route(*ways, points=None, struct=(2, 3)):
+    """Offsets along a route of ways 1, 2, ... (one segment each, due north unless `points`);
+    ways `struct` are tunnels or bridges."""
     points = points or [(14.3, 48.25 + 0.0003 * i) for i in range(len(ways) + 1)]
     route = Route(1, "108", "", {}, points=points, point_ways=[1, *range(1, len(ways) + 1)])
-    return route_lane_offsets(route, {i + 1: road_profile(w) for i, w in enumerate(ways)})
+    return route_lane_offsets(route, {i + 1: road_profile(w) for i, w in enumerate(ways)}, set(struct))
 
 
 def test_a_bus_is_in_the_lane_of_a_narrower_road_where_it_begins():
@@ -77,7 +78,13 @@ def test_a_bus_is_in_the_lane_of_a_narrower_road_where_it_begins():
     w, n = lane_offset(road_profile(wide)), lane_offset(road_profile(narrow))
     assert w > n
     assert _lanes_route(wide, wide, narrow, narrow) == [w, w, n, n, n]
-    assert _lanes_route(narrow, wide) == [n, n, w]  # leaving it: still in its lane at the mouth
+    assert _lanes_route(narrow, wide, struct=(1,)) == [n, n, w]  # leaving it: still in its lane at the mouth
+
+
+def test_an_exit_or_a_lane_that_ends_on_the_ground_keeps_the_lane_up_to_the_node():
+    motorway, link = ({"highway": h, "oneway": "yes", "lanes": n} for h, n in (("motorway", "3"), ("motorway_link", "1")))
+    w = lane_offset(road_profile(motorway))
+    assert _lanes_route(motorway, link, struct=()) == [w, w, 0.0]
 
 
 def test_a_turn_or_a_one_way_road_keeps_the_lane_the_bus_comes_from():

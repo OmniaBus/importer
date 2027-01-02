@@ -470,17 +470,20 @@ def lane_offset(prof: RoadProfile | None) -> float:
     return prof.width / 2 - prof.width / prof.lanes / 2
 
 
-def route_lane_offsets(route: Route, profile_by_way: dict[int, RoadProfile]) -> list[float]:
-    """`lane_offset` at every point of a route. Where the road goes on with fewer lanes the bus is in
-    the narrower road's lane at the node already: it ran into the end wall of a two-lane tunnel
-    behind a three-lane street. A turn into another street keeps the lane the bus comes from, and
-    so does a change between a two-way and a one-way road (their lines lie differently)."""
+def route_lane_offsets(route: Route, profile_by_way: dict[int, RoadProfile], struct_ways: set[int]) -> list[float]:
+    """`lane_offset` at every point of a route. Where the road goes straight on as a tunnel or bridge
+    with fewer lanes, the bus is in that one's lane at the node already: it ran into the end wall
+    of a two-lane tunnel behind a three-lane street. On the ground (an exit, a fork, a lane that
+    ends) no wall stands there and the bus keeps the lane it comes from up to the node. So it does
+    between a two-way and a one-way road (their lines lie differently)."""
     profs = [profile_by_way.get(wid) for wid in route.point_ways]
     offsets = [lane_offset(p) for p in profs]
     for chain in route.chains():
         for i in range(chain.start + 1, chain.stop - 1):
             a, b = profs[i], profs[i + 1]  # a point belongs to the way that leads to it
-            if a is None or b is None or a.oneway != b.oneway or lane_offset(b) >= offsets[i]:
+            if route.point_ways[i + 1] not in struct_ways or a is None or b is None:
+                continue
+            if a.oneway != b.oneway or lane_offset(b) >= offsets[i]:
                 continue
             p = np.array(route.points[i - 1:i + 2], float)
             d = np.diff(p, axis=0) * [math.cos(math.radians(p[1, 1])), 1.0]
@@ -2475,7 +2478,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     for r in transit:
         seqs: dict[int, int] = {}
         placed = pieces_of.setdefault(r.relation_id, [])
-        offsets = route_lane_offsets(r, profile_by_way)
+        offsets = route_lane_offsets(r, profile_by_way, struct_ways)
         stops_at = route_pieces_mod.place_stops(r, platforms)
         for chain in r.chains():
             split = route_pieces_mod.split_lonlat(r.points[chain.start:chain.stop], tile_ids[0].z)
@@ -2524,7 +2527,7 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
         if float(np.hypot(d[0], d[2])) < 1e-6:
             continue
         right = np.array([-d[2], 0.0, d[0]]) / float(np.hypot(d[0], d[2]))
-        pos = allpts[i] + right * route_lane_offsets(r, profile_by_way)[allsrc[i]] + np.array([0, 0.3, 0])
+        pos = allpts[i] + right * route_lane_offsets(r, profile_by_way, struct_ways)[allsrc[i]] + np.array([0, 0.3, 0])
         o = int(owners(pos[None])[0])
         if o >= 0 and (write is None or tiles[o].id in write):
             m = tiles[o].from_w
