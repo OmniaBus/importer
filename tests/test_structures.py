@@ -2036,6 +2036,16 @@ def test_a_tunnel_of_full_height_keeps_its_room_where_it_takes_in_a_low_mouth(lo
     assert roof and max(roof) >= -6.5 + st.UNDERPASS_ROOM - 1e-6
 
 
+def test_the_road_cap_in_the_mouth_of_a_thin_tube_is_no_ground():
+    """A cap around the node in the mouth (x 0): what reaches into the tube belongs to the tunnel, the road over it not."""
+    tube = st.Tube(1, st.BOX, st.ROAD, 0, np.array([[0.0, 0.0], [30.0, 0.0]]), np.zeros(2), 7.5, 3.75, True, True, st.SPAN_COVER)
+    v = np.array([[0.0, 0, 0], [-4, 0, 2], [-4, 0, -2], [4, 0, 2], [4, 0, -2], [4, 8, 2], [4, 8, -2], [9, 8, 0]])
+    f = np.array([[0, 1, 2], [0, 3, 4], [5, 6, 7]])
+    assert st.faces_in_thin_tubes([tube], v, f).tolist() == [False, True, False]
+    tube.cover = st.FILL_COVER
+    assert not st.faces_in_thin_tubes([tube], v, f).any()
+
+
 def test_the_roof_of_a_low_mouth_leaves_room_over_the_higher_road_still_in_its_cutting():
     """The lower road has a low mouth, the tube of the one 0.36 m above it begins at x 8 to 10: the piece in front
     of that is as wide already."""

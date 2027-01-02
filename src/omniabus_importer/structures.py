@@ -2212,6 +2212,30 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
     return tubes, holes, cuttings
 
 
+def faces_in_thin_tubes(tubes: list[Tube], verts: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Per face (working frame) of a road mesh: does it reach into a tube under thin ground (one that spans what
+    crosses it)? Such a face (the cap at the node in the mouth) is the tunnel's road, not ground: the ground there
+    is the cover over the tube, which begins right behind the mouth (THIN_INSET)."""
+    out = np.zeros(len(faces), bool)
+    for t in tubes:
+        if t.cover >= FILL_COVER or not len(faces):
+            continue
+        line, s = LineString(t.pts), arclength(t.pts)
+        near = np.nonzero((np.abs(verts[:, [0, 2]] - t.pts.mean(axis=0)) <= s[-1] + t.width).all(axis=1))[0]
+        if not len(near):
+            continue
+        q = shapely.points(verts[near][:, [0, 2]])
+        u = shapely.line_locate_point(line, q)
+        floor = np.interp(u, s, t.y)
+        y = verts[near, 1]
+        deep = (u > 0.5 * t.portal_start) & (u < s[-1] - 0.5 * t.portal_end) & \
+            (shapely.distance(q, line) <= t.width / 2 + TUBE_SHELL) & (y > floor - 1.0) & (y < floor + t.height)
+        inside = np.zeros(len(verts), bool)
+        inside[near[deep]] = True
+        out |= inside[faces].any(axis=1)
+    return out
+
+
 def inner_road_holes(tubes: list[Tube], roads: list[tuple[np.ndarray, np.ndarray, float]],
                      spacing: float = 1.6) -> list[np.ndarray]:
     """Terrain holes over ground roads where they run inside a tube (the approach of a ramp

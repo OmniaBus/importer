@@ -445,6 +445,19 @@ def groundcover_axis(lo: float, hi: float, spacing: float = GROUNDCOVER_SPACING)
     return np.minimum(lo + np.arange(n) * spacing, hi)
 
 
+def _tube_faces_apart(bucket: _MeshBucket, elevated: set[int], tubes: list[structures.Tube]) -> None:
+    """What reaches into a tube under thin ground becomes a part of its own among the `elevated` ones (not ground)."""
+    for k, part in enumerate(list(bucket.parts)):
+        if k in elevated:
+            continue
+        v, f = np.asarray(part.vertices, float), np.asarray(part.faces, np.int64)
+        inside = structures.faces_in_thin_tubes(tubes, v, f)
+        if inside.any():
+            bucket.parts[k] = trimesh.Trimesh(v, f[~inside], process=False)
+            elevated.add(len(bucket.parts))
+            bucket.parts.append(trimesh.Trimesh(v, f[inside], process=False))
+
+
 def _add_junction_caps(profiles, joins: set[int], carriageway: _MeshBucket, elevated: set | None = None) -> None:
     """A plane disc where ways simply continue into each other (closes the wedge gaps). Not on
     bridges; where all the ways are in a tube (tunnel, covered road) the disc is not ground: its
@@ -2287,6 +2300,9 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
                 n = len(sidewalks.parts)
                 sidewalks.add(_strip(c, -sw.half, sw.half))
                 elevated["sidewalks"].update(range(n, len(sidewalks.parts)))
+
+    for name, bucket in (("roads", carriageway), ("sidewalks", sidewalks), ("kerbs", kerbs)):
+        _tube_faces_apart(bucket, elevated[name], tubes)
 
     say("rail: tracks")
     rail_plan = rail.build_tracks(rail_data, surf.sample, road_refs,
