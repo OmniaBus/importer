@@ -527,6 +527,21 @@ class BedIndex:
         return np.where(road != 0, EMBEDDED, bed), road, ys
 
 
+def _track_before(beds: BedIndex, line: np.ndarray, length: float) -> np.ndarray:
+    """The ground track `line` from its first point on, at least `length` metres long where the track is: it
+    goes on along the ground way that joins at its far end (the straightest). OSM splits a way anywhere."""
+    while LineString(line).length < length:
+        ahead = line[-1] - line[-2]
+        near = beds.end_tree.query(shapely.points(line[-1]), predicate="dwithin", distance=0.01)
+        on = [(float(ahead @ (n[1] - n[0]) / max(np.linalg.norm(ahead) * np.linalg.norm(n[1] - n[0]), 1e-9)), -i)
+              for i in near.tolist() for n in [beds.ends[i][0]]]
+        straight, i = max(on, default=(0.0, 0))
+        if straight < 0.7:  # only itself, or a sharp bend: no track goes on
+            break
+        line = np.vstack([line, beds.ends[-i][0][1:]])
+    return line
+
+
 def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
     """Rail top of the ground track arriving at a bridge/tunnel end `p` (x, z) of the OSM rail
     way with `tags`: the road surface if the approach rides on a road, else the terrain plus the
@@ -536,7 +551,8 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
 
     A tunnel mouth is at the foot of a wall, and a terrain model shows the wall as a slope some
     metres wide: the ground at the mouth may be metres above the track. The track arrives no
-    higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it."""
+    higher than it can climb (`structures.tunnel_grade`) from the ground MOUTH_APPROACH before it.
+    Not for a funicular: it may climb at any grade."""
     tt = track_tags(tags)
     if tt is None:
         return None
@@ -555,9 +571,10 @@ def approach_level(beds: BedIndex, tags, p: np.ndarray, ground) -> float | None:
             levels.append(float(ys[0]))
             continue
         terrain = float(g[0])
-        if tt.tunnel and len(line) > 1:
-            d = np.array([m for m in MOUTH_APPROACH if m <= LineString(line).length])
-            at = shapely.get_coordinates(shapely.line_interpolate_point(LineString(line), d))
+        if tt.tunnel and tt.kind != FUNICULAR and len(line) > 1:
+            track = LineString(_track_before(beds, line, max(MOUTH_APPROACH)))
+            d = np.minimum(MOUTH_APPROACH, track.length)
+            at = shapely.get_coordinates(shapely.line_interpolate_point(track, d))
             climb = ground(at[:, 0], at[:, 1]) + structures.tunnel_grade(tags, structures.RAIL) * d
             terrain = min(terrain, float(np.min(climb, initial=np.inf)))
         levels.append(terrain + LIFT[int(bed[0])])
