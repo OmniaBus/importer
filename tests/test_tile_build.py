@@ -1,7 +1,9 @@
 import numpy as np
 
+from omniabus_importer.osm_routes import Route
 from omniabus_importer.road_profile import road_profile
-from omniabus_importer.tile_build import groundcover_axis, lane_offset, Terrain, _centreline, _ribbon, _wall
+from omniabus_importer.tile_build import (groundcover_axis, lane_offset, route_lane_offsets, Terrain, _centreline,
+                                          _ribbon, _wall)
 
 
 def _flat_terrain():
@@ -59,6 +61,31 @@ def test_bus_drives_in_the_rightmost_lane():
     assert lane_offset(road_profile({"highway": "primary_link", "oneway": "yes"})) == 0.0
     four = road_profile({"highway": "primary", "lanes": "4"})
     assert lane_offset(four) == 13.0 / 2 - 3.25 / 2  # outer lane
+
+
+def _lanes_route(*ways, points=None):
+    """Offsets along a route of ways 1, 2, ... (one segment each, due north unless `points`)."""
+    points = points or [(14.3, 48.25 + 0.0003 * i) for i in range(len(ways) + 1)]
+    route = Route(1, "108", "", {}, points=points, point_ways=[1, *range(1, len(ways) + 1)])
+    return route_lane_offsets(route, {i + 1: road_profile(w) for i, w in enumerate(ways)})
+
+
+def test_a_bus_is_in_the_lane_of_a_narrower_road_where_it_begins():
+    """Lunzerstrasse, line 108: three lanes, then a tunnel with two. At its mouth the bus still had
+    the offset of the wide road and ran into the end wall."""
+    wide, narrow = {"highway": "tertiary", "lanes": "3"}, {"highway": "tertiary", "lanes": "2"}
+    w, n = lane_offset(road_profile(wide)), lane_offset(road_profile(narrow))
+    assert w > n
+    assert _lanes_route(wide, wide, narrow, narrow) == [w, w, n, n, n]
+    assert _lanes_route(narrow, wide) == [n, n, w]  # leaving it: still in its lane at the mouth
+
+
+def test_a_turn_or_a_one_way_road_keeps_the_lane_the_bus_comes_from():
+    wide, narrow = {"highway": "tertiary", "lanes": "4"}, {"highway": "tertiary", "lanes": "2"}
+    w, n = lane_offset(road_profile(wide)), lane_offset(road_profile(narrow))
+    turn = [(14.3, 48.25), (14.3, 48.2503), (14.3005, 48.2503)]
+    assert _lanes_route(wide, narrow, points=turn) == [w, w, n]
+    assert _lanes_route(wide, {**narrow, "oneway": "yes"})[1] == w
 
 
 def test_groundcover_axis_reaches_the_tile_edge():
