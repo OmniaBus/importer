@@ -1,12 +1,13 @@
 import numpy as np
 import pytest
 import rasterio
+import shapely
 from rasterio.transform import from_origin
 
 from omniabus_importer import structures as st
 from omniabus_importer.profile_solve import planar_cap
 from omniabus_importer.road_network import GROUND_BELOW_ROAD, NetWay, RoadNetwork, carve, carve_under_bridges
-from omniabus_importer.tile_build import Terrain, _lines_bbox, _shaped_ground
+from omniabus_importer.tile_build import Terrain, _lines_bbox, _path_tunnel_level
 from conftest import LAT0, LON0, RegionView, build_town_region
 
 
@@ -406,12 +407,18 @@ def test_a_footway_tunnel_beside_a_lowered_road_begins_on_the_ground_there():
     lines = [(*net.profile(w), 4.0) for w in (ways[0], ways[2])]
     boxes = _lines_bbox(lines)
     mouth = np.array([10.0, 6.0])
-    level = _shaped_ground(terrain, lines, boxes, mouth)
+    lowered = shapely.MultiPoint(np.array(net.lowered))
+
+    def level_at(p, net_lowered=lowered, **kind):
+        way = st.RawWay(9, [8, 9], np.array([p, p + 20.0]), {"highway": "footway"}, st.PATH, 1.0, -1, **kind)
+        return _path_tunnel_level(way, p, net_lowered, terrain, lines, boxes)
+    level = level_at(mouth, bridge=False, tunnel="tunnel")
     shaped = Terrain(terrain.h.copy(), terrain.spacing, terrain.min_x, terrain.min_z)
     carve(shaped, lines, 0.1)
     assert level == pytest.approx(float(shaped.sample(*mouth)), abs=0.1) and level < -0.5
-    assert min(np.linalg.norm(p - mouth) for p in net.lowered) < 8.0
-    assert _shaped_ground(terrain, lines, boxes, np.array([40.0, 30.0])) == pytest.approx(0.0), "out of reach"
+    assert level_at(np.array([30.0, 20.0]), bridge=False, tunnel="tunnel") == pytest.approx(0.0), "out of the road's reach"
+    assert level_at(mouth, bridge=True, tunnel=None) is None, "what passes over the road keeps its height"
+    assert level_at(mouth, shapely.MultiPoint(), bridge=False, tunnel="tunnel") is None, "no road goes lower here"
 
 
 def test_an_underpass_right_between_junctions_is_reported():

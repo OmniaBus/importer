@@ -333,6 +333,15 @@ def _shaped_ground(surf, carve_lines, boxes: np.ndarray, p: np.ndarray) -> float
     return float(patch.h[1, 1])
 
 
+def _path_tunnel_level(w, p: np.ndarray, lowered, surf, carve_lines, boxes: np.ndarray) -> float | None:
+    """Ground at the end `p` of a footway's tunnel beside a road that goes lower for its underpass (`lowered`:
+    its points, `RoadNetwork.lowered`), as the roads shape it. None elsewhere: the terrain model's ground.
+    Bridges keep that in any case: what passes over the road does not go lower with it."""
+    if w.carries != structures.PATH or w.bridge or not w.tunnel or not lowered.distance(shapely.Point(p)) < MAX_HALF_WIDTH:
+        return None
+    return _shaped_ground(surf, carve_lines, boxes, p)
+
+
 def _carve_with_banks(pts: np.ndarray, ys: np.ndarray, bank: np.ndarray, half: float):
     """Carve lines for a road line as (tilted, level): runs of the same bank sign separately
     (sharing their end points); tilted runs via `_banked_carve`, level runs as one line each.
@@ -2231,10 +2240,8 @@ def _build(cfg: RegionConfig, tile_ids: list[TileId], routes: list[Route], out: 
     def end_level(w, p):
         if w.carries == structures.RAIL:
             return rail.approach_level(rail_beds, w.tags, p, surf.sample)
-        if w.carries == structures.PATH and lowered.distance(shapely.Point(p)) < MAX_HALF_WIDTH:
-            # A footway beside a road that goes lower for its underpass: its tunnel begins on the ground there.
-            return _shaped_ground(surf, carve_lines, road_boxes, p) + on_path[w.raised]
-        return None
+        g = _path_tunnel_level(w, p, lowered, surf, carve_lines, road_boxes)
+        return None if g is None else g + on_path[w.raised]
     other = structures.standalone(path_structures + own_rails + [w for w in extras.waterways if w.tunnel],
                           surf.sample, lambda w: structures.TRACK_HEIGHT if w.carries == structures.RAIL else
                           (on_path[w.raised] if w.carries == structures.PATH else 0.0), clearance,
