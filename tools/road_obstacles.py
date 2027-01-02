@@ -20,7 +20,7 @@ Kinds:
   game stands a wall across the lane. `height` = that wall's height, 0 = flush (invisible).
 - `bare`: a non-road ground face under a road triangle that is drawn as a `roads_elevated_*` mesh
   at the same level: the ground shows through the road; one finding per connected patch.
-  `height` = the face above the road. A `hole` face is not meshed: nothing there.
+  `height` = the ground's surface above the road, as the game meshes it. A `hole` face is not meshed: nothing there.
 - `building`, `support`, `parapet`: these inside the carriageway, between `--step` and BUS_HEIGHT
   above a road surface there. `height` = the highest such point.
 
@@ -61,8 +61,9 @@ LANE_LEVEL = 1.0  # m between the road surface and the route's height: else anot
 ON_TRACK = 0.5  # m between a tram route's points and the middle of a track
 TRAM_SHARE = 0.9  # of a tram route's points lie on tracks (the rest: gaps in the mapping)
 SAMPLE = 0.5  # m between the points tested on a building or structure
-LEVEL = 0.5  # m: an elevated road triangle this close to the ground face is at its level
-NEAR_HEIGHT = 5.0  # m: an explicit height of a ground face this near stands for the face there
+LEVEL = 0.5  # m: where an elevated road triangle is this close to the ground, it lies in the ground
+NEAR_TERRAIN = 6.0  # m: a road further above or below the heightfield does not lie in the ground
+BLOCK = 16  # cells of the heightfield meshed at once
 BARE_AREA = 0.2  # m²: a smaller bare patch is not reported
 PARAPET = 1.0  # m, where the part leaves the height to the game
 
@@ -77,63 +78,179 @@ def closed(poly, width: float):
     return shapely.union_all([poly, *shapely.buffer(gaps, gm.QUANT, join_style="mitre")]) if len(gaps) else poly
 
 
+def _clipped(g: gm.GroundPart, f: gm.Face, poly, win: tuple[float, float, float, float], beside):
+    """The parts of face `f` in the window as (class, rings of (x, z), heights per ring). A corner made by
+    the window on an edge with explicit heights keeps the height of that edge if the edge is one of a
+    decided face or the tile's (`beside(point)`), as in `gm.mesh`; else it is left to the heightfield."""
+    cut = shapely.clip_by_rect(poly, *win)
+    if cut.is_empty:
+        return []
+    cut = shapely.intersection(shapely.make_valid(cut), shapely.box(*win), grid_size=gm.QUANT)
+    ring, h = np.concatenate(f.rings), np.concatenate(f.heights)
+    known = dict(zip(map(tuple, g.xz[ring].tolist()), h.tolist()))
+    edges = None
+    out = []
+    for p in shapely.get_parts(cut):
+        if shapely.get_type_id(p) != 3 or p.area < 1e-6:
+            continue
+        rings, heights = [], []
+        for line in (p.exterior, *p.interiors):
+            q = np.round(shapely.get_coordinates(line)[:-1] / gm.QUANT).astype(np.int64)
+            y = np.array([known.get(tuple(v), gm.HEIGHTFIELD) for v in q.tolist()], np.int64)
+            for i in [i for i, v in enumerate(q.tolist()) if tuple(v) not in known]:
+                if edges is None:
+                    ends = np.concatenate([np.stack([r, np.roll(r, -1)], 1) for r in f.rings])
+                    eh = np.concatenate([np.stack([v, np.roll(v, -1)], 1) for v in f.heights])
+                    edges = shapely.linestrings(g.xz[ends] * gm.QUANT), eh, shapely.STRtree(shapely.linestrings(g.xz[ends] * gm.QUANT))
+                at = shapely.Point(q[i] * gm.QUANT)
+                if not beside(at):
+                    continue
+                e = int(edges[2].nearest(at))
+                if (edges[1][e] != gm.HEIGHTFIELD).all() and edges[0][e].distance(at) < 0.01:
+                    t = shapely.line_locate_point(edges[0][e], at, normalized=True)
+                    y[i] = round(edges[1][e][0] * (1 - t) + edges[1][e][1] * t)
+            rings.append(q)
+            heights.append(y)
+        out.append((f.cls, rings, heights))
+    return out
+
+
+def _ring_triangles(g: gm.GroundPart, f: gm.Face, terrain, grid: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """A decided face as the game draws it: triangles between the vertices of its rings and the points
+    where the heightfield's lines cross them."""
+    rings, at = [], {}
+    for r, h in zip(f.rings, f.heights):
+        p = g.xz[r] * gm.QUANT
+        y = np.where(h == gm.HEIGHTFIELD, terrain(p[:, 0], p[:, 1]), h * gm.QUANT)
+        v = np.column_stack([p, y])
+        ring = []
+        for a, b in zip(v, np.roll(v, -1, axis=0)):
+            t = [np.zeros(1)]
+            for k in (0, 1):
+                lo, hi = sorted((a[k], b[k]))
+                if hi > lo:
+                    t.append((grid[k][np.searchsorted(grid[k], lo, "right"):np.searchsorted(grid[k], hi)] - a[k]) / (b[k] - a[k]))
+            ring.append(a + np.unique(np.concatenate(t))[:, None] * (b - a))
+        q = np.concatenate(ring)
+        mm = np.round(q[:, :2] / gm.QUANT).astype(np.int64)
+        at.update(zip(map(tuple, mm.tolist()), q[:, 2].tolist()))
+        rings.append(mm * gm.QUANT)
+    poly = shapely.make_valid(shapely.Polygon(rings[0], rings[1:]))
+    t = shapely.get_coordinates(shapely.get_parts(shapely.constrained_delaunay_triangles(poly))).reshape(-1, 4, 2)[:, :3]
+    mm = np.round(t.reshape(-1, 2) / gm.QUANT).astype(np.int64)
+    ty = np.array([at.get(tuple(v), np.nan) for v in mm.tolist()]).reshape(-1, 3)
+    known = np.isfinite(ty).all(axis=1)  # a repaired ring may cross itself in a new point
+    return np.concatenate([t, ty[:, :, None]], axis=2)[known][:, :, [0, 2, 1]]
+
+
+def ground_under(g: gm.GroundPart, polys: np.ndarray, terrain, grid: tuple[np.ndarray, np.ndarray],
+                 elevated: gm.Soup) -> tuple[np.ndarray, np.ndarray]:
+    """The ground's own surface (neither road nor hole) where elevated road triangles lie over or under it
+    near its level: triangles (n, 3, 3) and their classes, with the heights the game draws. Meshing the
+    whole tile takes minutes, so terrain faces are meshed in blocks of the heightfield's cells."""
+    cls = np.array([f.cls for f in g.faces])
+    decided = np.isin(cls, [gm.CLASSES.index(c) for c in gm.DECIDED])
+    own = ~np.isin(cls, [gm.CLASSES.index("road"), gm.CLASSES.index("hole")])
+    tree = shapely.STRtree(polys)
+    corner = elevated.tri.reshape(-1, 3)
+    low = (np.abs(corner[:, 1] - terrain(corner[:, 0], corner[:, 2])).reshape(-1, 3) < NEAR_TERRAIN).any(axis=1)
+    fi, ti = tree.query(elevated.polys, predicate="intersects")[::-1]
+    tris, names = [np.zeros((0, 3, 3))], [np.zeros(0, int)]
+    for f in np.unique(fi[own[fi] & decided[fi]]):
+        tris.append(_ring_triangles(g, g.faces[f], terrain, grid))
+        names.append(np.full(len(tris[-1]), cls[f]))
+    sel = own[fi] & ~decided[fi] & low[ti]
+    around = np.array([[g.xz.min(0)[k] * gm.QUANT - 1, g.xz.max(0)[k] * gm.QUANT + 1] for k in (0, 1)])
+    lines = [np.concatenate([[a], x[(x > a) & (x < b)][::BLOCK], [b]]) for x, (a, b) in zip(grid, around)]
+    blocks = np.array([(a, c, b, d) for a, b in zip(lines[0], lines[0][1:]) for c, d in zip(lines[1], lines[1][1:])])
+    near = shapely.STRtree(elevated.polys[np.unique(ti[sel])])
+    solid = shapely.STRtree(polys[decided])
+    edge = shapely.convex_hull(shapely.multipoints(g.xz * gm.QUANT)).boundary  # the tile's
+    beside = lambda at: (len(solid.query(at, predicate="dwithin", distance=2 * gm.QUANT)) > 0
+                         or edge.distance(at) < 2 * gm.QUANT)
+    for core in blocks[np.unique(near.query(shapely.box(*blocks.T), predicate="intersects")[0])] if sel.any() else []:
+        # A cell more all around: the mesher takes the outline of what it gets for the tile's edge.
+        win = [x[np.clip(np.searchsorted(x, v, side) + d, 0, len(x) - 1)] if len(x) else v
+               for x, v, side, d in zip((*grid, *grid), core, ("left", "left", "right", "right"), (-1, -1, 0, 0))]
+        win = np.concatenate([np.minimum(win[:2], core[:2]), np.maximum(win[2:], core[2:])])
+        cut = [c for f in tree.query(shapely.box(*win), predicate="intersects")
+               for c in _clipped(g, g.faces[f], polys[f], tuple(win), beside)]
+        if not cut:
+            continue
+        xz, index = np.unique(np.concatenate([r for _, rings, _ in cut for r in rings]), axis=0, return_inverse=True)
+        index = iter(np.split(index.ravel(), np.cumsum([len(r) for _, rings, _ in cut for r in rings])[:-1]))
+        part_ = gm.GroundPart(xz, [gm.Face(c, [next(index) for _ in rings], h) for c, rings, h in cut])
+        m = gm.mesh(part_, terrain, *grid)
+        mid = m.verts[m.tris].mean(axis=1)[:, [0, 2]]
+        keep = np.isin(m.cls, np.unique(cls[own & ~decided])) & ((mid > core[:2]) & (mid < core[2:])).all(axis=1)
+        tris.append(m.verts[m.tris[keep]])
+        names.append(m.cls[keep])
+    return np.concatenate(tris), np.concatenate(names)
+
+
+def bare_findings(ground: np.ndarray, cls: np.ndarray, elevated: gm.Soup, lanes: Lanes, step: float) -> list[dict]:
+    """The patches where the ground's triangles lie at the level of elevated road triangles."""
+    flat = shapely.polygons(ground[:, :, [0, 2]])
+    keep = shapely.area(flat) > 1e-6
+    ground, cls, flat = ground[keep], cls[keep], flat[keep]
+    gi, ti = shapely.STRtree(elevated.polys).query(flat, predicate="intersects")
+    piece = shapely.intersection(flat[gi], elevated.polys[ti])
+    keep = shapely.area(piece) > 1e-6
+    gi, ti, piece = gi[keep], ti[keep], piece[keep]
+
+    def corners(q, gi, ti):
+        """Of each piece: its corners, the piece each belongs to, ground above road and the road there.
+        Both are planes, so the extremes lie at corners."""
+        xz, k = shapely.get_coordinates(q, return_index=True)
+        road = gm._plane_at(elevated.tri[ti[k]], xz)
+        return xz, k, gm._plane_at(ground[gi[k]], xz) - road, road
+
+    def extremes(k, v, n):
+        lo, hi = np.full(n, np.inf), np.full(n, -np.inf)
+        np.minimum.at(lo, k, v)
+        np.maximum.at(hi, k, v)
+        return lo, hi
+
+    _, k, dy, _ = corners(piece, gi, ti)
+    lo, hi = extremes(k, dy, len(piece))
+    keep = (lo < BUS_HEIGHT) & (hi > -LEVEL)  # not the ground under a bridge or over a tunnel
+    gi, ti, piece, level = gi[keep], ti[keep], piece[keep], lo[keep] < LEVEL
+    out = []
+    for c in np.unique(cls[gi]):
+        sel = np.nonzero(cls[gi] == c)[0]
+        patches = shapely.get_parts(shapely.union_all(piece[sel], grid_size=gm.QUANT))
+        patches = patches[shapely.area(patches) >= BARE_AREA]
+        pi, qi = shapely.STRtree(shapely.point_on_surface(piece[sel])).query(patches, predicate="dwithin", distance=0.01)
+        for p in np.unique(pi):
+            here = sel[qi[pi == p]]
+            if not level[here].any():
+                continue  # above the road everywhere: not the ground this road lies in
+            xz, k, dy, road = corners(piece[here], gi[here], ti[here])
+            best = int(np.argmax(dy))
+            at, height, on = xz[best], dy[best], False
+            # Its highest place; of the part a bus passes over, if that is higher than `step` somewhere.
+            strip = lanes.cut(piece[here], *extremes(k, road, len(here)))
+            own = np.array([i for i, q in enumerate(strip) if q is not None], int)
+            if len(own):
+                xz, _, dy, _ = corners(np.array([strip[i] for i in own], dtype=object), gi[here[own]], ti[here[own]])
+                best = int(np.argmax(dy))
+                if dy[best] > step or dy[best] >= height:
+                    at, height, on = xz[best], dy[best], True
+            out.append({"kind": "bare", "x": float(at[0]), "z": float(at[1]), "size": round(float(patches[p].area), 2),
+                        "height": round(max(float(height), 0.0), 3), "collision": True, "class": gm.CLASSES[c], "lane": on})
+    return out
+
+
 def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None, lanes: Lanes | None = None,
-                    step: float = 0.15) -> list[dict]:
-    """Slits and bare patches of one arrangement. `terrain(x, z)`: the heightfield."""
+                    step: float = 0.15, grid: tuple[np.ndarray, np.ndarray] = (np.zeros(0), np.zeros(0))) -> list[dict]:
+    """Slits and bare patches of one arrangement. `terrain(x, z)`: the heightfield, `grid`: its lines."""
     lanes = lanes or Lanes([])
     road_cls = gm.CLASSES.index("road")
     polys = np.array([g.polygon(f) for f in g.faces], dtype=object)
     is_road = np.array([f.cls == road_cls for f in g.faces], bool)
-    hole_cls = gm.CLASSES.index("hole")
     out: list[dict] = []
     if elevated is not None and len(elevated.tri):
-        fi, ti = shapely.STRtree(elevated.polys).query(polys, predicate="intersects")
-        # Per face: the parts under elevated triangles at its level (not those under a bridge above).
-        level: dict[int, list[tuple]] = {}
-        outline: dict[int, tuple] = {}
-
-        def above(f: int, t: int, c) -> tuple[float, float]:
-            """Face `f` above elevated triangle `t` at point `c`, and the triangle's height there."""
-            xz = np.array([[c.x, c.y]])
-            # The nearest explicit height of the face's outline, else the terrain.
-            h, v = outline[f]
-            d = np.hypot(*(v - xz[0]).T)
-            near = int(np.argmin(d)) if len(d) else -1
-            y = float(h[near]) if near >= 0 and d[near] < NEAR_HEIGHT else float(terrain(xz[:, 0], xz[:, 1])[0])
-            road = float(gm._plane_at(elevated.tri[[t]], xz)[0])
-            return y - road, road
-
-        for f, t in zip(fi.tolist(), ti.tolist()):
-            if is_road[f] or g.faces[f].cls == hole_cls:
-                continue
-            tri = elevated.polys[t]  # clipped first: a terrain face may have thousands of vertices
-            piece = shapely.intersection(shapely.make_valid(shapely.clip_by_rect(polys[f], *tri.bounds)), tri)
-            if piece.area < 1e-4:
-                continue
-            if f not in outline:
-                h, v = np.concatenate(g.faces[f].heights), g.xz[np.concatenate(g.faces[f].rings)] * gm.QUANT
-                outline[f] = h[h != gm.HEIGHTFIELD] * gm.QUANT, v[h != gm.HEIGHTFIELD]
-            c = shapely.point_on_surface(piece)
-            dy, road_at = above(f, t, c)
-            if abs(dy) < LEVEL:
-                level.setdefault(f, []).append((piece, c, dy, road_at, t))
-        for f, found in level.items():
-            for patch in shapely.get_parts(shapely.union_all([q for q, *_ in found], grid_size=gm.QUANT)):
-                if patch.area < BARE_AREA:
-                    continue
-                here = [e for e in found if patch.distance(e[1]) < 0.01]
-                if not here:
-                    continue
-                # Its highest place; of the part a bus passes over, if that is higher than `step` somewhere.
-                places = [(dy, c.x, c.y, False) for _, c, dy, _, _ in here]
-                for (*_, t), part_ in zip(here, lanes.cut(np.array([e[0] for e in here], dtype=object),
-                                                          np.array([e[3] for e in here]))):
-                    if part_ is not None:
-                        c = shapely.point_on_surface(part_)
-                        places.append((above(f, t, c)[0], c.x, c.y, True))
-                dy, x, z, on = max(places, key=lambda p: (p[3] and p[0] > step, p[0]))
-                out.append({"kind": "bare", "x": x, "z": z, "size": round(patch.area, 2), "height": round(max(dy, 0.0), 3),
-                            "collision": True, "class": gm.CLASSES[g.faces[f].cls], "lane": on})
+        out += bare_findings(*ground_under(g, polys, terrain, grid, elevated), elevated, lanes, step)
     if not is_road.any():
         return out
     road = shapely.union_all(polys[is_road])
@@ -177,8 +294,9 @@ def ground_findings(g: gm.GroundPart, terrain, elevated: gm.Soup | None = None, 
                 for v, yy in zip(r[near].tolist(), y[near].tolist()):
                     height = max(height, abs(yy - road_y.get(v, yy)))
         ys = [road_y[v] for v in near_road[i]] or terrain(np.array([c.x]), np.array([c.y])).tolist()
-        out.append({"kind": "slit", "lane": bool(lanes.over(np.array([q], dtype=object), np.array([min(ys)]), np.array([max(ys)]))[0]), "x": c.x, "z": c.y, "size": round(length, 2), "height": round(height, 3),
-                    "collision": height > gm.EPS_Y, "class": name})
+        lane = lanes.over(np.array([q], dtype=object), np.array([min(ys)]), np.array([max(ys)]))[0]
+        out.append({"kind": "slit", "lane": bool(lane), "x": c.x, "z": c.y, "size": round(length, 2),
+                    "height": round(height, 3), "collision": height > gm.EPS_Y, "class": name})
     return out
 
 
@@ -245,11 +363,11 @@ class Lanes:
             out[self._pairs(geoms, low, high)[0]] = True
         return out
 
-    def cut(self, geoms: np.ndarray, y: np.ndarray) -> list:
-        """Per geometry at height `y`: the part of it a bus passes over (None: none)."""
+    def cut(self, geoms: np.ndarray, low: np.ndarray, high: np.ndarray) -> list:
+        """Per geometry whose road surface lies between the heights: the part of it a bus passes over (None: none)."""
         out: list = [None] * len(geoms)
         if len(self.ends) and len(geoms):
-            gi, si = self._pairs(geoms, y, y)
+            gi, si = self._pairs(geoms, low, high)
             for i in np.unique(gi):
                 strip = shapely.union_all(shapely.buffer(self.lines[si[gi == i]], LANE_HALF))
                 part_ = shapely.intersection(geoms[i], strip)
@@ -391,8 +509,9 @@ def scan_tile(job: tuple[str, str, list[str], float, set[int]]) -> list[dict]:
     out = []
     if "ground.bin" in parts:
         elevated = _triangles(scene, "roads_elevated")
+        grid = (tm["min_x"] + tm["spacing"] * np.arange(tm["width"]), tm["min_z"] + tm["spacing"] * np.arange(tm["depth"]))
         out += ground_findings(gm.GroundPart.decode(part(region, key, "ground.bin")), terrain.sample,
-                               _soup(elevated) if len(elevated) else None, lanes, step)
+                               _soup(elevated) if len(elevated) else None, lanes, step, grid)
     roads = _soup(_triangles(scene, "roads"))
     if len(roads.tri):
         core = shapely.buffer(closed(roads.footprint(), SLIT), -EDGE)

@@ -78,7 +78,7 @@ def test_bare_patches_are_judged_one_by_one_also_beside_a_bridge_over_the_same_f
     patch = np.array([[[8.5, 1.0, 1.0], [9.5, 1.0, 2.0], [9.5, 1.0, 4.0]]])
     deck = np.array([[[8.0, 7.0, 6.0], [10.0, 7.0, 6.0], [10.0, 7.0, 19.0]]])  # 6 m up, larger
     f, = ro.ground_findings(part, flat, ro._soup(np.concatenate([patch, deck])))
-    assert f["size"] == pytest.approx(1.0) and f["z"] < 4
+    assert f["size"] == pytest.approx(1.0) and f["z"] <= 4
     second = patch + [0, 0.05, 15.0]
     found = ro.ground_findings(part, flat, ro._soup(np.concatenate([patch, second])))
     assert sorted((f["height"], f["size"]) for f in found) == [(pytest.approx(0.05), 1.0), (pytest.approx(0.1), 1.0)]
@@ -199,3 +199,118 @@ def test_where_the_lane_moves_over_both_ways_of_doing_it_count():
     lanes = ro.Lanes([{"points": [[0, 0, 0], [100, 0, 0], [200, 0, 0]], "lane_offsets": [0.0, 6.0, 6.0]}])
     xz = np.array([[50, 0], [50, 3], [99, 0], [99, 6], [150, 6], [150, 0], [20, 6]], float)
     assert lanes.on(xz, np.zeros(7)).tolist() == [True, True, True, True, True, False, False]
+
+
+def _terrain_part(size: int = 20) -> gm.GroundPart:
+    """One face of open ground, 0..size, that follows the heightfield."""
+    xz = np.array([(0, 0), (size, 0), (size, size), (0, size)], np.int64) * 1000
+    return gm.GroundPart(xz, [gm.Face(gm.CLASSES.index("ground"), [np.arange(4)], [np.full(4, gm.HEIGHTFIELD)])])
+
+
+GRID = np.arange(0, 21.0, 2), np.arange(0, 21.0, 2)
+
+
+def _strip(y0: float, y1: float, x1: float = 20.0) -> np.ndarray:
+    """A road x 0..x1, z 4..8 from height `y0` to `y1`."""
+    return np.array([[[0, y0, 4], [x1, y1, 4], [x1, y1, 8]], [[0, y0, 4], [x1, y1, 8], [0, y0, 8]]], float)
+
+
+def test_a_step_at_one_end_of_a_part_in_the_lane_is_found():
+    # The road sinks 0.6 m into the flat ground: the middle of its long triangles is 0.3 m deep.
+    lane = ro.Lanes([{"points": [[0, 0, 6], [20, -0.6, 6]], "lane_offsets": [0, 0]}])
+    f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(0.2, -0.6)), lane, 0.15, GRID)
+    assert f["lane"] and f["height"] == pytest.approx(0.6) and f["x"] == pytest.approx(20)
+
+
+def test_ground_far_above_a_road_is_a_step_only_where_the_road_comes_out_of_it():
+    f, = ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(0.0, -2.0)), None, 0.15, GRID)
+    assert f["height"] == pytest.approx(2.0)
+    assert ro.ground_findings(_terrain_part(), flat, ro._soup(_strip(-1.0, -2.0)), None, 0.15, GRID) == []
+
+
+def test_a_road_flush_with_sloping_ground_has_no_step():
+    slope = lambda x, z: 0.1 * np.asarray(x, float)
+    part = _terrain_part()
+    # A corner with an explicit height in the slope, as beside a kerb: it holds for that corner only.
+    part.faces[0].heights[0][0] = 0
+    f, = ro.ground_findings(part, slope, ro._soup(_strip(0.0, 2.0)), None, 0.15, GRID)
+    assert f["height"] == pytest.approx(0, abs=0.002) and f["size"] == pytest.approx(80)
+
+
+def test_ground_meshed_in_blocks_is_the_whole_mesh(monkeypatch):
+    monkeypatch.setattr(ro, "BLOCK", 3)
+    wavy = lambda x, z: 0.3 * np.sin(np.asarray(x, float)) + 0.2 * np.cos(np.asarray(z, float))
+    part = _part(0, 300)  # road and sidewalk (x 0..10), then ground pinned to the sidewalk's edge
+    part.xz = np.concatenate([part.xz, [[20000, 0], [20000, 20000]]])
+    # ... in two faces that meet on a grid line and block edge (z = 6), a part of it with explicit heights.
+    part.xz = np.concatenate([part.xz, [[10000, 6000], [20000, 6000], [13000, 6000], [17000, 6000]]])
+    walk = part.faces[1]
+    i = int(np.nonzero((walk.rings[0] == 7) | (walk.rings[0] == 8))[0][0])
+    walk.rings[0], walk.heights[0] = np.insert(walk.rings[0], i + 1, 11), np.insert(walk.heights[0], i + 1, 300)
+    free = gm.HEIGHTFIELD
+    part.faces += [gm.Face(gm.CLASSES.index("ground"), [np.array(r)], [np.array(h)])
+                   for r, h in (([7, 9, 12, 14, 13, 11], [300, free, free, 2000, 2000, 300]),
+                                ([11, 13, 14, 12, 10, 8], [300, 2000, 2000, free, free, 300]))]
+    road = ro._soup(_strip(0.0, 0.0))
+    tri, cls = ro.ground_under(part, np.array([part.polygon(f) for f in part.faces], dtype=object), wavy, GRID, road)
+    whole = gm.mesh(part, wavy, *GRID)
+    name = gm.CLASSES.index("ground")
+    # Along the grid lines: how the mesher halves a cell is its own business.
+    at = np.random.default_rng(0).uniform([10, 4], [20, 8], (300, 2))
+    at[::2, 1], at[1::2, 0] = 2 * np.round(at[::2, 1] / 2), 2 * np.round(at[1::2, 0] / 2)
+    a = ro._soup(tri[cls == name]).heights(at, nearest=False)
+    b = gm.Soup(whole.verts, whole.tris[whole.cls == name]).heights(at, nearest=False)
+    assert np.isfinite(b).all() and np.abs(a - b).max() < 0.002
+
+
+def test_the_lane_is_compared_with_the_road_all_along_a_long_piece():
+    lanes = ro.Lanes([{"points": [[16, 1.6, 6], [20, 2.0, 6]], "lane_offsets": [0, 0]}])
+    tri = ro._soup(_strip(0.0, 2.0)).polys
+    assert lanes.cut(tri[:1], np.array([0.0]), np.array([2.0]))[0] is not None
+    assert lanes.cut(tri[:1], np.array([0.0]), np.array([0.5]))[0] is None
+
+
+def test_a_slit_on_a_slope_is_in_the_lane_at_any_of_its_heights():
+    part = _part(0.02, WALL_TOP)
+    road = next(f for f in part.faces if f.cls == gm.CLASSES.index("road"))
+    # The slit's end in the road is 4 m lower than its end at the kerb.
+    road.heights[0][[int(np.nonzero(road.rings[0] == i)[0][0]) for i in (2, 4)]] = 4000
+    for y, on in ((0.0, True), (4.0, True), (6.0, False)):
+        lanes = ro.Lanes([{"points": [[2, y, 10], [6, y, 10]], "lane_offsets": [0.0, 0.0]}])
+        f, = [f for f in ro.ground_findings(part, flat, None, lanes) if f["kind"] == "slit"]
+        assert f["lane"] == on, y
+
+
+def test_the_step_decides_between_a_place_in_the_lane_and_a_higher_one_beside_it():
+    part = _part(0, WALL_TOP)
+    tri = np.array([[[8, 0.9, 0.5], [10, 0.9, 0.5], [10, 0.9, 3]], [[8, 0.9, 0.5], [10, 0.9, 3], [8, 0.9, 3]],
+                    [[8, 0.8, 3], [10, 0.8, 3], [10, 0.8, 4.5]], [[8, 0.8, 3], [10, 0.8, 4.5], [8, 0.8, 4.5]]])
+    lane = ro.Lanes([{"points": [[0, 0.9, 1], [20, 0.9, 1]], "lane_offsets": [0.0, 0.0]}])
+    for step, on in ((0.15, True), (0.25, False)):
+        f, = ro.ground_findings(part, flat, ro._soup(tri), lane, step)
+        assert f["lane"] == on and f["height"] == pytest.approx(0.2 if on else 0.3)
+
+
+def test_a_lane_high_over_the_low_end_of_a_long_piece_counts():
+    part = _part(0, WALL_TOP)  # the sidewalk at 1.1 m is two triangles, 20 m long
+    tri = np.array([[[8, 1.1, 0], [10, 1.1, 0], [10, -1.9, 20]], [[8, 1.1, 0], [10, -1.9, 20], [8, -1.9, 20]]], float)
+    lane = ro.Lanes([{"points": [[0, -0.4, 10], [20, -0.4, 10]], "lane_offsets": [0.0, 0.0]}])
+    f, = ro.ground_findings(part, flat, ro._soup(tri), lane)
+    assert f["lane"] and f["height"] == pytest.approx(1.1 + 0.4 + 0.15 * ro.LANE_HALF, abs=0.01)
+
+
+def test_a_tile_is_scanned_with_the_step_and_grid_asked_for(monkeypatch, tmp_path):
+    import json
+    meta = {"terrain": {"width": 3, "depth": 2, "offset": 0, "step": 1, "spacing": 2.0, "min_x": -2.0, "min_z": -1.0}}
+    (tmp_path / "14/8842/5675").mkdir(parents=True)
+    (tmp_path / "14/8842/5675/terrain.bin.zst").write_bytes(b"")
+    monkeypatch.setattr(ro, "part", lambda region, key, name: json.dumps(meta).encode() if name == "tile.json" else b"")
+    monkeypatch.setattr(ro.heightfield, "unpack", lambda blob, w, d: np.zeros((d, w), np.int16))
+    monkeypatch.setattr(ro.trimesh, "load", lambda *a, **k: None)
+    monkeypatch.setattr(ro, "_triangles", lambda scene, prefix: np.zeros((0, 3, 3)))
+    monkeypatch.setattr(ro.gm.GroundPart, "decode", staticmethod(lambda blob: None))
+    asked = []
+    monkeypatch.setattr(ro, "ground_findings", lambda g, terrain, elevated, lanes, step, grid: asked.append((step, grid)) or [])
+    assert ro.scan_tile((str(tmp_path), "14/8842/5675", ["ground.bin"], 0.4, set())) == []
+    (step, grid), = asked
+    assert step == 0.4 and grid[0].tolist() == [-2, 0, 2] and grid[1].tolist() == [-1, 1]
