@@ -2764,13 +2764,73 @@ def _buried_levels(chains, ground, lift, end_level, daylight) -> dict[int, dict[
     return out
 
 
+def _bridge_levels(chains, end_level, track_ends: set[int]) -> dict[int, dict[int, float]]:
+    """Track levels along the rail bridge chains that meet others or ground track on their way, per chain
+    (id(chain) -> {node: level}, both ends included).
+
+    A bridge may begin at a switch on another bridge: what lies below that node is no measure for it.
+    Ends where no other bridge goes on and nodes where ground track begins (`track_ends`) have the
+    level of the arriving track (`end_level`); the switches between them get the smooth (harmonic)
+    interpolation over the joined bridges: straight along a single one."""
+    at: dict[int, list[int]] = {}  # node -> chains through it
+    lines = []
+    for k, ch in enumerate(chains):
+        nodes, pts = [], []
+        for w, rev in ch:
+            skip = 1 if nodes else 0
+            nodes += (w.nodes[::-1] if rev else w.nodes)[skip:]
+            pts.append((w.xz[::-1] if rev else w.xz)[skip:])
+        lines.append((nodes, np.vstack(pts)))
+        for n in set(nodes):
+            at.setdefault(n, []).append(k)
+    level: dict[int, float] = {}
+    links: dict[int, list[tuple[int, float]]] = {}  # switch -> its neighbours and the distances
+    stops = []
+    for ch, (nodes, p) in zip(chains, lines):
+        s = arclength(p)
+        stop = [i for i, n in enumerate(nodes) if i in (0, len(nodes) - 1) or n in track_ends or len(at[n]) > 1]
+        stops.append([nodes[i] for i in stop])
+        for i in stop:
+            n = nodes[i]
+            if n in track_ends or len(at[n]) == 1:
+                own = ch[0][0] if i == 0 else ch[-1][0]
+                e = end_level(own, p[i])
+                if e is not None:
+                    level[n] = float(e)
+        for i, j in zip(stop, stop[1:]):
+            d = max(float(s[j] - s[i]), 1e-3)
+            links.setdefault(nodes[i], []).append((nodes[j], d))
+            links.setdefault(nodes[j], []).append((nodes[i], d))
+    reached, stack = set(level), list(level)
+    while stack:
+        for n, _ in links.get(stack.pop(), []):
+            if n not in reached:
+                reached.add(n)
+                stack.append(n)
+    free = sorted(n for n in reached if n not in level)
+    if free:
+        at_row = {n: i for i, n in enumerate(free)}
+        a, b = np.zeros((len(free), len(free))), np.zeros(len(free))
+        for n, i in at_row.items():
+            for m, d in links[n]:
+                a[i, i] += 1.0 / d
+                if m in at_row:
+                    a[i, at_row[m]] -= 1.0 / d
+                else:
+                    b[i] += level[m] / d
+        level.update(zip(free, np.linalg.solve(a, b).tolist()))
+    return {id(ch): {n: level[n] for n in stop} for ch, stop in zip(chains, stops)
+            if all(n in level for n in stop) and (len(stop) > 2 or any(len(at[n]) > 1 for n in stop))}
+
+
 def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clearance: Clearance | None,
                end_level: Callable[[RawWay, np.ndarray], float | None] | None = None,
-               daylight: set[int] | None = None) -> list[StructureWay]:
+               daylight: set[int] | None = None, track_ends: set[int] | None = None) -> list[StructureWay]:
     """Profiles of bridge/tunnel ways outside the road network (paths, rail, culverts): ways
     chained end to end, then
 
-    - rail: straight between the track levels at the chain ends (ground + TRACK_HEIGHT),
+    - rail: straight between the track levels at the chain ends (ground + TRACK_HEIGHT); bridges joined
+      at switches meet there (`_bridge_levels`, with `track_ends`: OSM nodes where ground track ends),
     - culverts: straight between the ground (stream bed) at the ends,
     - path bridges: vertical curve clearing what passes underneath,
     - path tunnels: straight, lowered to stay covered.
@@ -2788,6 +2848,9 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
     chains.sort(key=lambda ch: (max(w.layer for w, _ in ch), ch[0][0].osm_id))
     buried = _buried_levels([ch for ch in chains if ch[0][0].tunnel and not ch[0][0].bridge and
                              ch[0][0].carries != WATER], ground, lift, end_level, daylight)
+    joined = {}
+    if end_level is not None and track_ends is not None:
+        joined = _bridge_levels([ch for ch in chains if ch[0][0].bridge and ch[0][0].carries == RAIL], end_level, track_ends)
     for ch in chains:
         w0 = ch[0][0]
         pts, nodes = [], []
@@ -2820,6 +2883,10 @@ def standalone(ways: list[RawWay], ground, lift: Callable[[RawWay], float], clea
             y = floor + TRACK_HEIGHT
         elif w0.carries == RAIL:
             y = straight_level(p, y0, y1)
+            if id(ch) in joined:
+                at = {n: x for w, _ in ch for n, x in zip(w.nodes, w.xz)}
+                on = [(int(np.argmin(np.linalg.norm(p - at[n], axis=1))), v) for n, v in joined[id(ch)].items()]
+                y = np.interp(s, [s[i] for i, _ in on], [v for _, v in on])
         elif w0.bridge:
             req = hard = None
             if clearance is not None:
