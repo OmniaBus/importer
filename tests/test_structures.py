@@ -2036,6 +2036,21 @@ def test_a_tunnel_of_full_height_keeps_its_room_where_it_takes_in_a_low_mouth(lo
     assert roof and max(roof) >= -6.5 + st.UNDERPASS_ROOM - 1e-6
 
 
+def test_the_roof_of_a_low_mouth_leaves_room_over_the_higher_road_still_in_its_cutting():
+    """The lower road has a low mouth, the tube of the one 0.36 m above it begins at x 8 to 10: the piece in front
+    of that is as wide already."""
+    beside = _mouth_road(8, 8.5, half=4.0)
+    beside.y = beside.y + 0.36
+
+    def ground(x, z):
+        return np.where(np.asarray(x, float) < 8.16, -2.91, -0.83)
+    tubes, _, _ = st.build_tubes([_mouth_road(half=4.0), beside], ground)
+    over = [tb for tb in tubes if max(abs(tb.pts[:, 1])) + tb.width / 2 > 8.5]  # the shared tube
+    assert over
+    for tb in over:
+        assert np.min(tb.y + tb.height) >= beside.y[0] + st.MIN_ROOM[st.ROAD] - 1e-6
+
+
 @pytest.mark.parametrize("low, ground_low", [(st.LOW_MOUTH + 5.0, -1.7), (9.0, -3.6)])  # too long; no room for a bus
 def test_where_no_low_mouth_fits_the_ramp_stays_an_open_cutting(low, ground_low):
     tubes, _, cuts = st.build_tubes([_mouth_road()], _steps((low, ground_low), 0.0))

@@ -1803,7 +1803,9 @@ def _widen(h: _Bore, g: _Bore) -> None:
         h.lo[jk] = min(h.lo[jk], g.lo[k])
         h.hi[jk] = max(h.hi[jk], g.hi[k])
         h.top[jk] = min(h.top[jk], g.top[k])
-        h.need[jk] = max(h.need[jk], g.need[k])
+        # (a piece is as wide as its wider end: the roof is over g's road from one station before)
+        beside = slice(max(jk - 1, 0), jk + 2)
+        h.need[beside] = np.maximum(h.need[beside], g.need[k])
     g.keep &= ~over
 
 
