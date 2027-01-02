@@ -1984,8 +1984,8 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
             return True
         # An open chain ending there brings the surface to that end.
         return any(o in opened for o in at_end.get(n, []) if o != k)
-    trims: dict[int, tuple[int, int, tuple[bool, bool]]] = {}
-    mouths: dict[int, tuple[int, int]] = {}  # first and last station with the full clear height
+    # first and last station of the tube, its portals, first and last station with the full clear height
+    trims: dict[int, tuple[int, int, tuple[bool, bool], tuple[int, int]]] = {}
     # Cover judged on the centreline (a tunnel along a hillside is covered though the valley side
     # of its wall is not; the cover fill takes care of that side).
     room_at = {k: ground(c["p"][:, 0], c["p"][:, 1]) + BURIED_TOLERANCE - TUBE_SHELL - c["floor"]
@@ -2019,25 +2019,24 @@ def build_tubes(ways: list[StructureWay], ground: Callable[[np.ndarray, np.ndarr
                 if any(bored[o]["at_grade"] for e in (0, 1) for o in at_end.get(c["ends"][e], []) if o != k):
                     # A branch of a covered box (a ramp joining it at ground level) stays in a tube:
                     # the box has no portal there to open onto.
-                    trims[k] = (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]))
+                    trims[k] = (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]), (0, len(p) - 1))
                     continue
                 opened.add(k)
                 changed = True
                 continue
-            trims[k] = (i0, i1, portals)
-            mouths[k] = full
+            trims[k] = (i0, i1, portals, full)
     for k, c in enumerate(bored):
         p, floor = c["p"], c["floor"]
         if k in opened:
             cuttings.append((p, floor, c["half"]))
             continue
-        i0, i1, portals = trims.get(k, (0, len(p) - 1, (not c["inner"][0], not c["inner"][1])))
+        i0, i1, portals, full = trims.get(k, (0, len(p) - 1, (not c["inner"][0], not c["inner"][1]), (0, len(p) - 1)))
         for a, b in ((0, i0), (i1, len(p) - 1)):
             if b > a:
                 cuttings.append((p[a:b + 1], floor[a:b + 1], c["half"]))
         bores.append(_Bore(c["osm_id"], c["shape"], c["carries"], c["flags"], p[i0:i1 + 1], floor[i0:i1 + 1],
                            c["width"] / 2, c["height"], portals[0], portals[1]))
-        for a, b in ((i0, mouths[k][0]), (mouths[k][1] + 1, i1 + 1)) if k in mouths else ():
+        for a, b in ((i0, full[0]), (full[1] + 1, i1 + 1)):
             if b > a:  # one ceiling for a low mouth: what the ground covers all along it
                 bores[-1].hi[a - i0:b - i0] = floor[a:b] + float(room_at[k][a:b].min())
     _merge_overlaps(bores)
