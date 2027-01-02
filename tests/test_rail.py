@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -423,6 +424,102 @@ def test_tram_tunnel_follows_the_structures_profile(tmp_path):
     ground = [u for u in plan.tracks if u.way.osm_id in (10, 12)]
     ends = [u.y[-1] if u.way.osm_id == 10 else u.y[0] for u in ground]
     assert ends == pytest.approx([PORTAL, PORTAL], abs=1e-6)  # shared portal nodes: no step
+
+
+def _wall(x, z):
+    """A cutting at 300 m, and the wall over the mouth at x = -200 as the terrain model shows it: a slope
+    5 m wide up to a street at 306 m. The OSM node lies 4.2 m up on it."""
+    return np.interp(np.asarray(x, float), [-203.5, -198.5], [300.0, 306.0])
+
+
+@pytest.mark.parametrize("pieces", [(), (1.5,), (3.0,), (1.0, 2.0, 3.0)])
+def test_tunnel_mouth_at_the_foot_of_a_wall(tmp_path, pieces):
+    """The tunnel starts at the level of the cutting, not up on the wall, wherever OSM splits the way
+    before it (`pieces`: metres before the mouth)."""
+    def build(b):
+        if not pieces:
+            _tunnel_line(b)
+        else:
+            for i, x in enumerate((-300, -200, 200, 300)):
+                b.node(1 + i, x, 0)
+            for k, m in enumerate(pieces):
+                b.node(20 + k, -200 - m, 0)
+            line = [2, *range(20, 20 + len(pieces)), 1]
+            for k, (a, c) in enumerate(zip(line, line[1:])):
+                b.way(10 if c == 1 else 20 + k, [c, a] if k % 2 else [a, c], railway="tram", gauge="900")
+            b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", layer="-1")
+            b.way(12, [3, 4], railway="tram", gauge="900")
+    plan = _plan(tmp_path, build, _wall)
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(PORTAL + 4 * 0.06, abs=0.01)  # the cutting's ground 4 m before, at a tram's 6 %
+    for a in plan.tracks:
+        if a.way.osm_id not in (11, 12):
+            assert a.y.max() < PORTAL + 0.3  # no hump before the mouth
+
+
+def test_tunnel_mouth_with_a_very_short_track_before_it(tmp_path):
+    """A track that begins 3 m before the mouth: its far end tells the most there is."""
+    def build(b):
+        for i, x in enumerate((-203, -200, 200)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram", gauge="900")
+        b.way(11, [2, 3], railway="tram", gauge="900", tunnel="yes", layer="-1")
+    t = next(t for t in _plan(tmp_path, build, _wall).tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(float(_wall(-203, 0)) + 3 * 0.06 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+def test_tunnel_mouth_of_a_railway_is_held_to_its_own_grade(tmp_path):
+    def build(b):
+        for i, x in enumerate((-300, -200, 200)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="rail")
+        b.way(11, [2, 3], railway="rail", tunnel="yes", layer="-1")
+    t = next(t for t in _plan(tmp_path, build, _wall).tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(PORTAL + 4 * 0.025, abs=0.01)
+
+
+@pytest.mark.parametrize("tags", [{"railway": "funicular"}, {"railway": "narrow_gauge", "rack": "riggenbach"}])
+def test_tunnel_mouth_of_a_railway_that_climbs_at_any_grade(tmp_path, tags):
+    """40 % on even ground: no wall, and no limit to the grade."""
+    def build(b):
+        for i, x in enumerate((-300, -200, 200)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], **tags)
+        b.way(11, [2, 3], tunnel="yes", layer="-1", **tags)
+    plan = _plan(tmp_path, build, lambda x, z: 300.0 + 0.4 * np.asarray(x, float))
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(220.0 + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+def test_the_track_before_a_mouth_goes_on_along_the_straightest_way():
+    tags = SimpleNamespace(bridge=False, tunnel=False)
+    way = lambda *p: SimpleNamespace(xz=np.array(p, float), tags=tags)  # noqa: E731
+    first = [[0, 0], [2, 0]]
+    main, branch, sharp = [[2, 0], [9, 1]], [[9, 5], [2, 0]], [[2, 0], [2, 9]]  # 8, 36 and 90 degrees
+    for ways in ([main, branch, sharp], [sharp, branch, main]):
+        got = rail._track_before(rail.BedIndex([], ways=[way(*first), *(way(*w) for w in ways)]), np.array(first, float), 6.0)
+        assert got.tolist() == [[0, 0], [2, 0], [9, 1]]
+    alone = rail._track_before(rail.BedIndex([], ways=[way(*first), way(*sharp)]), np.array(first, float), 6.0)
+    assert alone.tolist() == first  # no track goes round a corner
+
+
+def test_bridge_end_on_a_rising_bank_keeps_its_level(tmp_path):
+    """The rule for tunnel mouths is not for bridges."""
+    def build(b):
+        for i, x in enumerate((-300, -200, 200)):
+            b.node(1 + i, x, 0)
+        b.way(10, [1, 2], railway="tram")
+        b.way(11, [2, 3], railway="tram", bridge="yes", layer="1")
+    plan = _plan(tmp_path, build, _wall)
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(float(_wall(-200, 0)) + rail.LIFT[rail.BALLAST], abs=0.01)
+
+
+def test_tunnel_mouth_where_the_track_comes_uphill(tmp_path):
+    """A track climbing to its tunnel (3 %) keeps the ground's level at the mouth."""
+    plan = _plan(tmp_path, _tunnel_line, lambda x, z: 300.0 + 0.03 * np.asarray(x, float))
+    t = next(t for t in plan.tracks if t.way.osm_id == 11)
+    assert t.y[0] == pytest.approx(294.0 + rail.LIFT[rail.BALLAST], abs=0.01)
 
 
 def test_parallel_tracks_hang_on_the_osm_end_nodes(tmp_path):

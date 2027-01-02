@@ -2541,7 +2541,7 @@ RAIL_HALF = 2.25  # m, half width of a single-track bed on a structure
 def rail_half(tags) -> float:
     """Half width of a rail structure: one bed, plus the track spacing per extra track
     (tracks=N ways are laid as N parallel tracks by rail.py)."""
-    from .rail import TRACK_SPACING, track_tags  # rail does not import structures
+    from .rail import TRACK_SPACING, track_tags  # here, not at the top: rail imports this module
     tt = track_tags(tags)
     if tt is None or tt.tracks <= 1:
         return RAIL_HALF

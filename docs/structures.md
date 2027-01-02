@@ -93,6 +93,11 @@ truss, suspension and cable-stayed bridges).
   rail 6.5 m; grade: road 7 %, path 8 %, tram 6 %, heavy rail 2.5 %. Rail is judged on the
   ground at the track centre (as RAIL's own `tunnel_profile`); `structure_profiles()` maps each
   OSM way id to its level (rail: track = formation + 0.65 m).
+- **Level of a rail tunnel mouth** (`rail.approach_level`): where the arriving track can get to, at the
+  tunnel's grade, from the ground 2–6 m before it, not simply the ground at the OSM node: a terrain
+  model shows the wall over the mouth as a slope, and the node often lies up on it (4 m above the
+  track at Linz's Bahnhofstraße, where the tunnel then came up through the street). The track is
+  followed across OSM's way splits. Funiculars and rack railways are left out: they may climb at any grade.
 - **Tunnel networks** (ramps joining or leaving underground, so not a simple chain between two
   portals, `RoadNetwork._tunnel_network`): the smooth (harmonic) interpolation between the
   portals over the network (straight by distance along any one way), lowered under the same
